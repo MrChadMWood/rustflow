@@ -62,6 +62,10 @@ const MAX_RENEW_INTERVAL: Duration = Duration::from_secs(2);
 const DEADLINE_MARGIN: Duration = Duration::from_millis(200);
 /// A drain requested in the deployment is noticed within this interval.
 const DRAIN_CHECK: Duration = Duration::from_secs(1);
+/// How often the loop raises its registration's `last_seen_at_ms`.
+const HEARTBEAT: Duration = Duration::from_millis(flow_engine::WORKER_HEARTBEAT_MS as u64);
+/// Attempts to record this incarnation's exit when the loop ends.
+const EXIT_TRIES: u32 = 20;
 /// The longest a resident worker holding `automation` goes between two
 /// automation probes; it also wakes at the next due time.
 const AUTOMATION_INTERVAL: Duration = Duration::from_secs(1);
@@ -769,6 +773,18 @@ pub(super) fn run<S: Store>(
     if result.is_err() {
         worker.abandon();
     }
+    // However the loop ended, this incarnation admits nothing again: record
+    // it, so `tasks explain` stops counting it and its named slot is free.
+    // Attempts it still holds keep their fences. Best effort: a store that
+    // cannot take the write leaves the heartbeat to expire instead.
+    for _ in 0..EXIT_TRIES {
+        match worker.engine.exit_worker(&worker.report.incarnation) {
+            Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            _ => break,
+        }
+    }
     drop(quit_guard);
     let (exit, status) = result?;
     Ok((exit, status, worker.report))
@@ -797,6 +813,7 @@ impl<S: Store> Worker<'_, S> {
         let mut idle_since: Option<Instant> = None;
         let mut idle_wait = MIN_IDLE;
         let mut last_drain_check: Option<Instant> = None;
+        let mut last_heartbeat = Instant::now();
         // The awaited run (`await_run`) has a task that waits for a stored
         // time: no idle exit before this, the local time of the earliest.
         let mut await_until: Option<Instant> = None;
@@ -804,6 +821,10 @@ impl<S: Store> Worker<'_, S> {
         let mut settled: Option<RunStatus> = None;
         loop {
             self.beat();
+            if last_heartbeat.elapsed() >= HEARTBEAT {
+                last_heartbeat = Instant::now();
+                self.heartbeat()?;
+            }
             if !self.draining {
                 self.draining = self
                     .options
@@ -812,10 +833,14 @@ impl<S: Store> Worker<'_, S> {
                     .is_some_and(|drain| drain.load(Ordering::SeqCst));
                 if !self.draining && last_drain_check.is_none_or(|at| at.elapsed() >= DRAIN_CHECK) {
                     last_drain_check = Some(Instant::now());
-                    // A registration that is gone was drained and reaped.
+                    // A registration that is gone was drained and reaped; one
+                    // recorded as exited (its named slot was taken over after
+                    // its heartbeat expired) admits nothing either.
                     let row = busy(self.engine.worker(&self.report.incarnation))?;
                     self.draining = row.is_some_and(|row| {
-                        row.is_none_or(|row| row.drain_requested_at_ms.is_some())
+                        row.is_none_or(|row| {
+                            row.drain_requested_at_ms.is_some() || row.exited_at_ms.is_some()
+                        })
                     });
                 }
             }
@@ -1397,9 +1422,12 @@ impl<S: Store> Worker<'_, S> {
         if spawned.is_err() {
             return Ok(Err("MAINTENANCE_STEP_UNAVAILABLE".to_owned()));
         }
-        let renew = Duration::from_millis(u64::from(self.options.lease_ms) / 3).max(MIN_IDLE);
+        let renew = Duration::from_millis(u64::from(self.options.lease_ms) / 3)
+            .max(MIN_IDLE)
+            .min(HEARTBEAT);
         loop {
             self.beat();
+            self.heartbeat()?;
             match outcome.recv_timeout(renew) {
                 Ok(result) => return Ok(result),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1420,6 +1448,16 @@ impl<S: Store> Worker<'_, S> {
                 }
                 Err(error) => return Err(error.into()),
             }
+        }
+    }
+
+    /// Raise this registration's `last_seen_at_ms`, so the deployment sees
+    /// the worker live ([`flow_engine::worker_live`]). A busy or unknown
+    /// outcome is simply repeated at the next beat.
+    fn heartbeat(&mut self) -> Result<(), ExecError> {
+        match self.engine.heartbeat_worker(&self.report.incarnation) {
+            Ok(_) | Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
 

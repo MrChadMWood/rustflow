@@ -75,9 +75,12 @@ pub struct TaskExplanation {
     pub domain: Option<(String, Option<DomainRow>)>,
     /// Task groups the task belongs to under the current policy.
     pub groups: Vec<String>,
-    /// Workers of the current deployment incarnation after `after`, by
-    /// incarnation.
+    /// Live workers ([`crate::worker_live`]) of the current deployment
+    /// incarnation after `after`, by incarnation.
     pub workers: Vec<WorkerVerdict>,
+    /// Workers of the page that are not candidates because they exited or
+    /// their heartbeat expired, with `"exited"` or `"expired"`.
+    pub ignored: Vec<(WorkerRow, &'static str)>,
     /// Pass as `after` to continue; `None` when every worker was examined.
     pub next: Option<String>,
 }
@@ -103,6 +106,8 @@ pub struct WorkerInspection {
     /// With a run: its tasks after `after`, in task order.
     pub tasks: Vec<TaskView>,
     pub next: Option<String>,
+    /// [`crate::worker_live`] at the read's backend time.
+    pub live: bool,
     /// For every maintenance kind, why this worker may not claim its job
     /// (`None`: it may), under this handle's maintenance settings.
     pub maintenance: Vec<(
@@ -317,10 +322,11 @@ impl<S: Store> Engine<S> {
             };
             if worker.deployment_incarnation != row.incarnation
                 || worker.drain_requested_at_ms.is_some()
+                || worker.exited_at_ms.is_some()
             {
                 return Err(invalid(
                     "WORKER_NOT_ADMITTING",
-                    format!("worker {owner} is draining or of an earlier incarnation"),
+                    format!("worker {owner} is draining, exited or of an earlier incarnation"),
                 ));
             }
             let placement = PlacementContext {
@@ -410,9 +416,19 @@ impl<S: Store> Engine<S> {
             .then(|| page.last().map(|row| row.incarnation.clone()))
             .flatten();
         let mut workers = Vec::new();
+        let mut ignored = Vec::new();
         let mut summary = None;
         for worker in page {
             if worker.deployment_incarnation != ctx.deployment.incarnation {
+                continue;
+            }
+            if !crate::worker_live(&worker, ctx.now_ms) {
+                let why = if worker.exited_at_ms.is_some() {
+                    "exited"
+                } else {
+                    "expired"
+                };
+                ignored.push((worker, why));
                 continue;
             }
             ctx.placement.capability = tx.load_capability(&worker.capability_revision)?;
@@ -438,6 +454,8 @@ impl<S: Store> Engine<S> {
                     capability_revision: String::new(),
                     drain_requested_at_ms: None,
                     last_seen_at_ms: 0,
+                    named: false,
+                    exited_at_ms: None,
                 };
                 let mut placement = ctx.placement.clone();
                 placement.capability = Some("{}".to_owned());
@@ -460,6 +478,7 @@ impl<S: Store> Engine<S> {
             domain,
             groups,
             workers,
+            ignored,
             next,
         }))
     }
@@ -481,6 +500,7 @@ impl<S: Store> Engine<S> {
                 && (1..=MAX_DISCOVERY_PAGE).contains(&limit),
         )?;
         let mut tx = self.store.begin(Intent::Read)?;
+        let (_, now_ms) = tx.load_deployment()?;
         let Some(worker) = tx.load_worker(incarnation)? else {
             return Ok(None);
         };
@@ -527,6 +547,7 @@ impl<S: Store> Engine<S> {
             profile,
             capability: placement.capability,
             policy: placement.policy.map(|head| head.policy),
+            live: crate::worker_live(&worker, now_ms),
             worker,
             tasks,
             next,

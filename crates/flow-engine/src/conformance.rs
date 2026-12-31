@@ -331,6 +331,10 @@ fn core_cases<B: Backend>() -> Vec<Case<B>> {
             "a_drained_worker_admits_nothing_new_and_keeps_its_fences",
             drained_worker,
         ),
+        (
+            "a_named_slot_refuses_a_second_live_incarnation_until_exit_expiry_or_replace",
+            named_slot,
+        ),
     ]
 }
 
@@ -2263,4 +2267,148 @@ fn drained_worker<B: Backend>(h: &mut Harness<B>) {
         admit(&mut e, &replacement, &b).fence.worker_incarnation,
         replacement
     );
+}
+
+fn named_slot<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let run = e
+        .submit(&plan_of(vec![task("a")]), &request("slot-run"))
+        .unwrap();
+    let a = id(&run, "a");
+    let named = |incarnation: &str, replace: Option<&str>| -> (String, Option<String>) {
+        (incarnation.to_owned(), replace.map(str::to_owned))
+    };
+    fn register<S: Store>(
+        e: &mut Engine<S>,
+        (incarnation, replace): &(String, Option<String>),
+    ) -> Result<Registered> {
+        e.register(&Registration {
+            incarnation,
+            logical_id: "slot",
+            host: "host",
+            capability: EMPTY_CAPABILITY,
+            named: true,
+            replace: replace.as_deref(),
+        })
+    }
+    fn slot_live(found: Result<Registered>) -> bool {
+        matches!(found, Err(Error::Invalid(d)) if d.len() == 1 && d[0].code == WORKER_SLOT_LIVE)
+    }
+    let first = named(&e.new_incarnation().unwrap(), None);
+    let registered = register(&mut e, &first).unwrap();
+    assert_eq!(registered.incarnation, first.0);
+    assert!(registered.retired.is_empty());
+    assert!(e.worker(&first.0).unwrap().unwrap().named);
+    // A repeated registration (its first commit unknown) is answered again.
+    assert_eq!(register(&mut e, &first).unwrap().incarnation, first.0);
+
+    // A second live incarnation of the slot is refused; nothing is written.
+    let before = e.workers(None, 10).unwrap();
+    let second = named(&e.new_incarnation().unwrap(), None);
+    assert!(slot_live(register(&mut e, &second)));
+    assert_eq!(e.workers(None, 10).unwrap(), before);
+    // An automatically named worker of the same logical id holds no slot.
+    let plain = e.register_worker("slot", "other").unwrap();
+    assert!(!e.worker(&plain).unwrap().unwrap().named);
+    // The heartbeat keeps the first live past one liveness window.
+    h.controls.advance(WORKER_LIVE_MS / 2);
+    assert!(e.heartbeat_worker(&first.0).unwrap().is_some());
+    h.controls.advance(WORKER_LIVE_MS / 2);
+    assert!(slot_live(register(&mut e, &second)));
+
+    // `--replace` takes the slot over and drains the first in one commit.
+    let second = named(&second.0, Some(&first.0));
+    let taken = register(&mut e, &second).unwrap();
+    let drained = e.worker(&first.0).unwrap().unwrap();
+    assert_eq!(
+        taken.replaced_drain_requested_at_ms,
+        drained.drain_requested_at_ms
+    );
+    assert!(drained.drain_requested_at_ms.is_some() && drained.exited_at_ms.is_none());
+
+    // A clean exit frees the slot and admits nothing again.
+    let third = named(&e.new_incarnation().unwrap(), None);
+    assert!(slot_live(register(&mut e, &third)));
+    let exited = e.exit_worker(&second.0).unwrap().expect("registered");
+    assert_eq!(e.exit_worker(&second.0).unwrap(), Some(exited));
+    assert_eq!(e.exit_worker("unknown").unwrap(), None);
+    assert_eq!(
+        verdict(&mut e, &a, &second.0),
+        Verdict::Refuse(Refusal::WorkerExited)
+    );
+    assert!(
+        e.claim(&second.0, &Selector::default(), 10_000)
+            .unwrap()
+            .is_none()
+    );
+    // The draining first is live, but admits nothing: it does not block.
+    assert!(register(&mut e, &third).unwrap().retired.is_empty());
+
+    // An expired heartbeat frees the slot: the dead incarnation is recorded
+    // as exited by the registration that takes the slot.
+    let fourth = named(&e.new_incarnation().unwrap(), None);
+    assert!(slot_live(register(&mut e, &fourth)));
+    h.controls.advance(WORKER_LIVE_MS + 1);
+    let mut retired = register(&mut e, &fourth).unwrap().retired;
+    retired.sort();
+    let mut expected = vec![first.0.clone(), third.0.clone()];
+    expected.sort();
+    assert_eq!(retired, expected);
+    assert_eq!(
+        verdict(&mut e, &a, &third.0),
+        Verdict::Refuse(Refusal::WorkerExited)
+    );
+
+    // `tasks explain` counts only live workers; the others are named.
+    let explained = e.explain_task(&a, None, 10).unwrap().expect("task");
+    assert_eq!(
+        explained
+            .workers
+            .iter()
+            .map(|w| w.worker.incarnation.clone())
+            .collect::<Vec<_>>(),
+        vec![fourth.0.clone()]
+    );
+    let mut ignored: Vec<(String, &str)> = explained
+        .ignored
+        .iter()
+        .map(|(row, why)| (row.incarnation.clone(), *why))
+        .collect();
+    ignored.sort();
+    let mut expected = vec![
+        (first.0.clone(), "exited"),
+        (second.0.clone(), "exited"),
+        (third.0.clone(), "exited"),
+        (plain.clone(), "expired"),
+    ];
+    expected.sort();
+    assert_eq!(ignored, expected);
+    assert!(
+        e.inspect_worker(&fourth.0, None, None, 10)
+            .unwrap()
+            .unwrap()
+            .live
+    );
+    assert!(
+        !e.inspect_worker(&second.0, None, None, 10)
+            .unwrap()
+            .unwrap()
+            .live
+    );
+    // The fourth claims the task.
+    assert_eq!(
+        admit(&mut e, &fourth.0, &a).fence.worker_incarnation,
+        fourth.0
+    );
+
+    // `workers.reap` does not read the exit: a fresh exited registration
+    // stays until it is drained or unseen for the idle age.
+    let mut row = e.worker(&second.0).unwrap().unwrap();
+    row.last_seen_at_ms = 1_000;
+    let settings = MaintenanceSettings::default();
+    let (removed, _) = crate::maintenance::reapable(&[row.clone()], "reaper", &settings, 1_000);
+    assert!(removed.is_empty());
+    let (removed, _) =
+        crate::maintenance::reapable(&[row], "reaper", &settings, 1_000 + settings.worker_idle_ms);
+    assert_eq!(removed, vec![second.0.clone()]);
 }

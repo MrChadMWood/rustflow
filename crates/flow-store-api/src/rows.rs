@@ -722,8 +722,20 @@ pub struct WorkerRow {
     pub drain_requested_at_ms: Option<i64>,
     /// Backend time this incarnation was last seen: its registration, then
     /// claims and renewals, recorded at most once per resolution
-    /// (`flow_engine::MaintenanceSettings`). What `workers.reap` reads.
+    /// (`flow_engine::MaintenanceSettings`), and the worker loop's
+    /// heartbeat (`flow_engine::WORKER_HEARTBEAT_MS`). What `workers.reap`
+    /// and the liveness of `flow_engine::worker_live` read.
     pub last_seen_at_ms: i64,
+    /// The worker named its logical slot (`rflow worker --logical-id`): a
+    /// second live, admitting incarnation of the same `logical_id` is
+    /// refused. Automatically named workers hold no slot.
+    pub named: bool,
+    /// Backend time at which this incarnation stopped admitting for good:
+    /// its own exit, or a later registration of its named slot after its
+    /// heartbeat expired. An exited worker admits nothing (guard 1) and is
+    /// not a candidate in `tasks explain`; attempts it holds keep their
+    /// fences. Not a drain: `workers.reap` does not read it.
+    pub exited_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

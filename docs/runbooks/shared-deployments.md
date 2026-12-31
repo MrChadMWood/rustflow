@@ -182,10 +182,10 @@ does not apply the project; `rflow project apply` or `rflow run --target T
 | --- | --- |
 | `--slots N` | concurrent task bodies (1–64, default 1) |
 | `--queue Q` | serve only these queues (repeatable; default: every queue, recorded as `[]`) |
-| `--logical-id ID` | stable name of this logical worker (default: host name) |
+| `--logical-id ID` | stable name of this logical worker slot; a second live incarnation is refused (default: host name, no slot) |
 | `--lease-ms MS` | attempt lease (1 000–600 000 ms) |
 | `--idle-exit SECONDS` | exit after this long with nothing to do |
-| `--replace INCARNATION` | register, then drain the named incarnation |
+| `--replace INCARNATION` | register and drain the named incarnation in one commit |
 | `--capability FACT` | declare a capability fact, such as `gpu` (repeatable) |
 | `--pool P` | join a worker pool that policy routes name (repeatable) |
 | `--allow-task T`, `--allow-group G` | run only these tasks and groups (repeatable; default: every task) |
@@ -199,6 +199,33 @@ does not apply the project; `rflow project apply` or `rflow run --target T
 Each process registers a fresh incarnation; a restarted logical worker is a
 new incarnation with the same `--logical-id`. Task bodies run in the worker's
 working directory with the worker's Python.
+
+### Logical worker slots and liveness
+
+An explicit `--logical-id ID` names a logical worker slot. While another
+incarnation of `ID` is live and not draining, a new `rflow worker
+--logical-id ID` is refused with `WORKER_SLOT_LIVE` and registers nothing;
+the message names the live incarnation and its host. A worker started
+without `--logical-id` takes its host name and holds no slot, so such
+workers need no slot management.
+
+A running worker raises its `last_seen_at_ms` every 5 seconds (database
+clock). An incarnation is **live** while it has not exited and was seen in
+the last 30 seconds. A worker that exits records the exit, however it ends
+(drained by SIGTERM or `rflow workers drain`, `--idle-exit`, a bound,
+`--once`, a second signal or a failed loop), so its slot is free at once. A
+worker that dies without exiting (SIGKILL, a lost host) holds its slot only
+until 30 seconds after its last heartbeat; the next start of the slot
+records the dead incarnation as exited (`retired` in the `registered`
+event) and it admits nothing if it ever returns. To take a slot over from
+a live incarnation, start the new one with `--replace OLD` (below).
+
+An exited incarnation admits nothing (guard 1 refuses it with
+`worker_exited`); attempts it still holds keep their fences and complete or
+expire as usual. An exit is not a drain: `workers.reap` removes the
+registration later on the same rules as before (drained, or unseen for the
+idle age, and unreferenced). `rflow workers list` shows `named`, `exited`
+and `exited_at_ms`; `rflow workers inspect` also shows `live`.
 
 A node needs only the wheel, its own profile, the CA root and its password
 file. It needs no copy of the DAG: `deploy submit` stores the plan, including
@@ -216,10 +243,12 @@ needed.
   any node. The drain is recorded in the deployment, so it applies even if the
   worker restarts its session; a draining incarnation is refused new claims by
   RustFlow itself.
-- **`rflow worker … --replace OLD`** starts the replacement, then drains `OLD`:
-  there is no window in which neither admits work.
+- **`rflow worker … --replace OLD`** registers the replacement and drains
+  `OLD` in one commit: there is no window in which neither admits work, nor
+  one in which both do. It is the explicit takeover of a live named slot.
 - **`rflow workers list --backend team`** lists incarnations with their
-  capability, revision, drain state and `last_seen_at_ms` (database clock).
+  capability, revision, drain state, exit and `last_seen_at_ms` (database
+  clock).
 
 ### Lost workers and late returns
 
@@ -254,7 +283,7 @@ capability document (`"roles": [...]`) and shown by `workers inspect`.
 | `all` | every role; the default |
 
 A worker without the `tasks` role never claims a task: `tasks explain` lists
-it with reason `role_not_held`. A worker without a role covering a job never
+it (while it is live) with reason `role_not_held`. A worker without a role covering a job never
 claims it: `workers inspect` reports each job kind in `maintenance_kinds` with
 `claimable` and, when not, the reason. Roles route work; they are **not
 isolation**. Anyone with the deployment's credentials can start a worker with
@@ -860,13 +889,15 @@ $ rflow tasks explain --run-id nightly --task train --backend team
 $ rflow workers inspect INCARNATION --run-id nightly --backend team
 ```
 
-`tasks explain` lists every worker of the deployment with `eligible`,
+`tasks explain` lists every live worker of the deployment with `eligible`,
 `admitting` (not draining), the stable reason codes that exclude it
 (`missing_capability`, `outside_allow_list`, `explicitly_excluded`,
 `worker_not_routed`, `pool_not_routed`, `queue_not_served`,
 `unsupported_definition`, `policy`, `capability`) and the result of every claim
 check; `admitting_workers: 0` explains a task that waits, for example when
-its only eligible worker is draining. `workers inspect` shows the worker's
+its only eligible worker is draining. A worker that exited or whose
+heartbeat expired is not judged: it is listed under `ignored_workers`
+with `reason` `exited` or `expired`. `workers inspect` shows the worker's
 accepted capability, the policy generation it is judged by, the domains it
 owns and, with `--run-id`, which of the run's tasks it can claim. Both are
 computed by the same checks as a claim.
@@ -1008,14 +1039,10 @@ authority over the whole deployment.
   64-bit `int`); a task that returns anything else fails with
   `flow.InvalidResult`. Objects and artifacts do not yet cross workers.
 
-- Worker liveness: a worker that disappears without draining, or exits on
-  its own (SIGTERM, `--idle-exit`, a bound), stays listed (eligible and
-  admitting in `tasks explain`) until it is drained with `rflow workers
-  drain` or `workers.reap` removes it a day later (only if it never ran a
-  task); its attempts are recovered when their leases end.
-- Logical worker slots: a second live incarnation with the same
-  `--logical-id` is not refused; start a restarted worker with `--replace
-  OLD` so the old incarnation drains.
+- Liveness windows: the heartbeat (5 seconds) and the liveness window (30
+  seconds) are fixed; a worker whose loop is blocked for longer than the
+  window is judged dead, and a new start of its slot then records it as
+  exited, so it stops admitting.
 - Maintenance settings: the idle age of `workers.reap` is fixed at one day,
   and `maintenance.strict` is a per-process test option; plain `rflow run`
   (without `--target`) takes no maintenance.

@@ -983,6 +983,16 @@ fn stopped_worker<D: Deployment>(h: &Harness<D>) {
         worker.join().unwrap()
     });
     assert_eq!(interrupted.exit, Exit::Interrupted);
+    // Interrupted, it is recorded as exited; its abandoned attempts keep
+    // their fences and expire.
+    assert!(
+        h.engine()
+            .worker(&interrupted.worker.incarnation)
+            .unwrap()
+            .unwrap()
+            .exited_at_ms
+            .is_some()
+    );
     assert_eq!(interrupted.status.state, RunState::Active);
     assert_eq!(interrupted.worker.abandoned, 2);
     assert_eq!(interrupted.status.counts.succeeded, 2);
@@ -1746,6 +1756,13 @@ fn roles_and_bounds<D: Deployment>(h: &Harness<D>) {
     let (exit, report) = served(&mut engine, &quick, r#"{"roles":["maintenance"]}"#, 200);
     assert_eq!((exit, report.claimed), (Exit::Idle, 0));
     assert_eq!(ready(&mut engine), 3);
+    // However a worker exits, it is recorded as exited and not drained:
+    // it admits nothing again and `workers.reap` reads it as before.
+    let exited = |engine: &mut E<D>, incarnation: &str| {
+        let row = engine.worker(incarnation).unwrap().expect("registered");
+        row.exited_at_ms.is_some() && row.drain_requested_at_ms.is_none()
+    };
+    assert!(exited(&mut engine, &report.incarnation));
     // `max_items`: one claim, then it drains and exits though two are ready.
     let (exit, report) = served(&mut engine, &quick, r#"{"bounds":{"max_items":1}}"#, 60_000);
     assert_eq!(
@@ -1771,6 +1788,7 @@ fn roles_and_bounds<D: Deployment>(h: &Harness<D>) {
         (Exit::Bounded, 1, 1)
     );
     assert_eq!(ready(&mut engine), 1);
+    assert!(exited(&mut engine, &report.incarnation));
     // An unreadable role is refused before the worker registers.
     let options = ExecOptions {
         capability: Some(r#"{"roles":["janitor"]}"#.to_owned()),

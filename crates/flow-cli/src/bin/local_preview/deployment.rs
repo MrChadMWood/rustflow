@@ -1698,6 +1698,9 @@ fn worker_json(row: &WorkerRow, capability: Option<&str>) -> Value {
         "draining": row.drain_requested_at_ms.is_some(),
         "drain_requested_at_ms": row.drain_requested_at_ms,
         "last_seen_at_ms": row.last_seen_at_ms,
+        "named": row.named,
+        "exited": row.exited_at_ms.is_some(),
+        "exited_at_ms": row.exited_at_ms,
     })
 }
 
@@ -2917,6 +2920,9 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
     }
     let slots = options.slots.unwrap_or(1);
     let host = hostname();
+    // An explicit `--logical-id` names a slot: a second live incarnation of
+    // it is refused (`WORKER_SLOT_LIVE`) unless it replaces that one.
+    let named = options.logical_id.is_some();
     let logical_id = options.logical_id.take().unwrap_or_else(|| host.clone());
     let (roles, bounds, destinations) = worker_profile(&options)?;
     let (kinds, prune) = match mode {
@@ -3022,6 +3028,7 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
     let replace = options.replace.take();
     let serve = Serve {
         replace: replace.as_deref(),
+        named,
         // An explicit `--idle-exit` with `--once` (`rflow run --target T
         // --idle-exit S`) waits up to that long for work, such as a
         // schedule's next tick, even when none is available now.
@@ -3399,6 +3406,8 @@ const ONCE_IDLE_EXIT: Duration = Duration::from_secs(1);
 /// What `serve_profile` does besides serving.
 struct Serve<'a> {
     replace: Option<&'a str>,
+    /// The worker named its logical slot with `--logical-id`.
+    named: bool,
     /// Register only if there is work this worker could do now.
     once: bool,
     /// The maintenance settings, or `None` with `--no-maintenance`.
@@ -3548,31 +3557,45 @@ fn serve_profile<S: Store>(
             ));
         }
     }
-    let incarnation = loop {
-        match engine.register_worker_with(
-            &options.worker,
-            &options.host,
-            options
-                .capability
-                .as_deref()
-                .unwrap_or(flow_engine::EMPTY_CAPABILITY),
-        ) {
-            Ok(incarnation) => break incarnation,
+    // The replaced incarnation drains in the registration's transaction: it
+    // finishes what it holds and admits nothing new. A registration whose
+    // commit is unknown is repeated with the same incarnation.
+    let fresh = engine.new_incarnation().map_err(engine_error)?;
+    let registration = flow_engine::Registration {
+        incarnation: &fresh,
+        logical_id: &options.worker,
+        host: &options.host,
+        capability: options
+            .capability
+            .as_deref()
+            .unwrap_or(flow_engine::EMPTY_CAPABILITY),
+        named: serve.named,
+        replace,
+    };
+    let registered = loop {
+        match engine.register(&registration) {
+            Ok(registered) => break registered,
             Err(
                 flow_engine::Error::CommitUnknown
                 | flow_engine::Error::Store(StoreError::Transient(_)),
             ) => {
                 std::thread::sleep(Duration::from_millis(200));
             }
+            Err(flow_engine::Error::Invalid(found))
+                if found
+                    .first()
+                    .is_some_and(|d| d.code == flow_engine::WORKER_SLOT_LIVE) =>
+            {
+                return Err(refused(
+                    flow_engine::WORKER_SLOT_LIVE,
+                    format!("{}; nothing was written", found[0].message),
+                ));
+            }
             Err(error) => return Err(engine_error(error)),
         }
     };
-    // The replacement is registered before the old incarnation drains: the
-    // old one finishes what it holds and admits nothing new.
-    let replaced = match replace {
-        Some(old) => engine.drain_worker(old).map_err(engine_error)?,
-        None => None,
-    };
+    let incarnation = registered.incarnation;
+    let replaced = registered.replaced_drain_requested_at_ms;
     let deployment = engine.deployment().clone();
     let quiet = serve.quiet;
     (!quiet).then(|| event(&json!({
@@ -3590,6 +3613,9 @@ fn serve_profile<S: Store>(
         "deployment_incarnation": deployment.incarnation,
         "replaced": replace,
         "replaced_drain_requested_at_ms": replaced,
+        "named": serve.named,
+        // Named incarnations of this slot found dead and recorded as exited.
+        "retired": registered.retired,
         "maintenance_kinds": serve.settings.as_ref().map(|settings| maintenance_kinds_json(
             &flow_engine::maintenance::refusals(&WorkerProfile::parse(&capability), settings),
             serve.kinds,

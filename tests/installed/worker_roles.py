@@ -10,8 +10,9 @@ on a SQLite profile, or (``--postgres``) a disposable socket-only PostgreSQL
 1. a worker with only the ``tasks`` role claims no maintenance job, though
    one is due, and ``workers inspect`` gives ``role_not_held`` for it;
 2. a worker with only the ``maintenance`` role claims the due job and no
-   task, though tasks are ready, and ``tasks explain`` lists it with reason
-   ``role_not_held``;
+   task, though tasks are ready; once it exits ``tasks explain`` lists it
+   under ``ignored_workers`` (``exited``) and ``workers inspect --run-id``
+   gives the task's reason ``role_not_held``;
 3. with ``maintenance.strict`` (the test option ``--maintenance-strict``) a
    worker with the default roles claims no job, and ``workers inspect`` says
    why;
@@ -177,11 +178,16 @@ def role_guard(case):
             and not event["maintenance"][0]["refused"], f"maintenance-only: {event}")
     require(case.job()["epoch"] >= 1, f"the job was not claimed: {case.job()}")
     require(case.ready("ready") == 3, f"a task ran: {case.ready('ready')}")
+    # The janitor exited: `tasks explain` no longer counts it, and
+    # `workers inspect` still gives its reason.
     explained = case.flow("tasks", "explain", "--run-id", "ready", "--task", "a")
-    entry = next(w for w in explained["workers"] if w["incarnation"] == janitor)
+    require(janitor not in {w["incarnation"] for w in explained["workers"]}
+            and {w["incarnation"]: w["reason"] for w in explained["ignored_workers"]}
+            .get(janitor) == "exited", f"tasks explain: {explained}")
+    inspected = case.flow("workers", "inspect", janitor, "--run-id", "ready")
+    entry = next(t for t in inspected["tasks"] if t["task"] == "a")
     require(not entry["eligible"]
-            and {"code": "role_not_held"} in entry["reasons"], f"tasks explain: {entry}")
-    inspected = case.flow("workers", "inspect", janitor)
+            and {"code": "role_not_held"} in entry["reasons"], f"workers inspect: {entry}")
     require(reason(inspected["maintenance_kinds"]) is None, f"janitor inspect: {inspected}")
     return janitor
 

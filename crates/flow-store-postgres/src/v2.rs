@@ -156,6 +156,7 @@ queries! {
     // Lock 3, with the run's running count read after lock 2 is held.
     WORKER = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id, w.host,
         w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms, w.last_seen_at_ms,
+        w.named, w.exited_at_ms,
         (SELECT count(*) FROM @invocation c WHERE c.run = $2 AND c.state = 'running')
         FROM @worker w WHERE w.incarnation = $1 /*lock*/ FOR SHARE";
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
@@ -317,15 +318,18 @@ queries! {
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
         $6::text[], $7::boolean[], $8::bigint[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
-        host, registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
+        host, registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
+        named, exited_at_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+    EXIT_WORKER = "UPDATE @worker SET exited_at_ms = $2
+        WHERE incarnation = $1 AND exited_at_ms IS NULL";
     TOUCH_WORKER = "UPDATE @worker SET last_seen_at_ms = $2
         WHERE incarnation = $1 AND last_seen_at_ms < $2";
     // The rendered `worker_no_delete` guard refuses a referenced row.
     DELETE_WORKERS = "DELETE FROM @worker WHERE incarnation = ANY($1::text[])";
     UNREFERENCED_WORKERS = "SELECT w.incarnation, w.deployment_incarnation, w.logical_id,
         w.host, w.registered_at_ms, w.capability_revision, w.drain_requested_at_ms,
-        w.last_seen_at_ms
+        w.last_seen_at_ms, w.named, w.exited_at_ms
         FROM @worker w
         WHERE ($2::text IS NULL OR w.incarnation > $2)
           AND NOT EXISTS (SELECT 1 FROM @attempt a WHERE a.worker_incarnation = w.incarnation)
@@ -369,14 +373,23 @@ queries! {
     DRAIN_WORKER = "UPDATE @worker SET drain_requested_at_ms = $2
         WHERE incarnation = $1 AND drain_requested_at_ms IS NULL";
     WORKER_ROW = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
+        named, exited_at_ms
         FROM @worker WHERE incarnation = $1";
     WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
+        named, exited_at_ms
         FROM @worker ORDER BY incarnation LIMIT $1";
     WORKERS_AFTER = "SELECT incarnation, deployment_incarnation, logical_id, host,
-        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
+        named, exited_at_ms
         FROM @worker WHERE incarnation > $2 ORDER BY incarnation LIMIT $1";
+    OPEN_WORKERS = "SELECT incarnation, deployment_incarnation, logical_id, host,
+        registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
+        named, exited_at_ms
+        FROM @worker WHERE logical_id = $1 AND exited_at_ms IS NULL
+          AND ($3::text IS NULL OR incarnation > $3)
+        ORDER BY incarnation LIMIT $2";
     UPDATE_INVOCATION = "UPDATE @invocation SET state = $6, epoch = $7, retries_used = $8,
         not_before_ms = $9, failure = $10, cancel_requested = $11
         WHERE run = $1 AND task = $2 AND revision = $3 AND state = $4 AND epoch = $5";
@@ -1132,6 +1145,8 @@ fn worker_row(row: &Row) -> StoreResult<WorkerRow> {
         capability_revision: get(row, 5)?,
         drain_requested_at_ms: get(row, 6)?,
         last_seen_at_ms: get(row, 7)?,
+        named: get(row, 8)?,
+        exited_at_ms: get(row, 9)?,
     })
 }
 
@@ -1393,7 +1408,7 @@ impl Tx for PostgresTx<'_> {
         let id = candidate.id.clone();
         let (worker, run_running) =
             match self.query_opt(Q::WORKER, &[&selector.worker_incarnation, &id.run])? {
-                Some(row) => (Some(worker_row(&row)?), get(&row, 8)?),
+                Some(row) => (Some(worker_row(&row)?), get(&row, 10)?),
                 None => {
                     let row = self.query_opt(Q::RUNNING, &[&id.run])?;
                     (None, get(&row.ok_or_else(|| corrupt("count"))?, 0)?)
@@ -1982,6 +1997,19 @@ impl Tx for PostgresTx<'_> {
             Some(after) => self.query(Q::WORKERS_AFTER, &[&limit, &after])?,
         };
         rows.iter().map(worker_row).collect()
+    }
+
+    fn load_open_workers(
+        &mut self,
+        logical_id: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        self.deployment()?;
+        self.query(Q::OPEN_WORKERS, &[&logical_id, &i64::from(limit), &after])?
+            .iter()
+            .map(worker_row)
+            .collect()
     }
 
     fn load_unreferenced_workers(
@@ -3008,8 +3036,13 @@ impl PostgresTx<'_> {
                     &row.capability_revision,
                     &row.drain_requested_at_ms,
                     &row.last_seen_at_ms,
+                    &row.named,
+                    &row.exited_at_ms,
                 ],
             ),
+            Mutation::ExitWorker { incarnation, at_ms } => self
+                .execute(Q::EXIT_WORKER, &[&incarnation, &at_ms])
+                .map(drop),
             Mutation::TouchWorker { incarnation, at_ms } => self
                 .execute(Q::TOUCH_WORKER, &[&incarnation, &at_ms])
                 .map(drop),

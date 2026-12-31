@@ -1111,6 +1111,24 @@ impl Tx for MemoryTx<'_> {
             .collect())
     }
 
+    fn load_open_workers(
+        &mut self,
+        logical_id: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> StoreResult<Vec<WorkerRow>> {
+        let state = &*self.state;
+        state.deployment()?;
+        Ok(state
+            .workers
+            .values()
+            .filter(|row| row.logical_id == logical_id && row.exited_at_ms.is_none())
+            .filter(|row| after.is_none_or(|after| row.incarnation.as_str() > after))
+            .take(limit as usize)
+            .cloned()
+            .collect())
+    }
+
     fn load_unreferenced_workers(
         &mut self,
         after: Option<&str>,
@@ -2597,6 +2615,13 @@ impl Tx for MemoryTx<'_> {
                         _ => return conflict("worker missing or already draining"),
                     }
                 }
+                Mutation::ExitWorker { incarnation, at_ms } => {
+                    if let Some(row) = state.workers.get_mut(&incarnation)
+                        && row.exited_at_ms.is_none()
+                    {
+                        row.exited_at_ms = Some(at_ms);
+                    }
+                }
                 Mutation::TouchWorker { incarnation, at_ms } => {
                     if let Some(row) = state.workers.get_mut(&incarnation) {
                         row.last_seen_at_ms = row.last_seen_at_ms.max(at_ms);
@@ -3166,6 +3191,8 @@ mod tests {
             capability_revision: "c".into(),
             drain_requested_at_ms: None,
             last_seen_at_ms: 0,
+            named: false,
+            exited_at_ms: None,
         })
     }
 
@@ -3219,7 +3246,7 @@ mod tests {
         assert!(matches!(&error, StoreError::Format { found } if found == "execution format 106"));
         assert_eq!(
             error.to_string(),
-            "unsupported store format: found execution format 106, this build reads only execution format 221"
+            "unsupported store format: found execution format 106, this build reads only execution format 222"
         );
         store.set_format(FORMAT);
         assert!(store.begin(Intent::Read).unwrap().load_deployment().is_ok());
