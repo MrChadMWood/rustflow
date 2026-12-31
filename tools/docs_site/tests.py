@@ -53,6 +53,7 @@ class Fixture(unittest.TestCase):
             *public_docs.PUBLIC_ASSETS,
             *public_docs.committed_generated(public_docs.ROOT),
             public_docs.REFUSALS.removeprefix("docs/"),
+            public_docs.RUNTIME_ERRORS.removeprefix("docs/"),
             *(path.removeprefix("docs/") for path in public_docs.NATIVE_HELP.values()),
         ):
             file = self.root / "docs" / relative
@@ -127,6 +128,16 @@ class SiteFixture(Fixture):
             public_docs.ROOT / "tools/docs_site", self.root / "tools/docs_site"
         )
         shutil.copytree(public_docs.ROOT / "examples", self.root / "examples")
+        # The runtime error page checks its codes against these sources.
+        for relative in ("crates/flow-cli/src", public_docs.ENGINE_SOURCES):
+            shutil.copytree(public_docs.ROOT / relative, self.root / relative)
+        # The interpreter-matrix regions list the journeys' GATE_LANES.
+        (self.root / "tests/installed").mkdir(parents=True)
+        for journey in (public_docs.ROOT / "tests/installed").glob("*.py"):
+            shutil.copyfile(journey, self.root / "tests/installed" / journey.name)
+        for relative in public_docs.runtime_error_sources(public_docs.ROOT):
+            (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(public_docs.ROOT / relative, self.root / relative)
 
 
 class Site(SiteFixture):
@@ -172,7 +183,7 @@ class Site(SiteFixture):
         cli = (site / "reference/cli/run.html").read_text()
         self.assertIn("usage: rflow run", unescape(cli))
         rerun = unescape((site / "reference/cli/rerun.html").read_text())
-        self.assertIn('id="flow-rerun-parent"', rerun)
+        self.assertIn('id="rflow-rerun-parent"', rerun)
         self.assertIn("usage: rflow rerun SOURCE --parent RUN", rerun)
         self.assertNotIn("usage: usage:", rerun)
         index = (site / "reference/cli/index.html").read_text()
@@ -183,6 +194,10 @@ class Site(SiteFixture):
         self.assertIn("What to do", diagnostics)
         for page in ("reference/limits.html", "reference/diagnostics.html"):
             self.assertTrue((site / page).is_file(), page)
+        runtime = (site / "reference/runtime-errors.html").read_text()
+        for anchor in ("STORE_BUSY", "STATIC_CHECK_DEADLINE", "STATIC_CHECK_LIMIT_INVALID"):
+            self.assertIn(f'id="{anchor}"', runtime)
+        self.assertIn('href="runtime-errors.html"', diagnostics)
         tutorial = unescape(
             re.sub(r"<[^>]+>", "", (site / "tutorials/first-workflow.html").read_text())
         )

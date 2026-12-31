@@ -1,0 +1,1017 @@
+# What each runtime error code means, for `docs/reference/runtime-errors.md`.
+#
+# `python3 tools/public_docs.py generate` renders the page and
+# `check-generated` keeps it current. The list of codes comes from the code:
+# every code that a message of `python/rflow` or `crates/flow-cli/src` starts
+# with, that a `refused(CODE, ...)` helper prints, or that the execution engine
+# defines as a code constant in `crates/flow-engine/src`. A code found there
+# and not described here, or described here and no longer found, fails the
+# check. Plan refusals belong to `refusals.tsv` and `diagnostics.md` instead.
+#
+# Each code has a `section`, `when` (what happened) and `next` (what the user
+# does). `source` names the file that defines a code the scan cannot follow,
+# such as a code printed from a table; that file must still contain it.
+# Write `rflow` commands and SDK names; no internal vocabulary.
+
+[sections.runs]
+title = "Running and resuming"
+
+[sections.stores]
+title = "Stores"
+
+[sections.tasks]
+title = "Task processes and values"
+
+[sections.outcomes]
+title = "Run outcomes"
+intro = "`rflow run --target T` reports how the runs it started or worked on ended in its exit status, and names each such run on standard error with its code. Read a named run with `rflow deploy inspect --run-id RUN --target T`."
+
+[sections.artifacts]
+title = "Restoring stored values"
+intro = "`rflow artifact-restore` writes the stored bytes of one accepted output back from an artifact root or object store. Nothing is written when it refuses."
+
+[sections.recovery]
+title = "Recovery holds and restore"
+
+[sections.selection]
+title = "Rerun selections"
+
+[sections.deployments]
+title = "Deployments and workers"
+
+[sections.logins]
+title = "PostgreSQL logins and roles"
+
+[sections.projects]
+title = "Projects and flows"
+
+[sections.schedules]
+title = "Schedules, triggers and sensors"
+
+[sections.backfills]
+title = "Backfills"
+
+[sections.partitions]
+title = "Partitions"
+
+[sections.streams]
+title = "Ordered streams and gates"
+
+[sections.declarations]
+title = "Declaring tasks and assets in Python"
+intro = "The SDK checks these declarations when it reads the module, before anything runs. The message starts with the file and line of the declaration."
+
+[sections.operations]
+title = "Limits, policies and maintenance"
+
+[sections.inbox]
+title = "Inbox delivery"
+intro = "These refusals exit with status 7. Nothing was declared, reserved or delivered."
+
+[sections.catalog]
+title = "Catalog"
+
+# Running and resuming
+
+[codes.ENGINE_PLAN_INVALID]
+section = "runs"
+when = "The execution engine refused the plan or the run request. The message lists each problem as `[CODE] message`."
+next = "Fix each listed problem in the flow, then run the command again. Nothing was written."
+
+[codes.ENGINE_REJECTED]
+section = "runs"
+when = "The deployment refused the command: its arguments are not valid there, it conflicts with what the deployment recorded, the state it expected changed, or the deployment is inactive."
+next = "Read the reason, inspect the run with `rflow inspect`, and repeat the command with current values. Nothing was written."
+
+[codes.ENGINE_CLAIM_REFUSED]
+section = "runs"
+when = "A worker may not take the task: it is not registered, belongs to another deployment incarnation, is draining, is not eligible, or the task prefers other workers for now."
+next = "Run the task from an eligible worker, or change the worker profile or eligibility policy. `rflow tasks explain` shows why each worker is refused."
+
+[codes.ENGINE_COMMIT_UNKNOWN]
+section = "runs"
+when = "The connection to the store was lost while a change was being committed, so it is not known whether the change took effect."
+next = "Repeat the same command: it is idempotent. Or inspect the run to see what was recorded."
+
+[codes.ENGINE_EXECUTION]
+section = "runs"
+when = "The worker loop of `rflow run`, `rflow resume` or `rflow rerun` stopped. When the store stopped answering while the worker held a lease, the task bodies were stopped."
+next = "Fix the cause given in the message, then resume the run. Tasks that were stopped are retried or held as their policy says."
+
+[codes.ENGINE_NOT_LINKED]
+section = "runs"
+when = "This build of `rflow` cannot execute tasks itself, so it cannot run work with `--slots` above 0."
+next = "Submit with `--slots 0` and execute the work with `rflow worker`, or install the released `rflow` wheel."
+
+[codes.ENGINE_READ_UNAVAILABLE]
+section = "runs"
+when = "This build of `rflow` does not include the reader of run history."
+next = "Install the released `rflow` wheel."
+
+[codes.ENGINE_ROUTE_UNAVAILABLE]
+section = "runs"
+when = "The command form or option cannot be used with this plan: a plan that keeps its own store cannot take `--slots`, `--run`, more than 2 workers or `--max-attempts` above 1, a plan with partitioned assets cannot use the named feature, and an execution-engine deployment is rerun, restored and recovered with its own commands."
+next = "Remove the option the message names, or use the command it suggests: `rflow rerun --parent RUN`, `rflow restore` or `rflow recovery`."
+
+[codes.ENGINE_RUN_NOT_FOUND]
+section = "runs"
+when = "The deployment holds no run, or no run with the id given to `--run-id` or `--after`."
+next = "List the runs with `rflow runs list` and repeat the command with an existing run id, or start a new run."
+
+[codes.ENGINE_TASK_NOT_FOUND]
+section = "runs"
+when = "The run has no task of that name."
+next = "Check the task name with `rflow inspect --run-id RUN`."
+
+[codes.ENGINE_RESUME_MISMATCH]
+section = "runs"
+when = "`rflow resume` was given a plan that no run of the deployment retains: the flow's source changed since the run started."
+next = "Resume with the exact plan the run started with, or start a new run of the changed flow."
+
+[codes.ENGINE_RESUME_FORM]
+section = "runs"
+when = "A linked resume named an execution-engine deployment. Its linked runs continue in their parent's deployment."
+next = "Run the command the message prints, which names the run with `--run-id`. Nothing was written."
+
+[codes.ENGINE_RERUN_FORM]
+section = "runs"
+when = "`rflow rerun --from-db` named an execution-engine deployment. Its linked runs are written beside the parent run in the same deployment, not into a new `--db`."
+next = "Run the command the message prints. Nothing was written."
+
+[codes.ENGINE_RERUN_REFUSED]
+section = "runs"
+when = "The engine refused the rerun. The message lists each problem as `[CODE] task: message`, such as an unknown parent run or task, or a selection the parent cannot satisfy."
+next = "Fix the selection or the parent run id, then repeat the rerun. Nothing was written."
+
+[codes.ENGINE_REPLY_UNDELIVERED]
+section = "runs"
+when = "The operation was committed, but its reply could not be written to standard output."
+next = "Inspect the run for what was recorded; do not assume that the operation failed."
+
+[codes.ENGINE_ASSET_INVALID]
+section = "runs"
+when = "The value given as an asset is not an asset key."
+next = "Name the asset as `namespace:name`."
+
+[codes.INVALID_RUN_CONTEXT]
+section = "runs"
+when = "The run context, such as the run parameters or the selected partitions, is not a JSON object, or does not match the request."
+next = "Give each run parameter as `--param KEY=VALUE` with a JSON-compatible value."
+
+[codes.RUN_CONTEXT_TOO_LARGE]
+section = "runs"
+when = "The run context, the run parameters and partition selection together, is larger than the engine stores for one run."
+next = "Pass fewer or smaller parameters; keep large inputs in a task's data instead."
+
+[codes.STATIC_CHECK_DEADLINE]
+section = "runs"
+when = "The check that reads the task declarations before anything runs did not finish within its bound, for example on a heavily loaded host. The request was not judged invalid."
+next = "Repeat the command. On a slow host, set `RUSTFLOW_STATIC_CHECK_MS` to raise the base of the bound."
+
+[codes.STATIC_CHECK_LIMIT_INVALID]
+section = "runs"
+when = "`RUSTFLOW_STATIC_CHECK_MS` is not a decimal number of milliseconds from 1,000 to 86,400,000."
+next = "Unset the variable or set it within that range. Nothing was written."
+
+# Stores
+
+[codes.STORE_BUSY]
+section = "stores"
+when = "Another connection held the SQLite store's lock for this command's whole busy limit: 5 seconds, or the plan's `exchange_ms` budget on a renewal connection. The command did not complete."
+next = "Repeat the command once the other writer finishes."
+
+[codes.ENGINE_STORE]
+section = "stores"
+when = "The execution store refused or failed an operation: its stored state is invalid, a precondition failed, or the backend reported an error."
+next = "Read the cause in the message. If the store is busy, repeat the command; if it reports invalid state, restore the deployment from a backup with `rflow restore`."
+
+[codes.ENGINE_STORE_FORMAT]
+section = "stores"
+when = "The store is not an execution-engine deployment: it was written by a run that keeps its own storage, such as an `--artifact-root` run. Stores are never converted."
+next = "Use that run's own commands on this store, or give the command a new `--db` path or a database without the execution schema."
+
+[codes.ENGINE_STORE_MISSING]
+section = "stores"
+when = "No execution deployment exists at the given `--db` path."
+next = "Check the path, or start a run that creates the store."
+
+[codes.ENGINE_STORE_AGAIN]
+section = "stores"
+when = "The stored objects that a completion or restore names are being removed by the store's cleanup of unreferenced objects."
+next = "Store the objects again and repeat the command; a worker does this when it retries. Nothing was written."
+
+[codes.ARTIFACTS_UNREACHABLE]
+section = "stores"
+when = "The configured artifact store cannot be used, for example a missing directory or an unreachable object store."
+next = "Fix the artifact root or object store configuration that the message names, then repeat the command."
+
+[codes.POSTGRES_URL]
+section = "stores"
+when = "The `postgresql://` URL in `RUSTFLOW_POSTGRES_DSN` cannot be used, for the reason given."
+next = "Correct the URL. Nothing was written."
+
+[codes.POSTGRES_URL_ENGINE_ONLY]
+section = "stores"
+when = "This run keeps its own PostgreSQL store, which needs a keyword DSN for a local Unix socket. A `postgresql://` URL serves execution-engine runs and shared deployments only."
+next = "Set `RUSTFLOW_POSTGRES_DSN` to a keyword DSN such as `host=/socket/dir dbname=... user=...`. Nothing was written."
+
+# Task processes and values
+
+[codes.EXCHANGE_BUDGET_EXCEEDED]
+section = "tasks"
+when = "A lease renewal did not finish within the plan's exchange budget, so the worker could not confirm that it still owned the task. The task process was stopped and the attempt is held."
+next = "Inspect the task with `rflow inspect`, then resolve the hold with `rflow recovery`. Raise `exchange_ms` if the store is slow."
+
+[codes.TASK_BUDGET_EXCEEDED]
+section = "tasks"
+when = "A task process ran past the plan's task budget and was killed. The attempt is held because its effects may have begun."
+next = "Inspect the task, resolve the hold with `rflow recovery`, and raise `task_ms` if the task needs longer."
+
+[codes.TRUST_POLICY_FORBIDS_CODEC]
+section = "tasks"
+when = "A task declares a pickle or custom codec, which runs arbitrary code when a value is read, and the trust policy was not given."
+next = "Pass `--trust-codecs` (SDK: `trust_codecs=True`) if you trust the code, or return a value the default codecs store. Nothing was written."
+
+# Run outcomes
+
+[codes.RUN_FAILED]
+section = "outcomes"
+source = "python/rflow/_local_deployment.py"
+when = "A run the command started or worked on failed. The command exits with status 1."
+next = "Read the failed task with `rflow deploy inspect --run-id RUN --target T`, fix it, and rerun or resume the run."
+
+[codes.RUN_BLOCKED]
+section = "outcomes"
+source = "python/rflow/_local_deployment.py"
+when = "No run failed, but one is blocked: held work, or an input whose stored bytes are gone, waits for an operator. The command exits with status 4."
+next = "List the holds with `rflow recovery list` and resolve them."
+
+[codes.RUN_CANCELLED]
+section = "outcomes"
+source = "python/rflow/_local_deployment.py"
+when = "No run failed or is blocked, but one was cancelled. The command exits with status 5."
+next = "Start a new run if the work is still needed."
+
+[codes.RUN_LIMIT_REACHED]
+section = "outcomes"
+when = "The flow already has its maximum number of active runs and its limit says `on-limit: skip`, so no run was started. `rflow run` exits with status 3."
+next = "Wait for an active run to finish, or raise the flow's `max-active-runs`."
+
+[codes.RUN_EXPIRED]
+section = "outcomes"
+when = "The run id names a run that retention removed. A run id is never reused."
+next = "Choose a new run id, or omit `--run-id`."
+
+[codes.RUN_NOT_FOUND]
+section = "outcomes"
+when = "The deployment has no run with the given id."
+next = "List the runs with `rflow runs list --target T` and use an existing run id."
+
+# Restoring stored values
+
+[codes.ENGINE_ARTIFACT_RESTORE_USAGE]
+section = "artifacts"
+when = "The command line is incomplete or malformed."
+next = "Give `TASK FILE`, the deployment and the store, as the usage line in the message shows."
+
+[codes.ENGINE_ARTIFACT_RESTORE_TASK]
+section = "artifacts"
+when = "The run has no task of that name."
+next = "Check the task name with `rflow inspect --run-id RUN`."
+
+[codes.ENGINE_ARTIFACT_RESTORE_NOT_ACCEPTED]
+section = "artifacts"
+when = "The task has no accepted success, so it has no stored values."
+next = "Choose a task whose last attempt succeeded."
+
+[codes.ENGINE_ARTIFACT_RESTORE_SLOT]
+section = "artifacts"
+when = "The task has no output of the name given to `--slot`, or has several outputs and none was named."
+next = "Name one of the outputs that the message lists with `--slot`."
+
+[codes.ENGINE_ARTIFACT_RESTORE_INLINE]
+section = "artifacts"
+when = "The output is stored in the deployment itself, so there are no store bytes to restore."
+next = "Nothing needs restoring; read the value with `rflow inspect`."
+
+[codes.ENGINE_ARTIFACT_RESTORE_MISMATCH]
+section = "artifacts"
+when = "The file is not an exact copy of the accepted value (its size or digest differs), could not be read, or changed while it was copied."
+next = "Restore from an exact copy of the value, such as a backup of the artifact store."
+
+[codes.ENGINE_ARTIFACT_RESTORE_STORE]
+section = "artifacts"
+when = "The artifact root or object store cannot be used: it is not initialized, or it cannot be opened."
+next = "Give the run's own `--artifact-root` or `--object-store` configuration."
+
+# Recovery holds and restore
+
+[codes.ENGINE_RECOVERY_USAGE]
+section = "recovery"
+when = "The `rflow recovery` command line is incomplete or malformed."
+next = "See `rflow recovery --help`. Nothing was read or recorded."
+
+[codes.ENGINE_RECOVERY_FORM]
+section = "recovery"
+when = "A recovery command for a store that keeps its own storage named an execution-engine deployment, which is restored with `rflow restore`."
+next = "Run the command the message prints. Nothing was written."
+
+[codes.ENGINE_RESOLUTION_INVALID]
+section = "recovery"
+when = "The resolution request is malformed: an unknown action, a missing field, or an actor or explanation that is too long."
+next = "Correct the request as the message says. Nothing was recorded."
+
+[codes.ENGINE_RESOLUTION_REFUSED]
+section = "recovery"
+when = "The deployment refused the resolution: the hold is no longer open at that epoch, the action contradicts what the hold recorded (a cancelled task can only be abandoned or established as not started), or a different request already resolved it."
+next = "Run `rflow recovery list` for the current hold and its epoch, then choose an action it allows. Nothing was recorded."
+
+[codes.ENGINE_RESULT_UNREADABLE]
+section = "recovery"
+when = "The retained result file that the resolution names cannot be read."
+next = "Check the path and its permissions."
+
+[codes.ENGINE_RESULT_INVALID]
+section = "recovery"
+when = "The retained result file is too large or is not a valid result."
+next = "Give the exact result file that the task wrote."
+
+[codes.RESOLUTION_ACTOR_RESERVED]
+section = "recovery"
+when = "An operator resolution names an actor that starts with `evaluator:`, which is reserved for recovery evaluators."
+next = "Name yourself with another `--actor`."
+
+[codes.HOLD_NOT_FOUND]
+section = "recovery"
+when = "`rflow recovery evaluate --dry-run` names a run, task and epoch that have no hold on the target. The command exits with status 1."
+next = "Run `rflow recovery list` for the open holds and their epochs."
+
+[codes.HOLD_CLOSED]
+section = "recovery"
+when = "A recovery evaluator's request was not dispatched because its hold was resolved first; the request is recorded as skipped."
+next = "Nothing to do: the hold is already resolved."
+
+[codes.RECOVERY_INVALID]
+section = "recovery"
+when = "A recovery evaluator's project settings are not valid."
+next = "Correct the recovery section of the project file and plan again."
+
+[codes.RECOVERY_NOT_FOUND]
+section = "recovery"
+when = "The project declares no recovery evaluator of that name."
+next = "Check the name with `rflow project flows`."
+
+[codes.ENGINE_RESTORE_REFUSED]
+section = "recovery"
+when = "`rflow restore` could not validate or activate the restored copy. The message lists each problem as `[CODE] message`, such as a copy that is still active or a reference to a missing value."
+next = "Restore an inactive copy of the deployment, fix the listed problems, and validate it again. Nothing was written."
+
+[codes.ENGINE_RESTORE_COPY]
+section = "recovery"
+when = "The deployment could not be copied for restore, for the reason given."
+next = "Fix the cause, such as space or permissions at the destination, and repeat the command. Nothing was written."
+
+[codes.ENGINE_RESTORE_INCARNATION]
+section = "recovery"
+when = "The deployment's incarnation is not the one the command expected."
+next = "Check that you named the right deployment, and give its current incarnation. Nothing was written."
+
+# Rerun selections
+
+[codes.SELECT_EMPTY]
+section = "selection"
+when = "The selection names no task and no asset."
+next = "Name at least one task or asset to rerun."
+
+[codes.SELECT_UNKNOWN_TASK]
+section = "selection"
+when = "The selection names a task the plan does not have."
+next = "Check the task name against the flow."
+
+[codes.SELECT_UNKNOWN_ASSET]
+section = "selection"
+when = "The selection names an asset that no task of the plan materializes."
+next = "Check the asset key against the flow's declared assets."
+
+[codes.EXCLUDE_EMPTY]
+section = "selection"
+when = "The exclusion leaves no task to run."
+next = "Exclude fewer tasks."
+
+[codes.EXCLUDE_UNKNOWN_TASK]
+section = "selection"
+when = "The exclusion names a task the plan does not have."
+next = "Check the task name against the flow."
+
+[codes.RERUN_PARTITION_OUTSIDE_PARENT]
+section = "selection"
+when = "The rerun's partitions name a slice or a domain that the parent run did not select."
+next = "Rerun only partitions the parent run selected, or start a new run for the others."
+
+# Deployments and workers
+
+[codes.DEPLOYMENT_REQUIRED]
+section = "deployments"
+when = "The command needs a deployment and none was named."
+next = "Name it with one of `--target T`, `--backend NAME` and `--profile FILE`."
+
+[codes.DEPLOY_PROFILE]
+section = "deployments"
+when = "The deployment profile, or a file it names such as a password file, cannot be used: it is not an absolute path, not a regular private file, too large, or not a valid profile."
+next = "Fix the profile or the file that the message names."
+
+[codes.DEPLOY_EXISTS]
+section = "deployments"
+when = "`rflow deploy init` found a file at the profile's path, or the PostgreSQL schema already exists. A deployment is never adopted."
+next = "Use the existing deployment (`rflow deploy status` reads it), or choose another path or schema. Nothing was written."
+
+[codes.DEPLOY_NOT_FOUND]
+section = "deployments"
+when = "No usable deployment exists at the profile's path or schema."
+next = "Create it with `rflow deploy init` and the same `--target`, `--backend` or `--profile`."
+
+[codes.DEPLOY_UNREACHABLE]
+section = "deployments"
+when = "The deployment's database could not be reached, or stayed locked or in conflict for the whole command."
+next = "Check that the database is running and reachable, then repeat the command."
+
+[codes.DEPLOY_STORE]
+section = "deployments"
+when = "The deployment's store failed an operation, or a directory for it could not be created."
+next = "Read the cause in the message, fix it, and repeat the command."
+
+[codes.DEPLOY_COMMIT_UNKNOWN]
+section = "deployments"
+when = "The connection was lost while a change was being committed, so it is not known whether the change took effect."
+next = "Repeat the same command: it is idempotent."
+
+[codes.DEPLOY_REJECTED]
+section = "deployments"
+when = "The deployment refused the command for the reason given."
+next = "Inspect the deployment with `rflow deploy status`, then repeat the command with current values."
+
+[codes.DEPLOY_PLAN_INVALID]
+section = "deployments"
+when = "A plan document or eligibility declaration sent to the deployment is not valid."
+next = "Plan the project again with the same `rflow` version and submit the new plan. Nothing was written."
+
+[codes.DEPLOY_ROUTE_UNAVAILABLE]
+section = "deployments"
+when = "A shared deployment runs only plans the execution engine runs, and this plan needs a feature it does not run yet."
+next = "Remove the feature that the message names, or run the flow locally."
+
+[codes.DEPLOY_RUN_CONFLICT]
+section = "deployments"
+when = "The run id given with `--run-id` already names another submission."
+next = "Choose a new run id, or omit `--run-id`."
+
+[codes.DEPLOY_TASK_NOT_FOUND]
+section = "deployments"
+when = "The run has no task of that name."
+next = "Check the run id and task name with `rflow deploy inspect`."
+
+[codes.DEPLOY_WORKER]
+section = "deployments"
+when = "`rflow worker` stopped because its loop failed, for the reason given."
+next = "Fix the cause and start the worker again; its unfinished work is recovered by its leases."
+
+[codes.DEPLOY_WORKER_NOT_FOUND]
+section = "deployments"
+when = "The deployment has no worker with that incarnation, for example the worker that `--replace` names."
+next = "List the workers with `rflow workers` and use an existing incarnation."
+
+[codes.WORKER_PROFILE]
+section = "deployments"
+when = "The worker profile document cannot be read, is too large, or is not a valid profile."
+next = "Fix the profile document that the message names."
+
+[codes.WORKER_PROFILE_WIDENED]
+section = "deployments"
+when = "A command-line flag would give the worker more than its named profile allows. Flags may only narrow a profile."
+next = "Remove the flag, or change the profile itself. Nothing was written."
+
+
+# PostgreSQL logins and roles
+
+[codes.DEPLOY_PERMISSION]
+section = "logins"
+when = "PostgreSQL refused this login the statement. A login that runs work needs the deployment's runtime role, and one that reads needs its read role."
+next = "Have the schema owner run `rflow deploy grants --apply` and an administrator grant the role to the login. Nothing was written."
+
+[codes.DEPLOY_NOT_OWNER]
+section = "logins"
+when = "`rflow deploy grants --apply` ran with a login that does not own the deployment's schema."
+next = "Apply the grants with the schema owner's credential, or print them with `rflow deploy grants` for the owner. Nothing was written."
+
+[codes.DEPLOY_ROLES]
+section = "logins"
+when = "The role prefix is not a lower-case identifier of the allowed length outside `pg_`."
+next = "Set `role_prefix` in the profile, or `role-prefix` on the project target."
+
+[codes.ROLES_IGNORED]
+section = "logins"
+when = "Warning: group roles are a PostgreSQL setting, so a SQLite deployment ignores `roles` and `role_prefix`."
+next = "Remove the role settings from the SQLite profile, or ignore the warning."
+
+[codes.ROLES_UNFINISHED]
+section = "logins"
+when = "Warning: the login may not create roles, so some group roles were not created or granted. The message prints the SQL that would finish them."
+next = "Have someone who may create roles run the printed SQL, then have the schema owner run `rflow deploy grants --apply`."
+
+# Projects and flows
+
+[codes.PROJECT_INVALID]
+section = "projects"
+when = "The project, or the desired state planned from it, is not valid or is too large to plan."
+next = "Fix the project file as the message says and plan again."
+
+[codes.PROJECT_NOT_APPLIED]
+section = "projects"
+when = "`rflow run --target` or another project command found that the project file differs from what was applied to the target."
+next = "Apply it with `rflow project apply --target T`, or pass `--apply` to apply it as part of the command."
+
+[codes.FLOW_NOT_REGISTERED]
+section = "projects"
+when = "No applied project registers the flow that `--flow` names."
+next = "Apply the project that declares the flow with `rflow project apply`."
+
+[codes.FLOW_RETIRED]
+section = "projects"
+when = "The flow was removed from the project and retired, so it starts no new runs."
+next = "Add the flow back to the project and apply it, or run another flow."
+
+[codes.FLOW_PROTECTED]
+section = "projects"
+when = "The plan would retire a flow whose applied settings say `protect: true`."
+next = "Keep the flow in the project, or apply `protect: false` first and then remove it."
+
+[codes.FLOW_IS_EVALUATOR]
+section = "projects"
+when = "`rflow run` or `rflow deploy submit` named a sensor or recovery evaluator flow, whose runs only its automation starts."
+next = "Run the flow the evaluator starts, or evaluate the sensor with `rflow sensors evaluate`."
+
+[codes.INVALID_EVALUATOR_PLAN]
+section = "projects"
+when = "An evaluator flow is not one task without edges and outputs; its result is the evaluation."
+next = "Make the evaluator a single task that returns its decision."
+
+[codes.RESOURCE_OWNED_ELSEWHERE]
+section = "projects"
+when = "A flow or resource of the plan was applied by another project."
+next = "Rename it in this project, or remove it from the other project first."
+
+[codes.RESOURCE_MANAGED_BY_PROJECT]
+section = "projects"
+when = "A command would change a resource that a project manages."
+next = "Change it in the project file and apply it, or pass `--override-project` to change it anyway."
+
+[codes.AUTOMATION_NOT_FOUND]
+section = "projects"
+when = "The deployment has no automation of that name."
+next = "List the deployment's schedules, triggers, sensors and backfills and use an existing name."
+
+[codes.AUTOMATION_TARGET_MISSING]
+section = "projects"
+when = "A schedule, trigger or sensor names a flow that the project does not declare."
+next = "Name a flow that `rflow project flows` lists."
+
+[codes.AUTOMATION_CONFLICT]
+section = "projects"
+when = "An automation's name is taken by an automation of another kind, or its target flow would change. An automation's flow never changes."
+next = "Give the new automation another name."
+
+[codes.AUTOMATION_PROTECTED]
+section = "projects"
+when = "The plan would retire an automation whose applied settings say `protect: true`."
+next = "Keep the automation in the project, or apply `protect: false` first and then remove it."
+
+[codes.AUTOMATION_ENDED]
+section = "projects"
+when = "An operator action names an automation that has ended."
+next = "Nothing to change on it; create a new automation if the work is still needed."
+
+[codes.AUTOMATION_CRON]
+section = "projects"
+when = "A schedule's cron expression is not valid. A cron expression has five fields: minute, hour, day of month, month and day of week."
+next = "Correct the field that the message names."
+
+[codes.AUTOMATION_TIMEZONE]
+section = "projects"
+when = "A schedule's timezone is not an IANA timezone name, or the planning host has no usable data for it."
+next = "Use a name such as `Europe/Berlin`, and install the system timezone data on the planning host."
+
+[codes.AUTOMATION_START]
+section = "projects"
+when = "A schedule's `start` is at or after the end of its pinned calendar."
+next = "Choose an earlier start."
+
+[codes.CONDITION_INVALID]
+section = "projects"
+when = "A trigger's `when:` condition is malformed, for example an unknown clause, a run-scoped condition with partitions, or a condition that watches its own flow."
+next = "Correct the condition as the message says."
+
+# Schedules, triggers and sensors
+
+[codes.SCHEDULE_NOT_FOUND]
+section = "schedules"
+when = "The deployment has no schedule of that name."
+next = "List the schedules with `rflow schedules list` and use an existing name."
+
+[codes.SCHEDULE_FLOW_MISMATCH]
+section = "schedules"
+when = "The schedule that a manual tick names does not start this run's flow."
+next = "Name a schedule of the flow."
+
+[codes.SCHEDULE_NOT_A_TICK]
+section = "schedules"
+when = "The instant given to `--tick` or `--at` is not a UTC instant or a tick of the schedule."
+next = "Give a tick of the schedule as `YYYY-MM-DDTHH:MM:SSZ` or as a tick key `YYYYMMDDTHHMMSSZ`; `rflow schedules show` lists them."
+
+[codes.SCHEDULE_SKIP]
+section = "schedules"
+when = "`rflow schedules skip` was not given the tick or the reason."
+next = "Name the tick with `--at INSTANT` and say why with `--reason TEXT`."
+
+[codes.SCHEDULE_TICK_DISPATCHED]
+section = "schedules"
+when = "The tick's run was already started, so skipping the tick would not stop it."
+next = "Cancel the run instead, with `rflow cancel`."
+
+[codes.SCHEDULE_TICK_REQUESTED]
+section = "schedules"
+when = "The tick's run request is waiting to be started."
+next = "Repeat the command after it starts, or cancel the run then."
+
+[codes.SCHEDULE_TICK_PASSED]
+section = "schedules"
+when = "The tick was evaluated without a run (coalesced, missed or skipped), or the schedule is past it, so it never runs."
+next = "Nothing to skip. Start the run by hand, or with a backfill, if it is still needed."
+
+[codes.SCHEDULE_PARTITION_INVALID]
+section = "schedules"
+when = "A schedule's `partitions:` rule is malformed, or of the wrong kind for its domain."
+next = "Correct the rule as the message says, for example `{last: N}` or `{offset: N}`."
+
+[codes.SCHEDULE_PARTITION_REQUIRED]
+section = "schedules"
+when = "The flow's partitioned assets need a partition selection and the schedule has no `partitions:`, or its rule names no domain the flow can select."
+next = "Add a `partitions:` rule for the flow's domain to the schedule."
+
+[codes.TRIGGER_NOT_FOUND]
+section = "schedules"
+when = "The deployment has no trigger of that name."
+next = "List the triggers with `rflow triggers list` and use an existing name."
+
+[codes.TRIGGER_ENDED]
+section = "schedules"
+when = "`rflow triggers pause` or `resume` named a retired trigger."
+next = "Nothing to change; add the trigger back to the project if it is still needed."
+
+[codes.SENSOR_NOT_FOUND]
+section = "schedules"
+when = "The project or deployment has no sensor of that name."
+next = "List the sensors with `rflow sensors list` and use an existing name."
+
+[codes.SENSOR_REFUSED]
+section = "schedules"
+when = "The sensor operation named a retired sensor, or a cursor outside the sensor's bounds."
+next = "Use an active sensor, or give a cursor the sensor accepts."
+
+[codes.SENSOR_EVALUATION_NOT_FOUND]
+section = "schedules"
+when = "The sensor recorded no evaluation with that number."
+next = "Run `rflow sensors show NAME` for its recorded evaluations."
+
+# Backfills
+
+[codes.BACKFILL_INVALID]
+section = "backfills"
+when = "The backfill request is malformed, for example a `--from` or `--to` that is not a date or a UTC instant, or a keys file that cannot be read."
+next = "Correct the option that the message names."
+
+[codes.BACKFILL_NOT_FOUND]
+section = "backfills"
+when = "The deployment has no backfill of that name."
+next = "List the backfills with `rflow backfills list` and use an existing name."
+
+[codes.BACKFILL_CONFLICT]
+section = "backfills"
+when = "An automation of that name exists with another definition."
+next = "Give the new backfill another name."
+
+[codes.BACKFILL_ENDED]
+section = "backfills"
+when = "The backfill has finished or was cancelled, so it cannot be paused, resumed or repaired."
+next = "Create a new backfill if the work is still needed."
+
+[codes.BACKFILL_UNSEALED]
+section = "backfills"
+when = "The backfill is still being created."
+next = "Repeat its `rflow backfills create` command, which finishes creating it."
+
+[codes.BACKFILL_NOT_REPAIRABLE]
+section = "backfills"
+when = "`rflow backfills repair` named a member that cannot be repaired, for example one that was never admitted."
+next = "Repair a member that ran and did not succeed; `rflow backfills show` lists them."
+
+[codes.BACKFILL_SCHEDULE_NOT_FOUND]
+section = "backfills"
+when = "The schedule that `--schedule` names does not exist, or does not start this flow."
+next = "Name one of the flow's schedules, or give the interval with `--every`."
+
+[codes.BACKFILL_KEY_UNORDERED]
+section = "backfills"
+when = "A listed key gives an ordered task of the flow no position in its stream."
+next = "List keys that are positions of the task's stream, such as interval positions `YYYYMMDDTHHMMSSZ`."
+
+[codes.BACKFILL_POLICY_INVALID]
+section = "backfills"
+when = "An automatic backfill policy in the project is not valid."
+next = "Correct the policy as the message says and plan again."
+
+# Partitions
+
+[codes.INVALID_PARTITIONS]
+section = "partitions"
+when = "The plan's partition declarations are malformed, for example a binding to an undeclared domain or an output on an asset the task does not produce."
+next = "Correct the partition declaration that the message names."
+
+[codes.PARTITIONS_NEED_RECORD_ASSETS]
+section = "partitions"
+when = "A task produces a partitioned asset without `record_assets=True`."
+next = "Set `record_assets=True` on the task."
+
+[codes.PARTITION_DOMAIN_INVALID]
+section = "partitions"
+when = "A partition domain's definition is not valid, for example a weekly domain without `week-start`, a static domain without keys, a repeated key or an unknown option."
+next = "Correct the definition as the message says."
+
+[codes.PARTITION_DOMAIN_CONFLICT]
+section = "partitions"
+when = "A domain name is declared with two different definitions, or with another kind than the deployment stores."
+next = "Give one of the domains another name."
+
+[codes.PARTITION_DOMAIN_TIMEZONE]
+section = "partitions"
+when = "The planning host has no usable data for a time domain's timezone."
+next = "Install the system timezone data on the planning host, or use another timezone."
+
+[codes.PARTITION_DOMAIN_UNKNOWN]
+section = "partitions"
+when = "The deployment has no partition domain of that name."
+next = "List the domains with `rflow partitions list` and use an existing name."
+
+[codes.PARTITION_DOMAIN_RETIRED]
+section = "partitions"
+when = "`rflow partitions add` or `retire` named a retired domain."
+next = "Declare the domain again in the project if it is still needed."
+
+[codes.PARTITION_MEMBERSHIP_FIXED]
+section = "partitions"
+when = "The domain's keys cannot be added or retired by command: a static domain changes with its definition, a time domain's keys are computed, and a multi-dimensional domain has none of its own."
+next = "Change the domain's definition in the project instead."
+
+[codes.PARTITION_KEY_INVALID]
+section = "partitions"
+when = "A partition key is not 1 to 128 letters, digits, `_`, `.`, `:` or `-`, is given twice, or is both added and retired."
+next = "Correct the key that the message names."
+
+[codes.PARTITION_KEY_UNKNOWN]
+section = "partitions"
+when = "The key was never a member of the domain."
+next = "List the domain's keys with `rflow partitions list --domain D`."
+
+[codes.PARTITION_MAPPING_INVALID]
+section = "partitions"
+when = "A partition mapping between assets is not valid, for example a `from_=` that names no output asset."
+next = "Correct the mapping as the message says."
+
+[codes.PARTITION_MISSING_INVALID]
+section = "partitions"
+when = "The `missing=` policy of a partitioned input is not one of the allowed values."
+next = "Use one of the values that the message lists."
+
+[codes.PARTITION_SELECTION_INVALID]
+section = "partitions"
+when = "The `--partition` or `--partitions` selection of a run is malformed or names no key of the flow's domains."
+next = "Select partitions as `[DOMAIN=]KEY` or `[DOMAIN=]FIRST..LAST`, or `all`."
+
+[codes.ASSET_NOT_PARTITIONED]
+section = "partitions"
+when = "The asset has no partition binding."
+next = "Name a partitioned asset, or omit the partition options."
+
+[codes.ASSET_PARTITION_CONFLICT]
+section = "partitions"
+when = "Two flows bind one asset to partitions differently, or a binding's domain would change."
+next = "Bind the asset the same way in every flow, or give it another key."
+
+# Ordered streams and gates
+
+[codes.ORDER_INVALID]
+section = "streams"
+when = "A task's `order=` declaration is malformed or cannot be used."
+next = "Correct the declaration as the message says."
+
+[codes.ORDER_STREAM_REQUIRED]
+section = "streams"
+when = "An ordered task needs a named stream: it produces several ordered assets, or its run belongs to no registered flow."
+next = "Name the stream with `order={\"stream\": ...}`."
+
+[codes.ORDER_WITH_ONCE_GROUP]
+section = "streams"
+when = "An ordered task with unit `group` is also once-only. One admission cannot cover several positions."
+next = "Use unit `strict`, or remove `once=`."
+
+[codes.ORDER_POSITION_MISSING]
+section = "streams"
+when = "An ordered task's run carries no position: an interval-ordered task in a run without a tick, or an explicitly positioned task without its context key."
+next = "Start the run from its schedule, or pass the position the task orders by."
+
+[codes.ORDER_UNIT_GROUPED]
+section = "streams"
+when = "A strict ordered task's run covers several positions of its stream. A strict unit is one position."
+next = "Run one position at a time, or declare unit `group`."
+
+[codes.ORDER_GROUP_TOO_LARGE]
+section = "streams"
+when = "A grouped ordered task's run covers more positions than one group allows."
+next = "Split the range into smaller runs."
+
+[codes.ORDER_START_DIFFERS]
+section = "streams"
+when = "Warning from `rflow project plan`: an ordered task declares a start that its stored stream does not have."
+next = "Move the stream's start with `rflow streams start`, or change the declared start."
+
+[codes.ORDER_WAIT_WITH_RUN_LIMIT]
+section = "streams"
+when = "Warning: a run waits for its flow's active-run limit while an active run of the flow has a gated task waiting, so neither may progress."
+next = "Raise `max-active-runs`, or let the waiting gate pass with `rflow streams pass`."
+
+[codes.ORDER_STREAM_UNKNOWN]
+section = "streams"
+when = "The deployment has no stream of that name: nothing occupies or starts it."
+next = "List the streams with `rflow streams list` and use an existing name."
+
+[codes.ORDER_UNIT_PASSED]
+section = "streams"
+when = "`rflow streams pass` named a position that another pass already marked."
+next = "Nothing to do: the position is already passed."
+
+[codes.ORDER_MARK_SUPERSEDED]
+section = "streams"
+when = "`rflow streams start` repeated a start that a later start superseded."
+next = "Read the stream's current start with `rflow streams show`."
+
+[codes.ORDER_MARK_INVALID]
+section = "streams"
+when = "`rflow streams start` or `pass` is missing the stream name, the position, `--actor` or `--reason`, or one of them is too long."
+next = "Give a stream, a position, an `--actor` without spaces (at most 256 bytes) and a one-line `--reason` (at most 2048 bytes)."
+
+[codes.GATE_INVALID]
+section = "streams"
+when = "A task's `gate=` is malformed, or is declared on a hook, which runs after its `after` list settles and takes no gate."
+next = "Correct the gate as the message says."
+
+[codes.GATE_UNKNOWN_TASK]
+section = "streams"
+when = "A gate names a task that is not in the flow, is the task itself, or is not one of its predecessors."
+next = "Gate on a predecessor of the task."
+
+# Declaring tasks and assets in Python
+
+[codes.ENTRY_POINT_UNGUARDED]
+section = "declarations"
+when = "The module calls a run function at module scope, which would run again each time a worker imports the module."
+next = "Call it under `if __name__ == \"__main__\":`."
+
+[codes.INVALID_ASSET_STRUCTURE]
+section = "declarations"
+when = "An asset key is not `namespace:path` of ASCII identifiers, or its roles are not a mapping of role names to columns."
+next = "Correct the asset declaration as the message says."
+
+[codes.INVALID_ASSET_METADATA]
+section = "declarations"
+when = "An asset's description or other metadata is not valid."
+next = "Correct the metadata field that the message names."
+
+[codes.INVALID_ASSET_BINDING]
+section = "declarations"
+when = "A task parameter's asset binding is not valid, for example an unknown `uses` clause, a clause without role names, or a parameter bound twice."
+next = "Correct the binding as the message says."
+
+[codes.DUPLICATE_ASSET_STRUCTURE]
+section = "declarations"
+when = "An asset's roles are declared in two places."
+next = "Declare each asset's roles once."
+
+[codes.UNKNOWN_BOUND_ASSET]
+section = "declarations"
+when = "A task parameter is bound to an asset that no `asset(...)`, `assets:` entry or assets file declares."
+next = "Declare the asset, or bind the parameter to a declared one."
+
+[codes.MISSING_STRUCTURAL_ROLE]
+section = "declarations"
+when = "A task parameter uses a role that its asset does not declare."
+next = "Declare the role on the asset, or use one of the roles the message lists."
+
+[codes.CONFLICTING_USES]
+section = "declarations"
+when = "A task parameter states different roles in its annotation and where it is bound."
+next = "Make them equal, or remove one."
+
+# Limits, policies and maintenance
+
+[codes.LIMIT_INVALID]
+section = "operations"
+when = "A limit definition, or an option of `rflow limits pause`, is not valid, such as a `--for` that is not a duration of at most 30 days."
+next = "Correct the value as the message says, for example `--for 90s`."
+
+[codes.LIMIT_UNKNOWN]
+section = "operations"
+when = "The deployment has no limit of that name."
+next = "List the limits with `rflow limits list` and use an existing name."
+
+[codes.INVALID_POLICY]
+section = "operations"
+when = "The eligibility policy document given to `rflow policy publish` is not valid."
+next = "Correct the policy as the message says. Nothing was written."
+
+[codes.LIMIT_EXCEEDED]
+section = "operations"
+when = "The eligibility policy document is too large."
+next = "Publish a smaller policy. Nothing was written."
+
+[codes.POLICY_GENERATION_CONFLICT]
+section = "operations"
+when = "The current policy generation is not the one `--expect-generation` names: another change was published first."
+next = "Read the current policy with `rflow policy show` and publish again against its generation. Nothing was written."
+
+[codes.MAINTENANCE_JOB]
+section = "operations"
+when = "`rflow maintenance run` named a job that removes nothing."
+next = "Name one of the jobs the message lists, such as `retention.runs`."
+
+[codes.MAINTENANCE_SETTINGS]
+section = "operations"
+when = "The maintenance settings are out of range."
+next = "Correct the maintenance settings of the project or profile."
+
+[codes.ARTIFACT_STORE_LIST_FAILED]
+section = "operations"
+when = "Maintenance could not list the artifact store."
+next = "Check that the artifact store is reachable, then run maintenance again."
+
+# Inbox delivery
+
+[codes.ORDERED_DECLARATION_REFUSED]
+section = "inbox"
+when = "The store refused an ordered delivery's declaration or claim, for example pins other than the target's bound order or an unregistered worker."
+next = "Read the target's retained order and declare the delivery against it."
+
+[codes.ORDERED_SCOPE_ALREADY_INITIAL]
+section = "inbox"
+source = "crates/flow-core/src/capture_order.rs"
+when = "The bound scope already has an initial batch."
+next = "Name the exact accepted predecessor batch."
+
+[codes.ORDERED_PREDECESSOR_MISSING]
+section = "inbox"
+source = "crates/flow-core/src/capture_order.rs"
+when = "The named prior batch is not this batch's immediate predecessor in the bound scope."
+next = "Name the scope's latest accepted batch as the prior."
+
+[codes.ORDERED_BATCH_OUT_OF_ORDER]
+section = "inbox"
+source = "crates/flow-core/src/capture_order.rs"
+when = "The named prior batch does not come before this batch in source order."
+next = "Deliver the batches in source order."
+
+[codes.ORDERED_CONTRACT_MISMATCH]
+section = "inbox"
+source = "crates/flow-core/src/capture_order.rs"
+when = "The request's strict or grouped contract differs from the bound scope's contract."
+next = "Use the scope's contract."
+
+[codes.ORDERED_SELECTION_MISMATCH]
+section = "inbox"
+source = "crates/flow-core/src/capture_order.rs"
+when = "The named landings are not the adjacent nonempty landings in source order up to the cut, for example a group that skips a landing."
+next = "Select the adjacent landings up to the cut."
+
+[codes.INBOX_MEMBER_ALREADY_CONSUMED]
+section = "inbox"
+when = "A member of the group was already consumed by another delivery to this target."
+next = "Leave that member out of the delivery."
+
+[codes.HANDOFF_ALREADY_CLAIMED]
+section = "inbox"
+when = "Another attempt already owns this handoff request and has not finished it. This command claimed nothing and read no source."
+next = "Repeat the handoff later to read its original receipt."
+
+# Catalog
+
+[codes.CATALOG_ENGINE_SOURCE]
+section = "catalog"
+when = "A catalog command for stores that keep their own storage named an execution-engine database."
+next = "Publish it with `rflow catalog export-workspace DIRECTORY DB...`; read one consumer's ancestry with `rflow catalog upstream DB TASK ATTEMPT`."
