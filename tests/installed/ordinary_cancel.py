@@ -155,14 +155,17 @@ def check_ack(stdout, name, disposition):
 
 
 def wait_for(label, ready, runner):
-    # No wall-clock deadline: the barrier holds the live run, so the wait ends
-    # when the barrier is reached or fails when the run has exited first.
+    # No wall-clock deadline: the wait ends when the barrier is reached, or
+    # fails when the run had exited and the barrier is still not reached. Once
+    # the held body is stopped, the run may settle and exit as soon as the
+    # independent task is accepted, so a barrier read after exit still counts.
     while True:
-        if runner.done():
-            runner.result()  # Preserve the runner's sanitized error, if any.
-            raise AssertionError(f"run exited at barrier: {label}")
+        exited = runner.done()
         if ready():
             return
+        if exited:
+            runner.result()  # Preserve the runner's sanitized error, if any.
+            raise AssertionError(f"run exited at barrier: {label}")
         sleep(0.02)
 
 
