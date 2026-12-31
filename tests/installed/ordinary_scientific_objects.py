@@ -1,7 +1,10 @@
 """Test trusted scientific return-to-argument handoff and exact SQLite resume.
 
 Every NumPy, pandas and Polars value encodes above the 512 KiB worker control
-frame. ``--yaml`` declares the same graph in YAML (plan equality with the
+frame. The producer declares the pickle codec, so ``rflow run`` and ``rflow
+resume`` without ``--trust-codecs`` are refused with exit 2 and
+``TRUST_POLICY_FORBIDS_CODEC`` before anything is written; the journey passes
+``--trust-codecs`` to every command that runs a body. ``--yaml`` declares the same graph in YAML (plan equality with the
 decorated Python source is asserted first).
 """
 
@@ -283,8 +286,9 @@ def check_journey(root, flow, name, env, *, yaml=False):
     cas = root / "cas"
     cas.mkdir(mode=0o700)
     storage = ["--db", db, "--artifact-root", cas]
-    run_options = ["--workers", "1", "--max-attempts", "1"]
-    resume_options = ["--workers", "1"]
+    trust = ["--trust-codecs"]
+    run_options = ["--workers", "1", "--max-attempts", "1", *trust]
+    resume_options = ["--workers", "1", *trust]
     def invoke(action, args, code=0):
         print(f"{name} {action}: {shlex.join(map(str, [flow, *args]))}", flush=True)
         report = json.loads(
@@ -301,6 +305,19 @@ def check_journey(root, flow, name, env, *, yaml=False):
             report["tasks"].keys() == {"producer", "consumer"}, "wrong report tasks"
         )
         return report
+
+    def refused(action, args):
+        """Run without the trust policy: refused before any body, run or write."""
+        untrusted = [arg for arg in args if arg not in trust]
+        print(f"{name} {action}: {shlex.join(map(str, [flow, *untrusted]))}", flush=True)
+        stdout = command(f"{name} {action}", [flow, *untrusted], root, env,
+                         code=2, error="TRUST_POLICY_FORBIDS_CODEC")
+        require(not stdout, f"{name} {action}: the refusal printed a run report: {stdout}")
+
+    refused("untrusted run", ["run", *authoring, *storage, *run_options])
+    require(not list(root.glob("run.sqlite*")) and not list(cas.iterdir()),
+            f"{name}: the untrusted run wrote a store or object")
+    check_effects(root, {})
 
     stopped = invoke(
         "one attempt",
@@ -355,6 +372,12 @@ def check_journey(root, flow, name, env, *, yaml=False):
     )
     # A new CLI process must use the accepted predecessor, not recompute it.
     (root / "producer-unavailable").touch()
+    blobs = sorted(path.relative_to(cas) for path in cas.rglob("*"))
+    refused("untrusted resume", ["resume", *authoring, *storage, *resume_options])
+    require(facts(db) == (identity, run, revision, receipts)
+            and sorted(path.relative_to(cas) for path in cas.rglob("*")) == blobs,
+            f"{name}: the untrusted resume changed the run or its objects")
+    check_effects(root, {"producer": 1})
     finished = invoke("exact resume", ["resume", *authoring, *storage, *resume_options])
     final = finished["tasks"]
     require(

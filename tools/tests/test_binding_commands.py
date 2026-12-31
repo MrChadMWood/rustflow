@@ -5,7 +5,8 @@ each ``current_binding.command`` without executing it and resolves what it
 names: repository files, Python modules and unittest names (imported on the
 ``sys.path`` the command itself would give the interpreter), unittest discover
 directories and ``-k`` patterns, and cargo packages, targets, required
-features and test-name filters.
+features and test-name filters. It also checks that a case's ``inputs`` text
+declares the out-of-command inputs (``DECLARED_INPUTS``) that named checks need.
 """
 import json
 import os
@@ -433,6 +434,49 @@ def problems(commands):
     return found
 
 
+# Inputs a named check needs that its command text does not supply: a check
+# whose segment names the key needs each token in the case's ``inputs`` text
+# (an environment variable may instead be assigned in that segment).
+DECLARED_INPUTS = (
+    ('tests/installed/ordinary_deferral.py', ('rustflow-source-',)),
+    ('tests/installed/ordinary_keyed_seal_loss.py', ('flow-local.debug',)),
+    ('wheel_installed_public_schedule_batch_then_empty', ('RF_M405_INSTALLED_FLOW',)),
+    ('web/catalog/postgres_operator_fixture.sh', ('INSTALLED_FLOW', 'CATALOG_BROWSER_PYTHON')),
+    ('web/app/tests/', ('npm ci --offline --ignore-scripts',)),
+)
+
+
+def undeclared_inputs(bindings):
+    """{(owner, key, token)} for each ``DECLARED_INPUTS`` token a binding leaves undeclared.
+
+    ``bindings`` maps an owner to its (command, inputs text).
+    """
+    found = set()
+    for owner, (command, inputs) in bindings.items():
+        for words in split_segments(command):
+            env = {}
+            for word in words:
+                if not ASSIGNMENT.match(word):
+                    break
+                env[word.partition('=')[0]] = True
+            for key, tokens in DECLARED_INPUTS:
+                if not any(key in word for word in words):
+                    continue
+                for token in tokens:
+                    if token in env or re.search(r'(?<![A-Za-z0-9_])' + re.escape(token), inputs):
+                        continue
+                    found.add((owner, key, token))
+    return found
+
+
+def binding_inputs():
+    cases = json.loads((ROOT / ACCEPTANCE).read_text())['acceptance_cases']
+    return {case['acceptance_id']: (case['current_binding']['command'],
+                                    case['current_binding'].get('inputs', ''))
+            for case in cases
+            if case['current_binding'] and case['current_binding'].get('command')}
+
+
 def binding_commands():
     cases = json.loads((ROOT / ACCEPTANCE).read_text())['acceptance_cases']
     return {case['acceptance_id']: case['current_binding']['command'] for case in cases
@@ -445,6 +489,30 @@ class BindingCommandsResolve(unittest.TestCase):
         self.assertEqual(
             sorted(f'{owner}: {problem}' for (owner, _), problem in failures.items()), [],
             'acceptance binding commands that would not run as written')
+
+    def test_every_binding_declares_the_inputs_its_checks_need(self):
+        self.assertEqual(
+            sorted(f'{owner}: {key} needs {token!r} in inputs'
+                   for owner, key, token in undeclared_inputs(binding_inputs())), [],
+            'acceptance bindings whose inputs omit what a named check needs')
+
+
+class DeclaredInputs(unittest.TestCase):
+    def test_a_missing_input_is_detected_unless_declared_or_assigned(self):
+        command = ('python3 -B tests/installed/ordinary_deferral.py "$wheel" && cargo test -p flow-cli '
+                   '--test schedule_operator -- --exact wheel_installed_public_schedule_batch_then_empty')
+        self.assertEqual(undeclared_inputs({'X': (command, 'A wheel.')}), {
+            ('X', 'tests/installed/ordinary_deferral.py', 'rustflow-source-'),
+            ('X', 'wheel_installed_public_schedule_batch_then_empty', 'RF_M405_INSTALLED_FLOW')})
+        self.assertEqual(undeclared_inputs({'X': (
+            'RF_M405_INSTALLED_FLOW="$flow" ' + command.split(' && ')[1] + ' && ' + command.split(' && ')[0],
+            'rustflow-source-<cut>.tar.gz beside the wheel.')}), set())
+        # A longer name that merely contains the token does not declare it.
+        self.assertEqual(undeclared_inputs({'X': (
+            'bash web/catalog/postgres_operator_fixture.sh',
+            'RF_M405_INSTALLED_FLOW and CATALOG_BROWSER_PYTHON.')}),
+            {('X', 'web/catalog/postgres_operator_fixture.sh', 'INSTALLED_FLOW')})
+
 
 
 class CommandParsing(unittest.TestCase):
