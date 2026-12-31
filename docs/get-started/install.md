@@ -171,7 +171,9 @@ another output directory. It writes
 `rflow-VERSION-py3-none-manylinux_2_28_aarch64.whl` and the same `rflow_ui`
 wheel; copy both to the ARM64 machine and install them there with any
 supported CPython. On an ARM64 host the ARM64 wheel is the default. The same
-commit and toolchain build the same wheel bytes.
+commit and toolchain build the same engine bytes; the toolchain includes
+whether the `rust-src` component is installed, which the container build
+below has.
 
 The build compiles the native engine in release mode. With `--jobs 4` and the
 Cargo dependencies already downloaded, it took under three minutes on a recent

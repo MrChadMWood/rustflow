@@ -19,12 +19,14 @@ ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 COPY rust-toolchain.toml /tmp/rust-toolchain.toml
 # The channel and components rust-toolchain.toml names, plus llvm-tools (the
 # packaging objcopy) and both wheel targets' standard libraries, so nothing is
-# installed implicitly later, when the build runs offline.
+# installed implicitly later, when the build runs offline. rust-src makes the
+# standard library's panic locations the builder's remapped ones, as on a
+# contributor host that has it, so both build the same engine bytes.
 RUN channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' /tmp/rust-toolchain.toml) \
  && test -n "$channel" \
  && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$channel" \
-        --component clippy,rustfmt,llvm-tools \
+        --component clippy,rustfmt,llvm-tools,rust-src \
         --target x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu \
  && rm /tmp/rust-toolchain.toml
 RUN python3 -m venv /opt/zigbuild \
