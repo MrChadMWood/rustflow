@@ -126,7 +126,7 @@ with a removed run id, or rerunning from a removed parent, is refused with
 `RUN_EXPIRED` and writes nothing. Tombstones are kept.
 
 A restored copy (`rflow restore copy`, `validate`, `activate`; see
-[Recover a local database](recovery.md)) keeps the tombstones and the expired
+[`rflow restore`](../reference/cli/restore.md)) keeps the tombstones and the expired
 values of its source: a removed run id is still `RUN_EXPIRED`, an expired value
 still names the policy generation that let it go (`restore validate` counts
 them in `expired` and does not treat them as damaged), and the applied
