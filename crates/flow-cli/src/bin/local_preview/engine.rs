@@ -2437,19 +2437,19 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             ))
         })
         .collect();
-    // Tasks that waited after a `Throttled`: how often, and the latest wait.
-    let throttles: BTreeMap<String, flow_store_api::limits::TaskThrottles> = engine
-        .run_throttles(run)
-        .map_err(engine_error)?
-        .into_iter()
-        .map(|found| (found.last.task.clone(), found))
-        .collect();
     let mut ready_blocked = 0;
     let mut json_codecs = JsonCodecs::default();
     loop {
-        let page = engine
-            .run_page(run, after.as_deref(), MAX_DISCOVERY_PAGE)
+        // Each page with the throttle waits of its tasks (how often, and
+        // the latest), from the page's own snapshot: a task in
+        // `retry_wait` after a `Throttled` always has its wait.
+        let (page, throttles) = engine
+            .run_page_throttles(run, after.as_deref(), MAX_DISCOVERY_PAGE)
             .map_err(engine_error)?;
+        let throttles: BTreeMap<String, flow_store_api::limits::TaskThrottles> = throttles
+            .into_iter()
+            .map(|found| (found.last.task.clone(), found))
+            .collect();
         let Some(found) = page.run else {
             if let Some(report) = tombstone_report(engine, run)? {
                 return Ok(report);
