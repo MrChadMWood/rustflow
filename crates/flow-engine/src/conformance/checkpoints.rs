@@ -79,6 +79,7 @@ pub(super) fn deferral(
         codec_contract: contract(),
         checkpoint: Value::Inline(bytes.to_vec()),
         report: Vec::new(),
+        paced: Vec::new(),
     }
 }
 

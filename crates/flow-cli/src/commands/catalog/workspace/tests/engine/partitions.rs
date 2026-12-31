@@ -123,6 +123,7 @@ fn partitioned_runs(db: &Path, domain: &[String], selected: usize, values: usize
                 .iter()
                 .map(|k| format!("asset_00@{k}"))
                 .collect(),
+            paced: Vec::new(),
         })
         .unwrap();
     while engine.propagate(16).unwrap() {}

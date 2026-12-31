@@ -1004,7 +1004,7 @@ def _task_values(entry, explicit, where):
     }
 
 
-def _python_flow(root, relative, groups_out):
+def _python_flow(root, relative, groups_out, task_groups_out=None):
     shown = relative.as_posix()
     try:
         source = local._read_source(root / relative)
@@ -1015,8 +1015,10 @@ def _python_flow(root, relative, groups_out):
             source, allow_deferral=True, structure_out={}, open_scope_out=[],
             eligibility_out=eligibility,
         )
-        for declared in eligibility.values():
+        for task, declared in eligibility.items():
             groups_out.update(declared.get("groups", ()))
+            if task_groups_out is not None:
+                task_groups_out[task] = set(declared.get("groups", ()))
     except OSError:
         raise ProjectError(f"{shown}: cannot read the flow") from None
     except ValueError as exc:
@@ -1046,6 +1048,86 @@ def _python_flow(root, relative, groups_out):
                       None)
         _declared_order(out[name], tasks[name], lines, source, shown, line)
     return out
+
+
+def _limit_calls(root, relative):
+    """The ``limit("NAME")`` calls of a Python flow file with a literal name:
+    ``{FUNCTION: [(NAME, line)]}`` by the module-level function the call is
+    written in. ``limit`` is the name imported from ``rflow.local``, or the
+    attribute ``local.limit``."""
+    try:
+        tree, _ = local._parse_source(local._read_source(root / relative))
+    except (OSError, ValueError):
+        return {}
+    imported = any(
+        isinstance(node, ast.ImportFrom) and node.module == "rflow.local"
+        and any(alias.name == "limit" and alias.asname is None for alias in node.names)
+        for node in tree.body
+    )
+    out = {}
+    for function in tree.body:
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(function):
+            if not (isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords
+                    and isinstance(node.args[0], ast.Constant)
+                    and type(node.args[0].value) is str):
+                continue
+            called = node.func
+            if (imported and isinstance(called, ast.Name) and called.id == "limit") or (
+                isinstance(called, ast.Attribute) and called.attr == "limit"
+                and isinstance(called.value, (ast.Name, ast.Attribute))
+                and (called.value.id if isinstance(called.value, ast.Name)
+                     else called.value.attr) == "local"
+            ):
+                out.setdefault(function.name, []).append((node.args[0].value, node.lineno))
+    return out
+
+
+def _limit_checks(calls, limits, groups):
+    """Refuse a ``limit("NAME")`` call no run could make: ``LIMIT_NOT_HELD``
+    when the limit does not select the calling task, ``LIMIT_SHARED`` when
+    its ``slots`` is not 1. ``calls`` maps each Python flow file to
+    ``(members, {FUNCTION: [(NAME, line)]})`` with ``members`` the
+    ``{FUNCTION: (FLOW.TASK, code groups)}`` of its task functions; a call
+    in another function of the file must suit one of the file's tasks."""
+    def selects(name, member, code_groups):
+        limit = limits[name]
+        if member in limit["tasks"]["value"]:
+            return True
+        return any(
+            group in code_groups or member in groups.get(group, {}).get("tasks", {}).get("value", ())
+            for group in limit["groups"]["value"]
+        )
+
+    for file, (members, found) in sorted(calls.items()):
+        for function, listed in sorted(found.items()):
+            for name, line in listed:
+                where = f"{file}:{line}"
+                if function in members:
+                    candidates = [members[function]]
+                else:
+                    candidates = list(members.values())
+                if name not in limits or not any(
+                    selects(name, member, code_groups) for member, code_groups in candidates
+                ):
+                    if function in members:
+                        task = members[function][0]
+                        why = (f"task {task} is not a member of limits.{name}; add {task} to "
+                               f"limits.{name}.tasks, or one of its groups to "
+                               f"limits.{name}.groups")
+                    else:
+                        why = (f"no task of {file} is a member of limits.{name}; add the task "
+                               f"that makes this call to limits.{name}.tasks")
+                    raise ProjectError(
+                        f"{where}: LIMIT_NOT_HELD: limit({name!r}) is called here, but {why}")
+                if limits[name]["slots"]["value"] != 1:
+                    raise ProjectError(
+                        f"{where}: LIMIT_SHARED: limit({name!r}) is called here, but limits.{name} "
+                        f"admits more than one task at a time (slots: "
+                        f"{limits[name]['slots']['value'] or 'unset'}); a task paces its own calls "
+                        f"only under a limit with slots: 1"
+                    )
 
 
 def _order_lines(keyword):
@@ -1371,9 +1453,11 @@ def _yaml_order_lines(entry):
     return line, fields
 
 
-def _discover(root, flow_paths, explicit_paths, groups_out):
+def _discover(root, flow_paths, explicit_paths, groups_out, limit_calls_out=None):
     """Every flow under the flow paths: ``{name: flow}``, refusing duplicates.
-    ``groups_out`` (a set) receives the task groups the flows' code declares."""
+    ``groups_out`` (a set) receives the task groups the flows' code declares;
+    ``limit_calls_out`` (a dict) each Python file's literal ``limit`` calls
+    with its task functions, as ``_limit_checks`` reads them."""
     flows = {}
     seen = 0
     for flow_path in flow_paths:
@@ -1426,7 +1510,23 @@ def _discover(root, flow_paths, explicit_paths, groups_out):
                         "tasks": _sensor_flow(relative.as_posix(), found["line"],
                                               found["function"]),
                     }
-                tasks = _python_flow(root, relative, groups_out)
+                task_groups = {}
+                tasks = _python_flow(root, relative, groups_out, task_groups)
+                if limit_calls_out is not None:
+                    found = _limit_calls(root, relative)
+                    if found:
+                        # A sensor or recovery function is the one task of
+                        # its own evaluator flow.
+                        members = {
+                            entry["function"]: (f"{flow}.{entry['function']}", set())
+                            for flow, entry in flows.items()
+                            if entry["file"] == relative.as_posix() and "function" in entry
+                        }
+                        members.update({
+                            task: (f"{base}.{task}", task_groups.get(task, set()))
+                            for task in (tasks or {})
+                        })
+                        limit_calls_out[relative.as_posix()] = (members, found)
                 if tasks is None:
                     continue
                 name, kind, implementation, line = base, "python", None, None
@@ -2284,8 +2384,9 @@ def load(path=None, *, target=None):
     flow_paths = [Path(item) for item in settings["flow-paths"]["value"]]
     config_paths = [Path(item) for item in settings["config-paths"]["value"]]
     code_groups = set()
+    limit_calls = {}
     flows = _discover(root, flow_paths, settings["flow-paths"]["origin"] == "explicit",
-                      code_groups)
+                      code_groups, limit_calls)
     tasks = {f"{flow}.{task}" for flow, entry in flows.items() for task in entry["tasks"]}
     settings["workers"] = _workers(merged, settings, tasks, settings["destinations"])
     _flow_settings(merged, flows, config_paths, root)
@@ -2297,6 +2398,7 @@ def load(path=None, *, target=None):
     _order_settings(flows, settings, warnings)
     settings["partitions"].update(_partitions(merged))
     settings["limits"] = _limits(merged, tasks, settings["workers"]["groups"].keys() | code_groups)
+    _limit_checks(limit_calls, settings["limits"], settings["workers"]["groups"])
     patterns = _overrides(merged, flows)
     _generation_warnings(settings["generate"], patterns, warnings)
     _history_warnings(settings, warnings)

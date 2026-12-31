@@ -55,6 +55,40 @@ impl Status {
     }
 }
 
+/// What the body of a dispatch that held an exclusive limit (`slots` 1)
+/// reports of the units it spent there itself (`rflow.local.limit`,
+/// [`crate::limits`]): the transaction that ends the dispatch moves the
+/// limit's stored time once, for all of them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Paced {
+    pub limit: String,
+    /// How long before the worker built the report the body spent its
+    /// last unit, rounded down. 0 when the worker cannot know (the body
+    /// was stopped or ended without a reply): the last unit is then taken
+    /// as spent at the completion.
+    pub age_ms: u64,
+}
+
+/// Most limits one dispatch reports pacing of.
+pub const PACED_LIMITS: usize = 64;
+
+fn paced_well_formed(paced: &[Paced]) -> bool {
+    paced.len() <= PACED_LIMITS
+        && paced
+            .iter()
+            .all(|paced| valid_key(&paced.limit) && paced.age_ms <= crate::retry::MAX_DELAY_MS)
+        && paced.windows(2).all(|pair| pair[0].limit < pair[1].limit)
+}
+
+fn paced_digest_text(paced: &[Paced], text: &mut String) {
+    if !paced.is_empty() {
+        text.push_str("\0paced");
+        for paced in paced {
+            text.push_str(&format!("\0{}\0{}", paced.limit, paced.age_ms));
+        }
+    }
+}
+
 /// The encoded bytes of one output value, or where they durably are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -200,24 +234,27 @@ pub struct Deferral {
     pub checkpoint: Value,
     /// Bounded diagnostics. Never decides anything.
     pub report: Vec<u8>,
+    /// The units the body spent itself in the exclusive limits its
+    /// dispatch held, ascending by limit; empty when it spent none.
+    pub paced: Vec<Paced>,
 }
 
 impl Deferral {
     /// Digest of the exact prepared deferral, from retained metadata alone.
     pub fn digest(&self) -> String {
-        blob_digest(
-            format!(
-                "rustflow/deferral/v2\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
-                self.delay_ms,
-                self.codec_contract,
-                self.checkpoint.size(),
-                self.checkpoint.digest(),
-                self.checkpoint.representation().as_str(),
-                self.checkpoint.store().unwrap_or_default(),
-                blob_digest(&self.report)
-            )
-            .as_bytes(),
-        )
+        let mut text = format!(
+            "rustflow/deferral/v2\0{}\0{}\0{}\0{}\0{}\0{}\0{}",
+            self.delay_ms,
+            self.codec_contract,
+            self.checkpoint.size(),
+            self.checkpoint.digest(),
+            self.checkpoint.representation().as_str(),
+            self.checkpoint.store().unwrap_or_default(),
+            blob_digest(&self.report)
+        );
+        // A deferral that reports no pacing keeps the digest it had.
+        paced_digest_text(&self.paced, &mut text);
+        blob_digest(text.as_bytes())
     }
 
     /// Shape checks that need no stored state.
@@ -228,6 +265,7 @@ impl Deferral {
             && valid_digest(&self.codec_contract)
             && self.checkpoint.is_well_formed(limits)
             && self.report.len() <= limits.report_bytes
+            && paced_well_formed(&self.paced)
     }
 
     /// The immutable row an accepted deferral stores.
@@ -287,6 +325,10 @@ pub struct Envelope {
     /// outcome digest, so a replay compares it; the completion transaction
     /// that accepts the outcome applies it to its automation.
     pub evaluation: Option<Evaluation>,
+    /// The units the body spent itself in the exclusive limits its
+    /// dispatch held, ascending by limit; empty when it spent none. Part
+    /// of the outcome digest.
+    pub paced: Vec<Paced>,
 }
 
 /// The separator of a keyed slot instance, `SLOT@KEY`.
@@ -555,6 +597,8 @@ impl Envelope {
         if let Some(retry_after_ms) = self.status.retry_after_ms() {
             text.push_str(&format!("\0retry_after\0{retry_after_ms}"));
         }
+        // Likewise an envelope that reports no pacing.
+        paced_digest_text(&self.paced, &mut text);
         blob_digest(text.as_bytes())
     }
 
@@ -585,6 +629,7 @@ impl Envelope {
                 .retry_after_ms()
                 .is_none_or(|ms| ms <= crate::retry::MAX_DELAY_MS)
             && self.report.len() <= limits.report_bytes
+            && paced_well_formed(&self.paced)
             && slots.windows(2).all(|pair| pair[0] != pair[1])
             && self
                 .outputs

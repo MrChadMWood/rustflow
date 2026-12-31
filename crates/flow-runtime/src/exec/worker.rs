@@ -11,7 +11,9 @@ use super::{
     WorkerReport, worker_note,
 };
 use flow_artifacts::{ArtifactError, Stores, input_report, place};
+use flow_engine::Paced;
 use flow_engine::generation::GenerationSettings;
+use flow_engine::limits::Held;
 use flow_engine::partition::RunSelection;
 use flow_engine::{
     Admission, BodyStarted, Deferral, Engine, Envelope, Error, InputReport, Limits,
@@ -385,6 +387,58 @@ struct Running {
     capped: bool,
     /// The applied generation settings of the claim: what a report keeps.
     generation: GenerationSettings,
+    /// The named limits the dispatch holds.
+    limits: Vec<Held>,
+}
+
+/// What the envelope of `outcome` reports of the units its body spent
+/// itself in the exclusive limits of `held`: what the body's reply said,
+/// or, for a body that was stopped or ended without a reply, every such
+/// limit with its last unit taken as spent now.
+fn paced(held: &[Held], outcome: &Outcome) -> Vec<Paced> {
+    let exclusive = |limit: &str| {
+        held.iter()
+            .any(|held| held.limit == limit && held.pace.is_some())
+    };
+    let report = match outcome {
+        Outcome::Stopped(StopReason::Timeout | StopReason::Deadline) => None,
+        Outcome::Failed {
+            class,
+            body_started,
+            ..
+        } if class == class::CHILD_PROTOCOL && *body_started != BodyStarted::No => None,
+        Outcome::Succeeded { report, .. }
+        | Outcome::Failed { report, .. }
+        | Outcome::Throttled { report, .. }
+        | Outcome::Deferred { report, .. }
+        | Outcome::Evaluated { report, .. } => Some(report),
+        Outcome::Stopped(_) => return Vec::new(),
+    };
+    let mut paced: Vec<Paced> = match report {
+        Some(report) => report
+            .limits
+            .iter()
+            .filter(|spent| exclusive(&spent.limit))
+            .map(|spent| Paced {
+                limit: spent.limit.clone(),
+                age_ms: u64::try_from(spent.age_ms)
+                    .unwrap_or(0)
+                    .min(flow_engine::retry::MAX_DELAY_MS),
+            })
+            .collect(),
+        None => held
+            .iter()
+            .filter(|held| held.pace.is_some_and(|pace| pace.interval_ms > 0))
+            .map(|held| Paced {
+                limit: held.limit.clone(),
+                age_ms: 0,
+            })
+            .collect(),
+    };
+    paced.sort();
+    paced.dedup_by(|a, b| a.limit == b.limit);
+    paced.truncate(flow_engine::envelope::PACED_LIMITS);
+    paced
 }
 
 enum Completed {
@@ -1654,6 +1708,7 @@ impl<S: Store> Worker<'_, S> {
             generation,
             context,
             output_slices,
+            limits: held,
             ..
         } = admission;
         let attempt = fence.attempt.clone();
@@ -1672,6 +1727,7 @@ impl<S: Store> Worker<'_, S> {
                 deadline_at_ms,
                 capped,
                 generation,
+                limits: held.clone(),
             },
         );
         stop.lease_until(lease_before + self.lease());
@@ -1702,6 +1758,7 @@ impl<S: Store> Worker<'_, S> {
                 asset_inputs,
                 output_slices,
                 selection,
+                limits: held,
             },
             program,
             stop,
@@ -1975,6 +2032,7 @@ impl<S: Store> Worker<'_, S> {
             )
         };
         let limits = self.engine.limits().clone();
+        let paced = paced(&running.limits, &outcome);
         let mut evaluation = None;
         let mut reported_empty = Vec::new();
         let (status, outputs, report, checks) = match outcome {
@@ -1987,7 +2045,7 @@ impl<S: Store> Worker<'_, S> {
             }
             Outcome::Deferred {
                 delay_ms, report, ..
-            } => return self.deferral(running, delay_ms, placed, report),
+            } => return self.deferral(running, delay_ms, placed, report, paced),
             Outcome::Stopped(StopReason::LeaseLost) => {
                 self.report.lost += 1;
                 return Ok(());
@@ -2091,6 +2149,7 @@ impl<S: Store> Worker<'_, S> {
             checks,
             evaluation,
             empty: reported_empty,
+            paced,
         };
         if envelope.status == Status::Succeeded
             && let Some(why) = slice_problem(&envelope, &running.outputs, &running.output_slices)
@@ -2150,11 +2209,12 @@ impl<S: Store> Worker<'_, S> {
         delay_ms: u32,
         placed: Option<Placed>,
         report: AttemptReport,
+        paced: Vec<Paced>,
     ) -> Result<(), ExecError> {
         let limits = self.engine.limits().clone();
         let Some(codec_contract) = running.checkpoint_contract else {
             let why = "the task declares no checkpoint and cannot defer";
-            return self.refuse(running.fence, class::DEFERRAL_REFUSED, why);
+            return self.refuse(running.fence, class::DEFERRAL_REFUSED, why, paced);
         };
         let checkpoint = match placed {
             Some(Placed::Checkpoint(value)) => value,
@@ -2162,7 +2222,7 @@ impl<S: Store> Worker<'_, S> {
             // an orphan, never a checkpoint.
             Some(Placed::StoreFailed) => {
                 let why = "the checkpoint could not be made durable in the artifact store";
-                return self.refuse(running.fence, class::ARTIFACT_STORE, why);
+                return self.refuse(running.fence, class::ARTIFACT_STORE, why, paced);
             }
             _ => {
                 let why = if self.options.artifacts.is_empty() {
@@ -2170,7 +2230,7 @@ impl<S: Store> Worker<'_, S> {
                 } else {
                     "the checkpoint exceeds the largest storable value"
                 };
-                return self.refuse(running.fence, class::DEFERRAL_REFUSED, why);
+                return self.refuse(running.fence, class::DEFERRAL_REFUSED, why, paced);
             }
         };
         let deferral = Deferral {
@@ -2184,10 +2244,11 @@ impl<S: Store> Worker<'_, S> {
             codec_contract,
             checkpoint,
             report: encode_report(&running.generation.report(report), limits.report_bytes),
+            paced,
         };
         if !deferral.is_well_formed(&limits) {
             let why = "the deferral's delay is outside the deployment's limits";
-            return self.refuse(deferral.fence, class::DEFERRAL_REFUSED, why);
+            return self.refuse(deferral.fence, class::DEFERRAL_REFUSED, why, deferral.paced);
         }
         self.defer(deferral, false)
     }
@@ -2202,7 +2263,7 @@ impl<S: Store> Worker<'_, S> {
             let rows = rows.clone();
             if !self.store_again(&rows)? {
                 let why = "the checkpoint's object was removed by the orphan sweep";
-                return self.refuse(deferral.fence, class::ARTIFACT_STORE, why);
+                return self.refuse(deferral.fence, class::ARTIFACT_STORE, why, deferral.paced);
             }
             result = self.engine.defer(&deferral);
         }
@@ -2227,7 +2288,7 @@ impl<S: Store> Worker<'_, S> {
             // dispatch is still live: the attempt fails instead.
             Err(Error::Rejected(Rejection::Conflict | Rejection::Invalid)) => {
                 let why = "the deployment refused the deferral: its wake is not before the task's deadline";
-                self.refuse(deferral.fence, class::DEFERRAL_REFUSED, why)
+                self.refuse(deferral.fence, class::DEFERRAL_REFUSED, why, deferral.paced)
             }
             // The fence is no longer current: the loss policy decides.
             Err(Error::Rejected(_)) => {
@@ -2240,7 +2301,13 @@ impl<S: Store> Worker<'_, S> {
     }
 
     /// Record a failure of a started body in place of what it returned.
-    fn refuse(&mut self, fence: Fence, class: &str, why: &str) -> Result<(), ExecError> {
+    fn refuse(
+        &mut self,
+        fence: Fence,
+        class: &str,
+        why: &str,
+        paced: Vec<Paced>,
+    ) -> Result<(), ExecError> {
         let limits = self.engine.limits().clone();
         let envelope = Envelope {
             commit: blob_digest(format!("rustflow/commit/v2\0{}", fence.attempt).as_bytes()),
@@ -2255,6 +2322,7 @@ impl<S: Store> Worker<'_, S> {
             checks: Vec::new(),
             evaluation: None,
             empty: Vec::new(),
+            paced,
         };
         if let Completed::Unknown = self.complete(&envelope)? {
             self.pending.push(envelope);
@@ -2289,6 +2357,7 @@ impl<S: Store> Worker<'_, S> {
                     checks: Vec::new(),
                     evaluation: None,
                     empty: Vec::new(),
+                    paced: envelope.paced.clone(),
                 };
                 result = self.engine.complete(&failure);
                 break;

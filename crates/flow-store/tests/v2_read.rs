@@ -123,6 +123,7 @@ fn run_tasks(engine: &mut Engine<SqliteStore>, run: &str, tasks: &[&str]) {
                 checks: Vec::new(),
                 evaluation: None,
                 empty: Vec::new(),
+                paced: Vec::new(),
             })
             .unwrap();
     }

@@ -242,6 +242,7 @@ mod tests {
             cpu_ms: Some(3),
             peak_rss_bytes: Some(4096),
             failure_message: Some("ValueError: row 7 of jane@example.com".into()),
+            limits: Vec::new(),
         }
     }
 

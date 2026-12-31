@@ -755,6 +755,10 @@ pub struct Admission {
     /// body produces, fixed at submission and recomputed from the run's
     /// pins at the claim. Empty for a task without partitioned outputs.
     pub output_slices: Vec<OutputSlices>,
+    /// The named limits the dispatch holds a slot of, ascending, each
+    /// with how its body may pace itself by it ([`crate::limits`]). Empty
+    /// in a deployment without limits and for a task no limit selects.
+    pub limits: Vec<crate::limits::Held>,
 }
 
 /// The requested slices of one partitioned output port of an admission.
@@ -1190,6 +1194,7 @@ pub fn decide_claim(
                 asset_inputs: AssetInput::of_context(&ctx.asset_inputs),
                 // Filled by the claim from the run's pins.
                 output_slices: Vec::new(),
+                limits: crate::limits::held(ctx),
             };
             ClaimDecision::Admit(Box::new(admission), mutations)
         }
@@ -1600,6 +1605,13 @@ pub fn decide_complete(
         )?);
         // Success, final failure and a retry wait give the slots back.
         mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
+        // The units the body spent itself move each limit's time.
+        mutations.extend(crate::limits::paced(
+            &row.id,
+            attempt,
+            &envelope.paced,
+            now_ms,
+        ));
     } else {
         mutations.extend(crate::limits::retain(&row.id, attempt));
     }
@@ -1691,7 +1703,7 @@ pub fn decide_defer(
         wake_at_ms: checkpoint.wake_at_ms,
     };
     let report = GenerationSettings::of_record(&attempt.placement).stored_report(&deferral.report);
-    let mutations = vec![
+    let mut mutations = vec![
         update_attempt(attempt, |set| {
             set.state = AttemptState::Deferred;
             set.ended_at_ms = Some(now_ms);
@@ -1712,6 +1724,14 @@ pub fn decide_defer(
             now_ms,
         ),
     ];
+    // The slots are kept for the re-entry; the units the body spent itself
+    // move each limit's time now.
+    mutations.extend(crate::limits::paced(
+        &row.id,
+        attempt,
+        &deferral.paced,
+        now_ms,
+    ));
     Ok(DeferDecision::Accept(deferred, mutations))
 }
 
@@ -1893,6 +1913,8 @@ fn recover(
                 ];
                 mutations.extend(protect::release_lost(row));
                 mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
+                // Nothing says how many units the lost body spent itself.
+                mutations.extend(crate::limits::unknown(&row.id, attempt, now_ms));
                 (Recovery::Ready, mutations)
             } else {
                 let reason = if cancelled {

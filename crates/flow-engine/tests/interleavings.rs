@@ -164,6 +164,7 @@ impl World {
             checks: Vec::new(),
             evaluation: None,
             empty: Vec::new(),
+            paced: Vec::new(),
         };
         let task = admission.invocation.id.task.clone();
         match engine.complete(&envelope) {
@@ -473,6 +474,7 @@ mod schedules {
                             checks: Vec::new(),
                             evaluation: None,
                             empty: Vec::new(),
+                            paced: Vec::new(),
                         };
                         engine.complete(&envelope).unwrap();
                     }
@@ -751,6 +753,7 @@ mod sensors {
                 checks: Vec::new(),
                 evaluation,
                 empty: Vec::new(),
+                paced: Vec::new(),
             };
             if let Some(fault) = fault {
                 engine.store_mut().controls.fail_next_commit(fault);
@@ -1119,6 +1122,7 @@ mod gates {
                 checks: Vec::new(),
                 evaluation: None,
                 empty: Vec::new(),
+                paced: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1398,6 +1402,7 @@ mod ordered {
                 checks: Vec::new(),
                 evaluation: None,
                 empty: Vec::new(),
+                paced: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -1703,6 +1708,7 @@ mod grouped {
                 checks: Vec::new(),
                 evaluation: None,
                 empty: Vec::new(),
+                paced: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(receipt) => {
@@ -2000,6 +2006,7 @@ mod admissions {
                     checks: Vec::new(),
                     empty: Vec::new(),
                     evaluation: None,
+                    paced: Vec::new(),
                 })
                 .unwrap();
             let output = engine.outputs(&name).unwrap().remove(0);
@@ -2083,6 +2090,7 @@ mod admissions {
                 checks: Vec::new(),
                 empty: Vec::new(),
                 evaluation: None,
+                paced: Vec::new(),
             };
             match engine.complete(&envelope) {
                 Ok(_) | Err(Error::Rejected(Rejection::Stale)) => {}

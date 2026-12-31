@@ -14,10 +14,14 @@ installed journey of two concurrent runs is
 """
 
 import json
+import os
+import signal
+import subprocess
+import time
 import unittest
 
 from rflow import _project
-from local_plan_check import use_engine
+from local_plan_check import body_python, engine, use_engine
 import test_project_schedules
 from test_project_schedules import _project_dir
 
@@ -153,6 +157,88 @@ class Parsing(unittest.TestCase):
             self.load("limits:\n  9th: {slots: 1, tasks: [orders.a]}\n")
         with self.assertRaisesRegex(_project.ProjectError, "limits must be a mapping"):
             self.load("limits: [db]\n")
+
+
+class PacingCalls(unittest.TestCase):
+    """``limit("NAME")`` in a task body, checked when the project is loaded
+    (``rflow project show``, ``plan`` and ``apply``, and ``rflow run
+    --target``): a call no run could make is refused before anything runs."""
+
+    def setUp(self):
+        use_engine(self)
+
+    def load(self, limits, code, groups="", flows=("orders",)):
+        project = _project_dir(self, groups + limits, flows)
+        (project / "flows" / "orders.py").write_text(code, encoding="utf-8")
+        return _project.load(project)
+
+    def test_a_member_of_an_exclusive_limit_may_pace_itself(self):
+        code = ("from rflow import local\nfrom rflow.local import limit, task\n"
+                "def page(n):\n    limit('api')\n    return n\n"
+                "@task()\ndef a():\n    for n in range(3):\n        limit('api')\n"
+                "    local.limit('api')\n    return page(1)\n"
+                "@task(groups=['warehouse'])\ndef b():\n    limit('db')\n    return 1\n"
+                "@task()\ndef c():\n    limit('db')\n    return 1\n")
+        document = self.load(
+            "limits:\n  api: {slots: 1, rate: 1/1s, tasks: [orders.a]}\n"
+            "  db: {slots: 1, groups: [warehouse, loaders]}\n", code,
+            "workers:\n  groups:\n    loaders: {tasks: [orders.c]}\n")
+        self.assertEqual(sorted(document["settings"]["limits"]), ["api", "db"])
+
+    def test_a_task_that_is_not_a_member_is_refused(self):
+        code = ("from rflow.local import limit, task\n"
+                "@task()\ndef a():\n    limit('api')\n    return 1\n"
+                "@task()\ndef b(): return 2\n")
+        for limits in ("", "limits:\n  api: {slots: 1, tasks: [orders.b]}\n",
+                       "limits:\n  other: {slots: 1, tasks: [orders.a]}\n"):
+            with self.subTest(limits=limits):
+                with self.assertRaisesRegex(
+                    _project.ProjectError,
+                    r"flows/orders\.py:4: LIMIT_NOT_HELD: limit\('api'\) is called here, but "
+                    r"task orders\.a is not a member of limits\.api",
+                ):
+                    self.load(limits, code)
+
+    def test_a_shared_limit_is_refused(self):
+        code = ("from rflow.local import limit, task\n"
+                "@task()\ndef a():\n    limit('api')\n    return 1\n")
+        for limits, slots in (("{slots: 2, tasks: [orders.a]}", "2"),
+                              ("{rate: 5/1s, tasks: [orders.a]}", "unset")):
+            with self.subTest(limits=limits):
+                with self.assertRaisesRegex(
+                    _project.ProjectError,
+                    rf"flows/orders\.py:4: LIMIT_SHARED: .*limits\.api admits more than one "
+                    rf"task at a time \(slots: {slots}\)",
+                ):
+                    self.load(f"limits:\n  api: {limits}\n", code)
+
+    def test_a_call_in_a_helper_needs_a_member_among_the_files_tasks(self):
+        code = ("from rflow.local import limit, task\n"
+                "def page():\n    limit('api')\n"
+                "@task()\ndef a():\n    page()\n    return 1\n")
+        with self.assertRaisesRegex(
+            _project.ProjectError,
+            r"flows/orders\.py:3: LIMIT_NOT_HELD: .*no task of flows/orders\.py is a member",
+        ):
+            self.load("limits:\n  api: {slots: 1, tasks: [other.a]}\n", code,
+                      flows=("orders", "other"))
+
+    def test_only_rflows_limit_with_a_literal_name_is_read(self):
+        # Another function called `limit`, and a name computed at run time,
+        # are left to the call itself.
+        code = ("from rflow.local import task\nimport rflow.local\n"
+                "def limit(n): return n\nNAME = 'api'\n"
+                "@task()\ndef a():\n    limit('api')\n    rflow.local.limit(NAME)\n"
+                "    return 1\n")
+        self.load("", code)
+
+    def test_a_sensor_is_the_task_of_its_own_flow(self):
+        code = ("from rflow.local import Evaluation, limit, sensor\n"
+                "@sensor\ndef poll(cursor):\n    limit('api')\n    return Evaluation()\n")
+        self.load("limits:\n  api: {slots: 1, tasks: [orders.poll.poll]}\n", code)
+        with self.assertRaisesRegex(_project.ProjectError,
+                                    "LIMIT_NOT_HELD: .*task orders.poll.poll is not a member"):
+            self.load("", code)
 
 
 class SqliteLimits(unittest.TestCase):
@@ -364,6 +450,130 @@ class SqliteLimits(unittest.TestCase):
         self.assertEqual(code, 0, err)
         state, task = self._task(where, text)
         self.assertEqual((state, task["state"], task["value"]), ("succeeded", "succeeded", 1))
+
+    def _pacing(self, limits, code):
+        project = _project_dir(self, limits)
+        (project / "flows" / "orders.py").write_text(code, encoding="utf-8")
+        where = ("--target", "lite", "--project", str(project))
+        plan = project / "plan.json"
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        code, _, err = self.cli("project", "plan", *where, "--out", str(plan))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+        return project, where
+
+    def _report(self, where, text):
+        run = json.loads(text.splitlines()[0])["run"]
+        code, shown, err = self.cli("deploy", "inspect", "--run-id", run, *where)
+        self.assertEqual(code, 0, err)
+        return json.loads(shown)
+
+    def test_a_holder_paces_its_calls_and_the_report_counts_its_units(self):
+        project, where = self._pacing(
+            "limits:\n  api: {slots: 1, rate: 50/1s, tasks: [orders.a, orders.b, orders.c]}\n",
+            "from rflow.local import limit, task\n"
+            "@task()\ndef a():\n    for _ in range(4):\n        limit('api')\n    return 1\n"
+            "@task()\ndef b(): return 2\n"
+            # A failure reports its units too.
+            "@task()\ndef c():\n    limit('api')\n    limit('api')\n"
+            "    raise ValueError('after two calls')\n")
+        code, text, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 1, err)
+        tasks = self._report(where, text)["tasks"]
+        self.assertEqual((tasks["a"]["state"], tasks["a"]["attempts"], tasks["a"]["value"]),
+                         ("succeeded", 1, 1))
+        self.assertEqual(tasks["a"]["limits"].keys(), {"api"})
+        self.assertEqual(tasks["a"]["limits"]["api"]["units"], 4)
+        self.assertGreaterEqual(tasks["a"]["limits"]["api"]["waited_ms"], 0)
+        # A task that never calls `limit` counts the one unit of its start
+        # and reports nothing of its own.
+        self.assertEqual(tasks["b"]["state"], "succeeded")
+        self.assertNotIn("limits", tasks["b"])
+        self.assertEqual((tasks["c"]["state"], tasks["c"]["limits"]["api"]["units"]),
+                         ("failed", 2))
+        code, text, err = self.cli("limits", "show", "api", *where)
+        self.assertEqual(code, 0, err)
+        limit = json.loads(text)["limit"]
+        self.assertEqual((limit["running"], limit["waiting"]), (0, 0))
+
+    def test_a_name_computed_at_run_time_is_refused_by_the_call(self):
+        project, where = self._pacing(
+            "limits:\n  pool: {slots: 2, tasks: [orders.shared]}\n"
+            "  api: {slots: 1, tasks: [orders.shared]}\n",
+            "from rflow.local import limit, task\n"
+            "POOL, API = 'pool', 'api'\n"
+            "@task()\ndef shared():\n    limit(API)\n    limit(POOL)\n"
+            "@task()\ndef outsider():\n    limit(API)\n")
+        code, text, err = self.cli("run", *where, "orders")
+        self.assertEqual(code, 1, err)
+        tasks = self._report(where, text)["tasks"]
+        self.assertEqual((tasks["shared"]["state"], tasks["outsider"]["state"]),
+                         ("failed", "failed"))
+        self.assertIn("LIMIT_SHARED: the limit pool", tasks["shared"]["failure_message"])
+        self.assertIn("LIMIT_NOT_HELD: this task does not hold the limit api",
+                      tasks["outsider"]["failure_message"])
+        # The unit of `api` spent before the refusal is reported.
+        self.assertEqual(tasks["shared"]["limits"], {"api": {"units": 1, "waited_ms": 0}})
+
+    def test_a_task_whose_worker_is_killed_stops_at_its_next_call(self):
+        project = _project_dir(self, "limits:\n  api: {slots: 1, rate: 50/1s, tasks: [orders.a]}\n")
+        calls, pids = project / "calls", project / "pids"
+        (project / "flows" / "orders.py").write_text(
+            "import os\nfrom pathlib import Path\nfrom rflow.local import limit, task\n"
+            f"CALLS, PIDS = Path({str(calls)!r}), Path({str(pids)!r})\n"
+            "@task()\ndef a():\n"
+            "    PIDS.write_text(f'{os.getpid()} {os.getppid()}')\n"
+            "    for call in range(1, 20001):\n"
+            "        try:\n"
+            "            limit('api')\n"
+            "        except Exception:\n"
+            "            CALLS.write_text('swallowed')\n"
+            "            raise\n"
+            "        CALLS.write_text(str(call))\n"
+            "    return 1\n", encoding="utf-8")
+        where = ("--target", "lite", "--project", str(project))
+        plan = project / "plan.json"
+        self.assertEqual(self.cli("deploy", "init", *where)[0], 0)
+        self.assertEqual(self.cli("project", "plan", *where, "--out", str(plan))[0], 0)
+        self.assertEqual(self.cli("project", "apply", str(plan), *where)[0], 0)
+        process = subprocess.Popen(
+            [str(body_python()), "-c",
+             "import sys\nfrom pathlib import Path\nfrom rflow import _local_cli, local\n"
+             "local._NATIVE = Path(sys.argv[1])\n"
+             "raise SystemExit(_local_cli.main(sys.argv[2:]))",
+             str(engine()), "run", *where, "orders"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(lambda: process.poll() is None and os.killpg(process.pid, signal.SIGKILL))
+
+        def alive(pid):
+            # A killed process that is not reaped yet has ended.
+            try:
+                with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as stat:
+                    return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+
+        # The body is in its loop: it made a few calls.
+        while not (calls.exists() and calls.read_text().isdigit()
+                   and int(calls.read_text()) >= 3):
+            self.assertIsNone(process.poll(), "the run ended before its body looped")
+            time.sleep(0.01)
+        body, worker = (int(pid) for pid in pids.read_text().split())
+        self.addCleanup(lambda: alive(body) and os.kill(body, signal.SIGKILL))
+        # Its worker is killed; the body is not signalled.
+        os.kill(worker, signal.SIGKILL)
+        while alive(worker):
+            time.sleep(0.01)
+        at_kill = int(calls.read_text())
+        # The body ends by itself, at its next call: at most the call that
+        # was already waiting when the worker ended went through.
+        while alive(body):
+            time.sleep(0.01)
+        ended = calls.read_text()
+        self.assertTrue(ended.isdigit(), ended)
+        self.assertLessEqual(int(ended), at_kill + 1)
+        self.assertLess(int(ended), 20000)
 
     def test_the_size_limit_table_is_limits_native(self):
         code, text, _ = self.cli("limits", "native")

@@ -57,7 +57,7 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
 const SECOND: i64 = 1_000;
 
 /// A limit `name` over the tasks `names` of the flow `etl.orders`.
-fn rated(
+pub(super) fn rated(
     name: &str,
     slots: Option<i64>,
     rate: &str,
@@ -85,7 +85,7 @@ fn rated(
 
 /// An engine on a frozen clock with the flow `etl.orders` of `names`
 /// applied under `limit`, a worker, and the frozen time.
-fn start<B: Backend>(
+pub(super) fn start<B: Backend>(
     h: &mut Harness<B>,
     names: &[&str],
     limit: DesiredResource,
@@ -107,7 +107,7 @@ fn view<S: Store>(e: &mut Engine<S>, name: &str) -> LimitView {
 }
 
 /// `next_unit_ms` of a limit: the rate's one stored time.
-fn next_unit<S: Store>(e: &mut Engine<S>, name: &str) -> Option<i64> {
+pub(super) fn next_unit<S: Store>(e: &mut Engine<S>, name: &str) -> Option<i64> {
     view(e, name).row.next_unit_ms
 }
 
@@ -121,7 +121,7 @@ fn parked<S: Store>(e: &mut Engine<S>, name: &str) -> Vec<(String, i64)> {
 }
 
 /// Guard 7's rate wait of `id`: the time the rate admits it.
-fn rate_wait<S: Store>(e: &mut Engine<S>, id: &InvocationId) -> Option<i64> {
+pub(super) fn rate_wait<S: Store>(e: &mut Engine<S>, id: &InvocationId) -> Option<i64> {
     let explanation = e.explain(id, "observer").unwrap().unwrap();
     explanation
         .guards
@@ -134,7 +134,7 @@ fn rate_wait<S: Store>(e: &mut Engine<S>, id: &InvocationId) -> Option<i64> {
 
 /// The time the store recorded for the admission of `task`: its
 /// reservation's.
-fn admitted_at<S: Store>(e: &mut Engine<S>, name: &str, task: &str) -> i64 {
+pub(super) fn admitted_at<S: Store>(e: &mut Engine<S>, name: &str, task: &str) -> i64 {
     detail(e, name)
         .holders
         .iter()

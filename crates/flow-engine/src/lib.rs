@@ -47,7 +47,7 @@ pub use decide::{
     Settlement, Verdict, Wait, reachable_stores,
 };
 pub use envelope::{
-    BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output,
+    BodyStarted, Deferral, Deferred, Envelope, Evaluation, EvaluationRequest, Output, Paced,
     RecoveryDecision, Status, Value,
 };
 pub use link::{Rerun, RerunDecision};

@@ -73,6 +73,14 @@ A recovery evaluator's body (``"evaluator": "recovery"``, AU-11) is called
 with a ``Hold`` over the run context and returns a ``Recovery`` (or
 ``None``, no action); its reply's evaluation is ``{"recovery": {"action",
 "reason", "evidence", "risk"}}``.
+A dispatch that holds named limits receives ``"limits": {NAME: {"interval_ms",
+"jitter", "burst"} | null}``: how ``rflow.local.limit(NAME)`` spaces the
+body's own calls under a limit it holds alone (``slots: 1``; ``interval_ms``
+0 without a rate, ``jitter`` in percent), or ``null`` for a limit other
+dispatches may hold too. A reply of any status then carries ``"limits":
+{NAME: {"units", "age_ms", "waited_ms"}}`` for each limit the body called
+``limit`` for: the units it spent (the one its dispatch counts included),
+how long before the reply it spent the last, and how long it waited.
 The reply's status is ``"succeeded"`` (every output file written),
 ``"failed"``, ``"retryable"``, ``"throttled"`` (the body raised ``Throttled``;
 ``"retry_after_ms"`` carries the delay it asked for, when it gave one),
@@ -94,7 +102,7 @@ import sys
 import types
 
 from . import _structure, _values, local
-from ._local_worker import _HEX_DIGITS, _REPORTED_FAILURE, main
+from ._local_worker import _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, main
 from .local import (
     EMPTY, AssetResult, Evaluation, RetryTask, RunContext, Slices, Throttled, _Defer,
     _KEEP_CURSOR, _decode, _identifier, _version_one,
@@ -591,12 +599,43 @@ def _recover(function, context):
 # End AU-11.
 
 
+def _limits(held):
+    """The named limits of the dispatch: a pacer for one it holds alone."""
+    if type(held) is not dict:
+        raise ValueError("invalid engine worker limits")
+    out = {}
+    for name, pace in held.items():
+        if type(name) is not str or not name:
+            raise ValueError("invalid engine worker limits")
+        if pace is None:
+            out[name] = None
+            continue
+        if (
+            type(pace) is not dict or pace.keys() != {"interval_ms", "jitter", "burst"}
+            or any(type(value) is not int for value in pace.values())
+            or not 0 <= pace["interval_ms"] <= MAX_DELAY_MS
+            or not 0 <= pace["jitter"] <= 100
+            or pace["burst"] < 1
+        ):
+            raise ValueError("invalid engine worker limits")
+        out[name] = local._Pacer(pace["interval_ms"], pace["jitter"], pace["burst"])
+    return out
+
+
+def _with_limits(reply):
+    """``reply`` with what the body spent of its limits, whatever it replies."""
+    spent = local._limit_units()
+    if spent and type(reply) is dict:
+        reply = {**reply, "limits": spent}
+    return reply
+
+
 def _decode_request(raw):
     message = _decode(raw)
     keys = {"version", "code", "task", "inputs", "outputs", "dir", "trusted", "retry"}
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
-        "asset_inputs", "slices", "check_assets", "selection",
+        "asset_inputs", "slices", "check_assets", "selection", "limits",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -673,6 +712,13 @@ def _decode_request(raw):
     if "run" in message and type(message["run"]) is not dict:
         raise ValueError("invalid engine worker run context")
     context = RunContext(message["run"]) if "run" in message else None
+    limits = _limits(message.get("limits", {}))
+    # The worker is this process's parent now; `limit` checks it still is.
+    local._WORKER_PID = os.getppid()
+    local._BODY_PID = os.getpid()
+    local._HELD_LIMITS = limits
+    if limits:
+        _REPLY_HOOK[0] = _with_limits
 
     def run():
         # What ``rflow.local.run_context()`` returns in this attempt, from

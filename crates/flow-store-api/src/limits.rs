@@ -12,7 +12,10 @@
 //! parked at the time it will ([`LimitMutation::Queue`]); a pause
 //! ([`LimitMutation::Pause`]) admits nothing until it ends. A holder that
 //! reports `throttled` pauses the limit ([`LimitMutation::Throttle`]) and
-//! its wait is one `limit_throttle` row.
+//! its wait is one `limit_throttle` row. The one holder of a limit with
+//! `slots` 1 may spend further units of its rate while it runs; the
+//! transaction that ends its dispatch moves the stored time once for all
+//! of them ([`LimitMutation::Pace`]).
 //!
 //! Nothing here decides which task belongs to a limit and no statement
 //! reads the clock. Lock 11 is the `named_limit` row: a claim tries it and
@@ -273,6 +276,18 @@ pub enum LimitMutation {
     Spend {
         limit: String,
         next_unit_ms: i64,
+    },
+    /// The one holder of an exclusive limit (`slots` 1, with a rate) spent
+    /// further units while it ran, the last at `last_unit_ms`, or was lost
+    /// at `last_unit_ms` with its units unknown: `next_unit_ms` becomes
+    /// [`paced_ms`]. Blind: reads nothing back, never moves the time back,
+    /// and has no effect on a limit that does not exist, has another
+    /// `slots` or has no rate. Waits for lock 11.
+    Pace {
+        limit: String,
+        last_unit_ms: i64,
+        /// The share of the jitter span added, in millionths.
+        jitter_ppm: i64,
     },
     /// Set (`until_ms` and `record` both given) or clear (both `None`) the
     /// pause. Waits for lock 11. A conflict when the limit is missing.
@@ -790,6 +805,35 @@ fn put_waiter(session: &mut dyn Session, row: &LimitWaiterRow) -> StoreResult<()
     Ok(())
 }
 
+/// The latest `last_unit_ms` of a [`LimitMutation::Pace`]: 2^53 - 1.
+pub const MAX_PACE_MS: i64 = 9_007_199_254_740_991;
+
+/// `next_unit_ms` after [`LimitMutation::Pace`]: `None` when the limit is
+/// not exclusive (`slots` 1) or has no rate, and the mutation changes
+/// nothing. Else the later of the stored time and `last_unit_ms` plus
+/// `2 * burst - 1` intervals and the jitter, so the next unit is due
+/// `burst` intervals after the last one: one interval for `burst` 1,
+/// which is exact, and for a larger `burst` the latest the stored time
+/// can be after a holder that spent its units no faster than the rate
+/// with that burst, whatever the limit had saved up when it was claimed.
+pub fn paced_ms(row: &LimitRow, last_unit_ms: i64, jitter_ppm: i64) -> Option<i64> {
+    if row.slots != Some(1) {
+        return None;
+    }
+    let interval = row.rate?.interval_ms();
+    let extra = interval * row.jitter_pct * jitter_ppm / 100_000_000;
+    let after = last_unit_ms + (2 * row.burst - 1) * interval + extra;
+    Some(row.next_unit_ms.map_or(after, |next| next.max(after)))
+}
+
+/// The checks of [`LimitMutation::Pace`].
+pub fn check_pace(last_unit_ms: i64, jitter_ppm: i64) -> Result<(), &'static str> {
+    if !(0..=MAX_PACE_MS).contains(&last_unit_ms) || !(0..1_000_000).contains(&jitter_ppm) {
+        return Err("limit pace");
+    }
+    Ok(())
+}
+
 /// The time [`LimitMutation::Queue`] parks a waiter at, `ahead` waiters
 /// before it.
 pub fn queued_ms(due_ms: i64, interval_ms: i64, ahead: i64) -> i64 {
@@ -964,6 +1008,37 @@ pub fn apply(session: &mut dyn Session, mutation: &LimitMutation) -> StoreResult
             let changed =
                 session.execute(&sql, &[Param::Text(limit), Param::Int(*next_unit_ms)])?;
             one(changed, || format!("limit {limit} missing"))
+        }
+        LimitMutation::Pace {
+            limit,
+            last_unit_ms,
+            jitter_ppm,
+        } => {
+            check_pace(*last_unit_ms, *jitter_ppm).map_err(conflict)?;
+            // [`paced_ms`], in the store.
+            const INTERVAL: &str = "((\"rate_period_ms\" + \"rate_count\" - 1) / \"rate_count\")";
+            let after = format!(
+                "(CAST(?2 AS BIGINT) + (2 * \"burst\" - 1) * {INTERVAL}
+                    + {INTERVAL} * \"jitter_pct\" * CAST(?3 AS BIGINT) / 100000000)"
+            );
+            let sql = render(
+                &session.dialect(),
+                &format!(
+                    "UPDATE @named_limit SET \"next_unit_ms\" = CASE
+                        WHEN \"next_unit_ms\" IS NOT NULL AND \"next_unit_ms\" > {after}
+                        THEN \"next_unit_ms\" ELSE {after} END
+                     WHERE \"name\" = ?1 AND \"slots\" = 1 AND \"rate_count\" IS NOT NULL"
+                ),
+            );
+            session.execute(
+                &sql,
+                &[
+                    Param::Text(limit),
+                    Param::Int(*last_unit_ms),
+                    Param::Int(*jitter_ppm),
+                ],
+            )?;
+            Ok(())
         }
         LimitMutation::Pause {
             limit,

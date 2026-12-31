@@ -50,6 +50,26 @@
 //! `retry_after_ms` the task gave, if it gave one. A throttle never
 //! shortens a pause that ends later.
 //!
+//! In-body pacing. A dispatch that holds a limit with `slots` 1 is its only
+//! holder, so its body may spend further units of the rate itself
+//! (`rflow.local.limit(NAME)`), with no store traffic: the admission names
+//! each limit it holds with the interval, jitter and burst to pace by
+//! ([`Held`]; a limit with other `slots` is named as shared, and its body
+//! is refused `LIMIT_SHARED`). The body waits on its own monotonic clock;
+//! its first call is the unit the claim spent. Its reply says how long
+//! ago it spent its last unit ([`Paced`], whole milliseconds rounded
+//! down), and the transaction that ends the dispatch (a completion or a
+//! deferral) takes that unit as spent at its own time less that age, plus
+//! the millisecond the rounding may hide, and moves the stored time so
+//! that the next unit is due `burst` intervals after it
+//! ([`LimitMutation::Pace`]): two successive holders are spaced across the
+//! hand-over. A worker that stopped the body, or got no reply from it,
+//! reports the last unit as spent just now. A lost `retry_safe` dispatch
+//! releases its slots with the time moved the same way from the recovery,
+//! since nothing says how many units its body spent; so does the
+//! resolution of a hold. A dispatch whose body never calls `limit()`
+//! writes nothing more than its claim did, and counts one unit.
+//!
 //! A reservation follows its dispatch as a write-scope reservation does:
 //!
 //! | The dispatch | Its slots |
@@ -66,6 +86,7 @@
 //! nothing. A limit its project no longer declares is retired: it bounds
 //! nothing and its waiters are woken.
 
+use crate::envelope::Paced;
 use crate::project::{Value, refusal};
 use crate::retry::{Backoff, RetryOn, RetryPolicy};
 use crate::*;
@@ -413,6 +434,106 @@ pub(crate) fn spent(row: &LimitRow, id: &InvocationId, epoch: i64, now_ms: i64) 
     )
 }
 
+/// How the one holder of an exclusive limit paces itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace {
+    /// The time between two units; 0 for a limit without a rate, which
+    /// spaces nothing.
+    pub interval_ms: i64,
+    /// Each interval is lengthened by up to this many percent of itself.
+    pub jitter_pct: i64,
+    /// Most units the body saves up while it spends none; at least 1.
+    pub burst: i64,
+}
+
+/// One limit a dispatch holds a slot of, as its admission names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub limit: String,
+    /// `None` for a limit whose `slots` is not 1: other dispatches may hold
+    /// it too, so the body cannot pace itself by it.
+    pub pace: Option<Pace>,
+}
+
+/// The limits an admission of `ctx` holds, ascending.
+pub(crate) fn held(ctx: &ClaimContext) -> Vec<Held> {
+    ctx.limits
+        .standings
+        .iter()
+        .map(|standing| Held {
+            limit: standing.row.name.clone(),
+            pace: (standing.row.slots == Some(1)).then(|| Pace {
+                interval_ms: standing.row.rate.map_or(0, |rate| rate.interval_ms()),
+                jitter_pct: standing.row.jitter_pct,
+                burst: standing.row.burst,
+            }),
+        })
+        .collect()
+}
+
+fn pace(limit: &str, id: &InvocationId, epoch: i64, last_unit_ms: i64) -> Mutation {
+    let seed = format!("{limit}\0{}\0{}\0{epoch}\0pace", id.run, id.task);
+    Mutation::Limits(LimitMutation::Pace {
+        limit: limit.to_owned(),
+        last_unit_ms: last_unit_ms.clamp(0, flow_store_api::limits::MAX_PACE_MS),
+        jitter_ppm: ((u128::from(jitter_unit(&seed)) * 1_000_000) >> 64) as i64,
+    })
+}
+
+/// The writes of what the body of `attempt` reports it spent itself: one
+/// per limit its dispatch held. A limit the dispatch did not hold is
+/// ignored, and the store ignores one that is not exclusive.
+pub(crate) fn paced(
+    id: &InvocationId,
+    attempt: &AttemptRow,
+    paced: &[Paced],
+    now_ms: i64,
+) -> Vec<Mutation> {
+    if paced.is_empty() {
+        return Vec::new();
+    }
+    let held = recorded(&attempt.placement);
+    paced
+        .iter()
+        .filter(|paced| held.contains(&paced.limit))
+        .map(|paced| {
+            let age_ms = i64::try_from(paced.age_ms).unwrap_or(i64::MAX);
+            // Both are whole milliseconds, rounded down: the unit is
+            // taken as spent a millisecond later, never earlier than it
+            // was.
+            pace(
+                &paced.limit,
+                id,
+                attempt.epoch,
+                now_ms.saturating_add(1).saturating_sub(age_ms),
+            )
+        })
+        .collect()
+}
+
+/// The dispatch of `attempt` ended with nothing known of its body: each
+/// limit it held is moved as if the body spent a unit just now, so an
+/// exclusive limit is one interval ahead.
+pub(crate) fn unknown(id: &InvocationId, attempt: &AttemptRow, now_ms: i64) -> Vec<Mutation> {
+    recorded(&attempt.placement)
+        .iter()
+        .map(|limit| pace(limit, id, attempt.epoch, now_ms))
+        .collect()
+}
+
+/// [`unknown`] for the retained slots `held` of a hold that is resolved.
+pub(crate) fn unknown_held(
+    id: &InvocationId,
+    held: &[LimitReservationRow],
+    now_ms: i64,
+) -> Vec<Mutation> {
+    let names: BTreeSet<&String> = held.iter().map(|row| &row.limit).collect();
+    names
+        .into_iter()
+        .map(|limit| pace(limit, id, held[0].epoch, now_ms))
+        .collect()
+}
+
 /// The limit names an attempt's admission record carries.
 pub(crate) fn recorded(placement: &str) -> Vec<String> {
     // Most attempts name none: do not parse the record to learn that.
@@ -582,13 +703,14 @@ pub(crate) fn queue(ctx: &ClaimContext, limit: &str, due_ms: i64) -> Mutation {
     })
 }
 
-/// Move every wake and every throttle pause to the end, in limit order
-/// (a limit's pause before its wake): lock 11 is taken after every other
-/// lock of a transaction, ascending.
+/// Move every wake, every throttle pause and every pacing write to the
+/// end, in limit order (a limit's time, then its pause, then its wake):
+/// lock 11 is taken after every other lock of a transaction, ascending.
 pub(crate) fn last(mutations: &mut Vec<Mutation>) {
     let place = |mutation: &Mutation| match mutation {
-        Mutation::Limits(LimitMutation::Throttle { limit, .. }) => Some((limit.clone(), 0)),
-        Mutation::Limits(LimitMutation::Wake { limit, .. }) => Some((limit.clone(), 1)),
+        Mutation::Limits(LimitMutation::Pace { limit, .. }) => Some((limit.clone(), 0)),
+        Mutation::Limits(LimitMutation::Throttle { limit, .. }) => Some((limit.clone(), 1)),
+        Mutation::Limits(LimitMutation::Wake { limit, .. }) => Some((limit.clone(), 2)),
         _ => None,
     };
     if !mutations.iter().any(|mutation| place(mutation).is_some()) {

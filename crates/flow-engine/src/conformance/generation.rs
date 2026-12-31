@@ -80,6 +80,7 @@ fn everything() -> Vec<u8> {
         cpu_ms: Some(5),
         peak_rss_bytes: Some(1 << 20),
         failure_message: Some(format!("ValueError: row 7 holds {MARKER}")),
+        limits: Vec::new(),
     })
     .unwrap()
 }

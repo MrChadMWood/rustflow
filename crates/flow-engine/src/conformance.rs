@@ -30,6 +30,7 @@ mod gates;
 mod generation;
 mod grouped;
 mod history;
+mod limit_pacing;
 mod limit_rates;
 mod limit_throttles;
 mod limits;
@@ -256,6 +257,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(limits::cases::<B>());
     cases.extend(limit_rates::cases::<B>());
     cases.extend(limit_throttles::cases::<B>());
+    cases.extend(limit_pacing::cases::<B>());
     cases
 }
 
@@ -416,6 +418,7 @@ fn succeed(admission: &Admission, commit: &str) -> Envelope {
         checks: Vec::new(),
         evaluation: None,
         empty: Vec::new(),
+        paced: Vec::new(),
     }
 }
 
@@ -433,6 +436,7 @@ fn fail(admission: &Admission, commit: &str, class: &str) -> Envelope {
         checks: Vec::new(),
         evaluation: None,
         empty: Vec::new(),
+        paced: Vec::new(),
     }
 }
 

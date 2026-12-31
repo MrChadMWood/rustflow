@@ -587,6 +587,7 @@ fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
             checks: Vec::new(),
             evaluation: None,
             empty: Vec::new(),
+            paced: Vec::new(),
         };
         let started = Instant::now();
         engine.complete(&envelope).unwrap();
