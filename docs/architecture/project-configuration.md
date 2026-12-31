@@ -1154,8 +1154,10 @@ the history export (`local_preview/history_export.rs`).
   after a stop and renders the same bytes. `history.export` is due while a
   batch is open or due.
 - **Retention.** `retention.automation.evaluations.keep-last` and
-  `retention.automation.requests.keep-for` (both unset: nothing goes). The
-  step keeps the latest evaluation, every evaluation above the
+  `retention.automation.requests.keep-for` (both unset: nothing goes;
+  `keep-last` is a non-negative integer). The
+  step keeps a live automation's latest evaluation (an ended one keeps
+  `keep-last`, so none under `keep-last: 0`), every evaluation above the
   automation's `exported_evaluation` watermark while a history destination
   is applied (without one the watermark is not read), every pending request, a request whose run, upstream run
   or held run (a recovery evaluator's) exists, every request of a live backfill and of the automations it reads
@@ -1164,7 +1166,7 @@ the history export (`local_preview/history_export.rs`).
   (`fill_pending`: a tick without a request is a gap to it), and whatever a kind rule keeps
   (`kind_keeps`, AU-05..07 extension point; for a schedule, an operator
   skip of a tick it has not yet evaluated, `kind_rule`). An ended automation's requests,
-  members and row go once its runs are gone. It never attempts a delete the
+  members and row go once its runs are gone and its evaluations went. It never attempts a delete the
   schema guards refuse. `rflow retention explain-automation NAME` lists
   each request as kept (with its reason) or due. Once a schedule's request
   is removed, a submit of run `NAME:TICK` for a tick at or before the
