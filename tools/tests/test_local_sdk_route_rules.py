@@ -61,9 +61,11 @@ ALLOWED = {
     ("local.py", "_recovery"): (2, "stage 5: restore and recovery"),
     ("local.py", "provision_postgres"): (1, "stage 4: shared deployments"),
     # Not route admission: the project file's syntax of an s3:// lineage or
-    # history destination, read offline by `rflow project show`, which opens
-    # no backend and has no native admission table to defer to.
+    # history destination or lineage import, read offline by `rflow project
+    # show`, which opens no backend and has no native admission table to
+    # defer to.
     ("_project.py", "_destination_values"): (1, "project file: destination location syntax"),
+    ("_project.py", "_import_values"): (2, "project file: lineage import location syntax"),
     ("_project.py", "_s3_location"): (2, "project file: destination location syntax"),
 }
 
