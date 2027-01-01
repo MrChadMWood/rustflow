@@ -3110,7 +3110,7 @@ impl Entry<'_> {
                 None
             } else {
                 // `RETRY_ROUTE_RANGE` held the policy to this route's bounds.
-                self.task.retry.and_then(wire::TaskRetry::legacy)
+                self.task.retry.as_ref().and_then(wire::TaskRetry::legacy)
             },
         }
     }
@@ -3366,7 +3366,7 @@ impl<'a> Graph<'a> {
                     .chain(selected.retained.keys())
                     .collect();
                 if selected.source_inputs != original.invocation.inputs
-                    || selected.retry != task.retry.and_then(wire::TaskRetry::legacy)
+                    || selected.retry != task.retry.as_ref().and_then(wire::TaskRetry::legacy)
                     || !resolved.into_iter().eq(&original.predecessors)
                 {
                     return Err(Error::Native);

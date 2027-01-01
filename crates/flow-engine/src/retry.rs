@@ -50,6 +50,15 @@ pub struct RetryPolicy {
     pub jitter_permille: u16,
     #[serde(default)]
     pub retry_on: RetryOn,
+    /// Error types, by name, that the executor reports under its retryable
+    /// class when the body raises one of them or a subclass (Python's
+    /// `retry={"on": [...]}`). Strictly ascending, at most [`MAX_CLASSES`];
+    /// empty: only the executor's explicit retry signal. The engine stores
+    /// them with the revision and never interprets them: they classify a
+    /// failure before it reaches `admits`, and never make a lost attempt a
+    /// failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
 }
 
 impl RetryPolicy {
@@ -61,6 +70,7 @@ impl RetryPolicy {
             max_delay_ms: None,
             jitter_permille: 0,
             retry_on: RetryOn::Any,
+            errors: Vec::new(),
         }
     }
 
@@ -75,6 +85,9 @@ impl RetryPolicy {
             && self.jitter_permille <= 1000
             && classes.len() <= MAX_CLASSES
             && classes.iter().all(|class| valid_key(class))
+            && self.errors.len() <= MAX_CLASSES
+            && self.errors.iter().all(|name| valid_key(name))
+            && self.errors.windows(2).all(|pair| pair[0] < pair[1])
     }
 
     pub fn admits(&self, class: &str) -> bool {
@@ -153,6 +166,30 @@ mod tests {
         assert_eq!(policy.not_before_ms(0, 1, "timeout", "a"), None);
         assert_eq!(policy.not_before_ms(0, 1, "error", "a"), Some(5));
         policy.retry_on = RetryOn::Only(vec!["not a key".into()]);
+        assert!(!policy.is_valid());
+    }
+
+    #[test]
+    fn error_names_are_canonical_and_stored_only_when_listed() {
+        let mut policy = RetryPolicy::fixed(1, 5);
+        let plain = serde_json::to_string(&policy).unwrap();
+        assert!(!plain.contains("errors"), "{plain}");
+        policy.errors = vec!["TimeoutError".into(), "http.client.HTTPException".into()];
+        assert!(policy.is_valid());
+        let listed: RetryPolicy =
+            serde_json::from_str(&serde_json::to_string(&policy).unwrap()).unwrap();
+        assert_eq!(listed, policy);
+        assert_eq!(
+            serde_json::from_str::<RetryPolicy>(&plain).unwrap().errors,
+            Vec::<String>::new()
+        );
+        policy.errors.reverse();
+        assert!(!policy.is_valid(), "names are strictly ascending");
+        policy.errors = vec!["A".into(), "A".into()];
+        assert!(!policy.is_valid(), "names are distinct");
+        policy.errors = vec!["not a name".into()];
+        assert!(!policy.is_valid());
+        policy.errors = (0..=MAX_CLASSES).map(|n| format!("E{n:02}")).collect();
         assert!(!policy.is_valid());
     }
 

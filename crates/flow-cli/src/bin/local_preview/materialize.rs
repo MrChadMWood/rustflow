@@ -165,7 +165,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
         }
     };
     // `RETRY_ROUTE_RANGE` held the policy to this old route's bounds.
-    let retry = task.retry.and_then(TaskRetry::legacy);
+    let retry = task.retry.as_ref().and_then(TaskRetry::legacy);
     if retry.is_some_and(|policy| {
         !prerequisites.is_empty()
             || !followers.is_empty()
@@ -1155,6 +1155,7 @@ where
                 // this attempt; only a new claim after the delay runs again.
                 if let Some(policy) = task
                     .retry
+                    .as_ref()
                     .and_then(TaskRetry::legacy)
                     .filter(|_| ordinary_batch)
                     && store.retry_staging(&claim.fence)?

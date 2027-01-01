@@ -1688,9 +1688,21 @@ def task(
     0), shortens each delay by up to that fraction; the failed attempt fixes
     the amount, so a replay of that failure chooses the same time. A value
     out of range is refused with its own code, such as
-    ``RETRY_MAX_RETRIES_RANGE``. Where a plan uses a feature the execution
-    engine does not run yet, only up to 60000 ms and 3 retries, without
-    ``max_delay_ms`` or ``jitter``, are accepted (``RETRY_ROUTE_RANGE``).
+    ``RETRY_MAX_RETRIES_RANGE``. Optional ``on``, a literal list of 1 to 32
+    exception type names, also retries an exception the body raises (in
+    any nested call) whose class or a base class is named: a builtin by its
+    bare name (``"TimeoutError"``, ``"ConnectionError"``), any other class
+    by a dotted path, where it is defined (``"json.decoder.JSONDecodeError"``)
+    or re-exported by a module the attempt imported
+    (``"json.JSONDecodeError"``). Names are checked for shape only; a bare
+    name must be a builtin subclass of ``Exception`` (``RETRY_ON_NAME``).
+    Only the raised exception's own classes count, not its ``__cause__``,
+    ``__context__`` or an exception group's members; ``Throttled``, resource
+    failures and interpreter exits keep their own outcomes. ``RetryTask`` is
+    always retried; without ``on`` nothing else is. Where a plan uses a
+    feature the execution engine does not run yet, only up to 60000 ms and
+    3 retries, without ``max_delay_ms``, ``jitter`` or ``on``, are accepted
+    (``RETRY_ROUTE_RANGE``).
 
     Set ``loss_policy="retry_safe"`` only if this task can safely repeat after
     losing a dispatched attempt, including when that attempt already acted
@@ -2520,11 +2532,15 @@ _NAMED_SLOTS = 64
 # refuses a wider policy there with RETRY_ROUTE_RANGE.
 _MAX_RETRIES = 10_000
 _MAX_RETRY_DELAY_MS = 30 * 24 * 3_600_000
-_RETRY_KEYS = ("delay_ms", "max_retries", "backoff", "max_delay_ms", "jitter")
+_RETRY_KEYS = ("delay_ms", "max_retries", "backoff", "max_delay_ms", "jitter", "on")
 _RETRY_SHAPE = (
     "retry requires a literal dict with integer delay_ms; optional keys are "
-    "max_retries, backoff, max_delay_ms and jitter"
+    "max_retries, backoff, max_delay_ms, jitter and on"
 )
+# `retry={"on": [...]}`: the engine's class bound, and the names the worker
+# matches against a raised exception's classes (`_engine_worker._retry_listed`).
+_MAX_RETRY_ERRORS = 32
+_RETRY_ERROR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 _RETRY_RANGES = {
     "delay_ms": "RETRY_DELAY_RANGE: retry delay_ms is an integer from 1 to "
     f"{_MAX_RETRY_DELAY_MS} (30 days)",
@@ -2533,6 +2549,8 @@ _RETRY_RANGES = {
     "max_delay_ms": "RETRY_MAX_DELAY_RANGE: retry max_delay_ms is an integer from 1 to "
     f"{_MAX_RETRY_DELAY_MS} (30 days)",
     "jitter": "RETRY_JITTER_RANGE: retry jitter is a number from 0 to 1 in steps of 0.001",
+    "on": f"RETRY_ON_NAME: retry on lists 1 to {_MAX_RETRY_ERRORS} distinct exception types, "
+    "each a builtin's bare name or a qualified module.Name",
 }
 
 
@@ -2543,9 +2561,15 @@ def _task_retry(mapping):
             not isinstance(key, ast.Constant)
             or key.value not in _RETRY_KEYS
             or key.value in fields
-            or not isinstance(value, ast.Constant)
         ):
             raise _declaration_error(mapping, _RETRY_SHAPE)
+        if key.value == "on" and isinstance(value, (ast.List, ast.Tuple)):
+            if not all(isinstance(item, ast.Constant) for item in value.elts):
+                raise _declaration_error(mapping, _RETRY_RANGES["on"])
+            fields["on"] = [item.value for item in value.elts]
+            continue
+        if not isinstance(value, ast.Constant):
+            raise _declaration_error(mapping, _RETRY_RANGES["on"] if key.value == "on" else _RETRY_SHAPE)
         fields[key.value] = value.value
     if "delay_ms" not in fields:
         raise _declaration_error(mapping, _RETRY_SHAPE)
@@ -2569,7 +2593,34 @@ def _jitter_permille(value):
     return permille if 0 <= permille <= 1000 and abs(scaled - permille) <= 1e-9 else None
 
 
+def _retry_error_name_valid(name):
+    """A builtin exception's bare name, or a dotted ``module.Name`` path.
+
+    The name is checked for shape only; whether a dotted path names a class
+    is decided when an attempt raises. A bare name must be a builtin
+    subclass of ``Exception`` here, so a misspelled or unqualified name is
+    refused instead of never matching. Builtins have no other spelling.
+    """
+    if type(name) is not str or len(name) > 128 or not _RETRY_ERROR_NAME.fullmatch(name):
+        return False
+    parts = name.split(".")
+    if any(keyword.iskeyword(part) for part in parts) or parts[0] == "builtins":
+        return False
+    if len(parts) > 1:
+        return True
+    import builtins
+
+    found = getattr(builtins, name, None)
+    return isinstance(found, type) and issubclass(found, Exception)
+
+
 def _retry_value_valid(key, value):
+    if key == "on":
+        return (
+            type(value) in (list, tuple) and 1 <= len(value) <= _MAX_RETRY_ERRORS
+            and all(_retry_error_name_valid(name) for name in value)
+            and len(set(value)) == len(value)
+        )
     if key == "backoff":
         return type(value) is str and value in ("fixed", "exponential")
     if key == "jitter":
@@ -2594,6 +2645,8 @@ def _literal_retry_policy(fields):
         policy["max_delay_ms"] = fields["max_delay_ms"]
     if fields.get("jitter", 0):
         policy["jitter"] = float(fields["jitter"])
+    if "on" in fields:
+        policy["on"] = sorted(fields["on"])
     return policy
 
 

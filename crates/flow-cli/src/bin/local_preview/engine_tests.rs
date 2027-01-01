@@ -412,6 +412,7 @@ fn retry_authoring_reaches_the_engine_policy() {
             max_delay_ms: Some(2_592_000_000),
             jitter_permille: 250,
             retry_on: RetryOn::Only(vec![RETRY_CLASS.into(), THROTTLED_CLASS.into()]),
+            errors: Vec::new(),
         })
     );
     // Only a task that captures from a source can fail `source_superseded`,
@@ -529,6 +530,70 @@ fn retry_authoring_reaches_the_engine_policy() {
         digest(r#"{"delay_ms":250}"#),
         digest(r#"{"delay_ms":250,"max_retries":1,"backoff":"fixed","jitter":0}"#)
     );
+}
+
+/// `retry={"on": [...]}` lowers to the policy's `errors`, unchanged and
+/// in the stored revision: a different list is another revision and the
+/// retried classes stay `RetryTask`'s. A malformed list is
+/// `RETRY_ON_NAME` on either route; a valid one runs only on the engine.
+#[test]
+fn retry_on_names_reach_the_engine_policy_and_its_revision() {
+    let task = |policy: &str| format!(r#"{{"name":"a","inputs":{{}},"retry":{policy}}}"#);
+    let lowered = |policy: &str| {
+        lower(&routed(&frame(&[&task(policy)]), true).unwrap(), None)
+            .unwrap()
+            .plan
+    };
+    let named = lowered(r#"{"delay_ms":1,"on":["ConnectionError","requests.exceptions.Timeout"]}"#);
+    let retry = named.tasks[0].retry.clone().unwrap();
+    assert_eq!(
+        retry.errors,
+        ["ConnectionError", "requests.exceptions.Timeout"]
+    );
+    assert_eq!(
+        retry.retry_on,
+        RetryOn::Only(vec![RETRY_CLASS.into(), THROTTLED_CLASS.into()])
+    );
+    let plain = lowered(r#"{"delay_ms":1}"#);
+    assert!(plain.tasks[0].retry.as_ref().unwrap().errors.is_empty());
+    assert_ne!(named.revision(), plain.revision());
+    assert_ne!(
+        named.revision(),
+        lowered(r#"{"delay_ms":1,"on":["ConnectionError"]}"#).revision()
+    );
+    assert_eq!(
+        routed(
+            &frame(&[&task(r#"{"delay_ms":1,"on":["TimeoutError"]}"#)]),
+            false
+        )
+        .err()
+        .unwrap(),
+        ["RETRY_ROUTE_RANGE"]
+    );
+    let many = format!(
+        r#"{{"delay_ms":1,"on":[{}]}}"#,
+        (0..33)
+            .map(|n| format!(r#""E{n:02}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for policy in [
+        r#"{"delay_ms":1,"on":["b.E","a.E"]}"#,
+        r#"{"delay_ms":1,"on":["E","E"]}"#,
+        r#"{"delay_ms":1,"on":["not a name"]}"#,
+        r#"{"delay_ms":1,"on":["a..E"]}"#,
+        r#"{"delay_ms":1,"on":["1a.E"]}"#,
+        r#"{"delay_ms":1,"on":["builtins.TimeoutError"]}"#,
+        many.as_str(),
+    ] {
+        for engine in [true, false] {
+            assert_eq!(
+                routed(&frame(&[&task(policy)]), engine).err().unwrap(),
+                ["RETRY_ON_NAME"],
+                "{policy} engine {engine}"
+            );
+        }
+    }
 }
 
 /// A recording task's retry is admitted and lowered on the engine, where a

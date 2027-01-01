@@ -170,7 +170,7 @@ mod legacy {
                             || !task.assets.is_empty()
                             || task.subsettable))
                     // The old routes' bounds: the policy a frozen reader decoded.
-                    || task.retry.is_some_and(|retry| retry.legacy().is_none())
+                    || task.retry.as_ref().is_some_and(|retry| retry.legacy().is_none())
                     || task
                         .inputs
                         .iter()

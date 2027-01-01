@@ -26,7 +26,9 @@ whose producer did not succeed) and ``"outputs"`` each output slot to
 with the one slot ``return`` returns its value; a task with named slots
 returns a dict with exactly those keys. ``"trusted"`` is the run's trust
 policy: without it a pickle or custom codec is refused (``"untrusted"``).
-``"retry"`` says whether ``RetryTask`` asks for a retry; for a task that
+``"retry"`` says whether ``RetryTask`` asks for a retry, and ``"retry_on"``
+lists the exception types the task's ``retry`` names (``_retry_listed``),
+which the body's raising also reports ``"retryable"``; for a task that
 declares a checkpoint,
 ``"checkpoint": true`` with the committed ``"checkpoint_hex"`` of a re-entry.
 A task that runs another name's function (one function backs several
@@ -326,6 +328,38 @@ def _value_file(directory, entry, prefix):
 
 _VERDICTS = {True: "pass", False: "fail", "error": "error"}
 
+
+def _retry_listed(exc, names):
+    """Whether ``exc`` is an instance of a class ``names`` lists by name.
+
+    Each class of ``type(exc).__mro__`` is compared with each name: a
+    builtin class by its bare name (``TimeoutError``), any other by its
+    defining module and qualified name (``json.decoder.JSONDecodeError``),
+    or by a dotted path that resolves to the same class object through a
+    module the attempt has already imported (``json.JSONDecodeError``, a
+    re-export). Nothing is imported to decide, so a name whose module the
+    attempt never imported matches nothing.
+    """
+    mro = type(exc).__mro__
+    for cls in mro:
+        module = cls.__module__
+        if (cls.__qualname__ if module == "builtins" else f"{module}.{cls.__qualname__}") in names:
+            return True
+    for name in names:
+        parts = name.split(".")
+        for split in range(len(parts) - 1, 0, -1):
+            found = sys.modules.get(".".join(parts[:split]))
+            if found is None:
+                continue
+            try:
+                for part in parts[split:]:
+                    found = getattr(found, part)
+            except Exception:
+                break
+            if isinstance(found, type) and found in mro:
+                return True
+            break
+    return False
 
 def _failure(message):
     _REPORTED_FAILURE[0] = ValueError(message)
@@ -796,7 +830,7 @@ def _decode_request(raw):
     optional = {
         "checkpoint", "checkpoint_hex", "bound", "function", "assets", "checks", "run", "evaluator",
         "asset_inputs", "slices", "check_assets", "selection", "limits", "source", "optional",
-        "identity",
+        "identity", "retry_on",
     }
     if not _version_one(message) or not keys <= message.keys() <= keys | optional:
         raise ValueError("invalid engine worker request")
@@ -806,6 +840,7 @@ def _decode_request(raw):
     directory = message["dir"]
     trusted = message["trusted"]
     retry = message["retry"]
+    retry_on = message.get("retry_on", [])
     resumable = message.get("checkpoint", False)
     evaluator = message.get("evaluator")
     if evaluator is not None and (
@@ -824,6 +859,8 @@ def _decode_request(raw):
         or not all(map(_identifier, message["outputs"]))
         or type(trusted) is not bool
         or type(retry) is not bool
+        or type(retry_on) is not list or (retry_on and not retry)
+        or not all(type(item) is str and item for item in retry_on)
         or type(resumable) is not bool
         or ("checkpoint_hex" in message and not resumable)
     ):
@@ -985,7 +1022,7 @@ def _decode_request(raw):
         except _ResourceError as exc:
             return {"version": 1, "status": exc.stage}
         except RetryTask as exc:
-            if retry and type(exc) is RetryTask:
+            if retry and (type(exc) is RetryTask or _retry_listed(exc, retry_on)):
                 _REPORTED_FAILURE[0] = exc
                 return {"version": 1, "status": "retryable"}
             raise
@@ -998,6 +1035,15 @@ def _decode_request(raw):
             if type(after) is int and 0 <= after <= MAX_DELAY_MS:
                 reply["retry_after_ms"] = after
             return reply
+        except Exception as exc:
+            # A raised type the retry names is a classified failure as
+            # `RetryTask` is; any other stays a final failure. Only the
+            # raised exception's own classes count: not its cause, context
+            # or an exception group's members.
+            if retry_on and _retry_listed(exc, retry_on):
+                _REPORTED_FAILURE[0] = exc
+                return {"version": 1, "status": "retryable"}
+            raise
         if type(value) is _Defer:
             if (
                 not resumable
