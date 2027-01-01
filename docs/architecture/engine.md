@@ -47,6 +47,14 @@ change and consumption have different records. `False` is data unless explicitly
 declared as a Boolean check. A generator that later fails cannot accidentally
 publish its provisional semantic yields. A multi-asset function remains one task.
 
+Retryable error classification happens in the executor, before the engine sees a
+failure: the engine retries only the failure classes a policy admits, and the
+Python worker reports `retryable` for `RetryTask` and for a raised exception whose
+class or a base class the task's `retry` `on` list names. The engine stores that
+list with the revision without interpreting it, and the same retry budget and
+backoff apply to every classified failure. A lost attempt is never a classified
+failure: it follows the loss policy, held by default.
+
 Native at-most-one accepted outcome is distinct from exactly-once external work.
 Retries, reattachment and reconciliation use actual destination capabilities.
 Protected admission/holds survive expiry, new runs and grouping changes; safe

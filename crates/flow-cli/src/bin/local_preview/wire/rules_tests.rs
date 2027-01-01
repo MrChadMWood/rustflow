@@ -737,6 +737,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // the stage 3 code references are covered by `engine::tests` instead.
     // Ordered tasks are covered by `order_and_gate_are_admitted_only_on_the_engine`,
     // and predecessors past 64 by `predecessor_bounds_follow_the_route`.
+    // The corpus writes no retry `on` list: `engine::tests` covers it.
     assert_eq!(
         unexercised,
         [
@@ -750,6 +751,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
             "STRUCTURE_ROUTE_SCOPE",
             "MODULE_CODE_UNSUPPORTED_HERE",
             "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
+            "RETRY_ON_NAME",
             "ASSET_PRODUCERS",
         ],
         "differential coverage changed"
@@ -1233,7 +1235,8 @@ const OLD_SITES: &[(&str, &[&str])] = &[
 
 /// Rows the stage 2 dispatcher and the stage 3 code references added; no
 /// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks on an
-/// old route) has none either.
+/// old route) and `RETRY_ON_NAME` (a retry's `on` list, new with the
+/// engine) have none either.
 const DISPATCHER_ROWS: &[&str] = &[
     "ORDER_NOT_ADMITTED",
     "ENGINE_RUN_REQUIRED",
@@ -1243,6 +1246,7 @@ const DISPATCHER_ROWS: &[&str] = &[
     "STRUCTURE_ROUTE_SCOPE",
     "MODULE_CODE_UNSUPPORTED_HERE",
     "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
+    "RETRY_ON_NAME",
 ];
 
 #[test]

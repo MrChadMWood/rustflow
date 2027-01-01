@@ -15,7 +15,8 @@ Create `dag.py` in a fresh working directory:
 ```
 
 `retry={"delay_ms": 5000}` allows one retry, at least 5 seconds after a
-failure that raised `RetryTask`. Other exceptions are final failures. Raise
+failure that raised `RetryTask`. Other exceptions are final failures, unless
+the policy [names their types](#retry-on-named-exception-types). Raise
 `RetryTask` only when running the task again is safe: a retry does not undo
 anything the failed attempt already did.
 
@@ -124,9 +125,59 @@ anything runs, with a code that names the key, such as
 `RETRY_MAX_RETRIES_RANGE`; see the
 [diagnostics reference](../reference/diagnostics.md).
 
+## Retry on named exception types
+
+A task can also retry when its body raises an exception of a type you name,
+without catching it and raising `RetryTask` yourself:
+
+```python
+@task(retry={"delay_ms": 1000, "max_retries": 3, "on": ["TimeoutError", "ConnectionError"]})
+def fetch():
+    ...
+```
+
+`on` lists 1 to 32 exception types. An exception the body raises, in the
+task function or any call below it, is retried when its class or one of its
+base classes is in the list; `ConnectionError` covers
+`ConnectionResetError` and `ConnectionRefusedError`. Any other exception is
+a final failure on that attempt, named by its class in `failure_message`
+(the exception's text is not stored). `RetryTask` is always retried, with
+or without `on`; without `on`, nothing else is.
+
+Name each type so the worker can recognise it without importing anything:
+
+- a builtin exception by its bare name: `"TimeoutError"`, `"OSError"`;
+- any other class by a dotted path: the module that defines it and the
+  class (`"requests.exceptions.ConnectionError"`,
+  `"json.decoder.JSONDecodeError"`), or a module your task imported that
+  re-exports it (`"json.JSONDecodeError"`, `"requests.ConnectionError"`).
+  `f"{type(error).__module__}.{type(error).__qualname__}"` prints the
+  defining path of an exception you have caught.
+
+The plan checks each name's shape, not whether the class exists, so it
+can name a package only the workers install. A bare name must be a builtin
+subclass of `Exception`, so a typo such as `"HTTPError"` is refused with
+`RETRY_ON_NAME` instead of never matching. A dotted name whose module the
+attempt never imported matches nothing.
+
+Only the raised exception's own classes count. An exception raised `from`
+a listed one, or an `ExceptionGroup` holding listed ones, is retried only if
+its own type is listed (`"ExceptionGroup"` retries every group). `Throttled`,
+a resource's setup or cleanup failure, an error while importing the task
+module, and `SystemExit` or `KeyboardInterrupt` keep their own outcomes even
+under `"on": ["Exception"]`.
+
+The list is part of the plan: changing it is a new revision, as changing
+`delay_ms` is. The same retry count, backoff and jitter apply to every
+retried failure, whichever type it was. A lost attempt is still
+[held](held-task.md): a worker that disappears has raised nothing.
+
+In YAML, quote the key, since a bare `on` is a YAML boolean:
+`retry: {delay_ms: 1000, "on": [TimeoutError, ConnectionError]}`.
+
 Some features still run a plan without the execution engine. In such a plan a
 task takes at most 3 retries of at most 60 seconds each, without
-`max_delay_ms` or `jitter`; a wider policy is refused with
+`max_delay_ms`, `jitter` or `on`; a wider policy is refused with
 `RETRY_ROUTE_RANGE`.
 
 ## Set a deadline on a task

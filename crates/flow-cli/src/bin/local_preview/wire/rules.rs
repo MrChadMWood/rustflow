@@ -2235,7 +2235,7 @@ pub static RULES: &[Rule] = &[
             "An exception type the worker cannot match by name cannot classify a failure.",
         ),
         message: "retry on lists 1 to 32 distinct exception types, each a builtin's bare name or a qualified module.Name",
-        hint: "name each exception by its builtin name, such as TimeoutError, or by its defining module and class, such as requests.exceptions.ConnectionError",
+        hint: "name each exception by its builtin name, such as TimeoutError, or by a dotted module path to its class, such as requests.exceptions.ConnectionError",
         check: |i| {
             task_at(i.plan, "retry/on", |task| {
                 task.retry.as_ref().is_some_and(|retry| !retry.on_valid())

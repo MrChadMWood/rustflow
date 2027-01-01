@@ -104,9 +104,21 @@ Optional `jitter`, a fraction from 0 to 1 in steps of 0.001 (default
 0), shortens each delay by up to that fraction; the failed attempt fixes
 the amount, so a replay of that failure chooses the same time. A value
 out of range is refused with its own code, such as
-`RETRY_MAX_RETRIES_RANGE`. Where a plan uses a feature the execution
-engine does not run yet, only up to 60000 ms and 3 retries, without
-`max_delay_ms` or `jitter`, are accepted (`RETRY_ROUTE_RANGE`).
+`RETRY_MAX_RETRIES_RANGE`. Optional `on`, a literal list of 1 to 32
+exception type names, also retries an exception the body raises (in
+any nested call) whose class or a base class is named: a builtin by its
+bare name (`"TimeoutError"`, `"ConnectionError"`), any other class
+by a dotted path, where it is defined (`"json.decoder.JSONDecodeError"`)
+or re-exported by a module the attempt imported
+(`"json.JSONDecodeError"`). Names are checked for shape only; a bare
+name must be a builtin subclass of `Exception` (`RETRY_ON_NAME`).
+Only the raised exception's own classes count, not its `__cause__`,
+`__context__` or an exception group's members; `Throttled`, resource
+failures and interpreter exits keep their own outcomes. `RetryTask` is
+always retried; without `on` nothing else is. Where a plan uses a
+feature the execution engine does not run yet, only up to 60000 ms and
+3 retries, without `max_delay_ms`, `jitter` or `on`, are accepted
+(`RETRY_ROUTE_RANGE`).
 
 Set `loss_policy="retry_safe"` only if this task can safely repeat after
 losing a dispatched attempt, including when that attempt already acted
