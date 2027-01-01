@@ -8529,7 +8529,7 @@
       "family": "PROJECT",
       "source_case_id": "AU06-3",
       "title": "Gates, pause and resume",
-      "expected_result": "Engine conformance on SQLite and PostgreSQL: a run-scoped candidate gated by an asset waits (waiting) until the asset is updated; paused, nothing is evaluated; resume --catch-up none never requests a run finished while paused, latest only the newest, all every one; partition keys are refused CONDITION_PARTITIONED, a run predicate on the trigger's own flow CONDITION_INVALID; a removed trigger is retired even with schedules.on-missing: warn",
+      "expected_result": "Engine conformance on SQLite and PostgreSQL: a run-scoped candidate gated by an asset waits (waiting) until the asset is updated; paused, nothing is evaluated; resume --catch-up none never requests a run finished while paused, latest only the newest, all every one; an unknown key such as partition and slices beside a run predicate are refused CONDITION_INVALID, as is a run predicate on the trigger's own flow; a removed trigger is retired even with schedules.on-missing: warn",
       "source": {
         "path": "docs/architecture/project-configuration.md",
         "heading": "Acceptance cases",
@@ -8542,7 +8542,7 @@
       "current_binding": {
         "command": "TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" && TMPDIR=/tmp/opencode python3 -B tests/installed/engine_conditions.py \"$wheel\" --postgres --image postgres:16.4",
         "covers": "engine_conditions.py steps 5-6 and 10 on a SQLite and a socket-only PostgreSQL 16.4 deployment: an asset-gated run candidate explains waiting until the asset is materialized, then requests it; paused nothing is evaluated; resume --catch-up none, latest (newest only) and all (every one); a leaf partition key, slices beside a run predicate, a run predicate on the trigger's own flow and an unknown run state are refused at plan with CONDITION_INVALID and rflow_project.yml:LINE; a trigger removed under schedules.on-missing: warn is planned retire and retired.",
-        "limitations": "The case text names CONDITION_PARTITIONED for partition keys; its source row (docs/architecture/project-configuration.md, AU06-3) now specifies an unknown key such as partition, and slices beside a run predicate, refused CONDITION_INVALID, and the product has no CONDITION_PARTITIONED code. The journey asserts the source row.",
+        "limitations": "None beyond the inputs: the installed journey asserts every clause on both stores.",
         "inputs": "An exact source-built Linux preview wheel and its matching GIL-enabled CPython; Docker with a cached postgres:16.4 image for the --postgres lane.",
         "route": "engine"
       },
