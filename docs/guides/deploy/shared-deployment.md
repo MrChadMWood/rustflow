@@ -1220,7 +1220,7 @@ authority over the whole deployment.
 
 - Values pass between tasks on different workers through the store. A value
   over 16 KiB needs an artifact store that every worker can reach; see
-  [Pass values and store them](../author/values.md).
+  [Store large values on disk or in S3](storage.md).
 - Liveness windows: the heartbeat (5 seconds) and the liveness window (30
   seconds) are fixed; a worker whose loop is blocked for longer than the
   window is judged dead, and a new start of its slot then records it as

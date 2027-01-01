@@ -24,12 +24,16 @@ comment before the block, and always with a reason:
 
     <!-- lane: skip REASON -->          the next block is not run or written
     <!-- lane: postgres -->             the page needs the PostgreSQL server
+    <!-- lane: s3 -->                   the page also needs an S3 bucket
 
 Pages that share a directory in `PAGES` are one walk: the tutorial's steps
 run in order in one project, as its reader builds it. With `--postgres` the
 lane starts a disposable PostgreSQL server, runs only the walks that have a
 page marked `postgres`, and points the documented address (`POSTGRES_URL`)
-at that server; without it, those pages are left out.
+at that server; without it, those pages are left out. A page marked `s3`
+runs in that lane too, with a disposable MinIO server: the lane creates the
+documented bucket (`S3_BUCKET`) and points the documented endpoint and
+credentials (`S3_ENDPOINT`, `S3_KEY_ID`, `S3_SECRET`) at that server.
 
 `--fill` is for writing a page: it replaces the body of each output block
 that is the single line `(fill)` with what the command printed.
@@ -62,12 +66,18 @@ GATE_LANES = {
     "interpreters": "release",
     "summary": "the Learn and Guides pages run as written: every file a page shows is "
                "saved, every command is run in order and every shown output is compared; "
-               "the PostgreSQL lane runs the tutorial's shared-deployment step.",
+               "the PostgreSQL lane runs the pages that need a PostgreSQL server or an "
+               "S3 bucket (MinIO).",
     "lanes": {"docs_examples": (), "postgres-docs_examples": ("--postgres",)},
 }
 
 # The address the pages document for a throwaway local PostgreSQL server.
 POSTGRES_URL = "postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable"
+# The bucket, endpoint and credentials the pages document for S3.
+S3_BUCKET = "shop-values"
+S3_ENDPOINT = "http://127.0.0.1:9000"
+S3_KEY_ID = "shop-writer"
+S3_SECRET = "example-secret-key"
 
 TUTORIAL = "learn/tutorial"
 # Each page the lane follows, with the directory it runs in. Pages that share
@@ -96,6 +106,25 @@ PAGES = {
     "guides/automate/backfills.md": "backfills",
     "guides/automate/limits.md": "limits",
     "guides/automate/pacing.md": "pacing",
+    # Guides: Author
+    "guides/author/tasks.md": "tasks",
+    "guides/author/values.md": "values",
+    "guides/author/yaml.md": "yaml",
+    "guides/author/resources.md": "resources",
+    "guides/author/hooks.md": "hooks",
+    "guides/author/fan-out.md": "fan-out",
+    "guides/author/run-context.md": "run-context",
+    # Guides: Data
+    "guides/data/assets.md": "assets",
+    "guides/data/checks.md": "checks",
+    "guides/data/partitions.md": "partitions",
+    "guides/data/partition-inputs.md": "partitions",
+    "guides/data/partition-status.md": "partitions",
+    "guides/data/sources.md": "sources",
+    "guides/data/consumers.md": "sources",
+    "guides/data/streams.md": "streams",
+    # Guides: Deploy and operate
+    "guides/deploy/storage.md": "storage",
 }
 # Pages another installed journey runs, with the journey.
 OTHER_LANES = {
@@ -119,11 +148,6 @@ OTHER_LANES = {
 UNRUN = {
     "learn/install.md": "builds and installs the wheel, which every journey does before it starts",
     f"{TUTORIAL}/index.md": "creates the directory and virtual environment the lane provides",
-    "guides/author/tasks.md": "its commands are run by journeys that do not read the page",
-    "guides/author/values.md": "its commands are run by journeys that do not read the page",
-    "guides/author/yaml.md": "its commands are run by journeys that do not read the page",
-    "guides/data/partitions.md": "its commands are run by journeys that do not read the page",
-    "guides/data/consumers.md": "its commands are run by journeys that do not read the page",
     "guides/deploy/shared-deployment.md": "its commands are run by journeys that do not read the page",
     "guides/deploy/retention.md": "its commands are run by journeys that do not read the page",
 }
@@ -178,7 +202,7 @@ def page_blocks(page, text):
 def page_directives(text):
     outside = FENCE.sub("", text)
     found = DIRECTIVE.findall(outside)
-    unknown = sorted({name for name, _ in found} - {"skip", "postgres"})
+    unknown = sorted({name for name, _ in found} - {"skip", "postgres", "s3"})
     require(not unknown, f"unknown lane directives: {unknown}")
     return {name for name, _ in found}
 
@@ -258,13 +282,16 @@ def filled(block, actual):
 class Walk:
     """One directory and the pages followed in it."""
 
-    def __init__(self, work, env, *, postgres_url=None, fill=False):
+    def __init__(self, work, env, *, postgres_url=None, s3=None, fill=False):
         self.work, self.env, self.postgres_url, self.fill = work, env, postgres_url, fill
+        self.s3 = s3 or {}
 
     def write(self, block):
         text = file_text(block)
         if self.postgres_url is not None:
             text = text.replace(POSTGRES_URL, self.postgres_url)
+        for documented, actual in self.s3.items():
+            text = text.replace(documented, actual)
         target = (self.work / block.title).resolve()
         require(target.is_relative_to(self.work), f"{block.page}: {block.title} leaves the directory")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +352,12 @@ class Walk:
 
 
 def needs_postgres(page):
-    return "postgres" in page_directives((DOCS / page).read_text(encoding="utf-8"))
+    """Whether the page runs in the lane with the PostgreSQL (and MinIO) servers."""
+    return bool({"postgres", "s3"} & page_directives((DOCS / page).read_text(encoding="utf-8")))
+
+
+def needs_s3(page):
+    return "s3" in page_directives((DOCS / page).read_text(encoding="utf-8"))
 
 
 def install(root, wheel, env):
@@ -388,7 +420,7 @@ def main():
             root = Path(temporary).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-            url, server = None, nullcontext()
+            url, server, bucket, s3 = None, nullcontext(), nullcontext(), None
             if args.postgres:
                 from postgres_preview import Journey
                 docker = shutil.which("docker")
@@ -396,12 +428,21 @@ def main():
                 journey = Journey(root, docker)
                 server = journey.server(args.image)
                 url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/postgres"
+                if any(needs_s3(page) for pages in chosen.values() for page in pages):
+                    from minio_fixture import Minio
+                    bucket = Minio(root, docker)
             install(root, wheel, env)
-            with server:
+            with server, bucket:
+                if isinstance(bucket, nullcontext):
+                    s3 = None
+                else:
+                    bucket.make_bucket(S3_BUCKET)
+                    s3 = {S3_ENDPOINT: bucket.endpoint, S3_KEY_ID: bucket.user,
+                          S3_SECRET: bucket.password}
                 for name, pages in chosen.items():
                     work = root / name
                     work.mkdir()
-                    walk = Walk(work, dict(env), postgres_url=url, fill=args.fill)
+                    walk = Walk(work, dict(env), postgres_url=url, s3=s3, fill=args.fill)
                     for page in pages:
                         ran[page] = walk.follow(page)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:

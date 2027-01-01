@@ -50,7 +50,7 @@ consumer's worker fetches the bytes and checks the digest.
 
 With workers on several machines, every worker must be able to reach the
 artifact store, so use a bucket or a shared directory.
-[Pass values and store them](../guides/author/values.md) shows the options.
+[Store large values on disk or in S3](../guides/deploy/storage.md) shows the options.
 
 ## What it asks of you
 

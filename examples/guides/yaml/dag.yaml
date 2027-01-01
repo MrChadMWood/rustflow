@@ -1,0 +1,14 @@
+schema_version: 1
+dag_id: orders
+producers:
+  read_orders:
+    callable: tasks.read_orders
+    output_codec: json
+  total:
+    callable: tasks.total
+    inputs:
+      orders: {task: read_orders, output: result}
+    retry: {delay_ms: 1000, max_retries: 3, "on": [TimeoutError]}
+  publish:
+    callable: tasks.publish
+    after: [total]

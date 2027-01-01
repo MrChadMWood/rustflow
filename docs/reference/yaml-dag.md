@@ -139,7 +139,7 @@ their own `assets` list.
 | --- | --- |
 | `roles` | A mapping of up to 32 role names to a column name or a list of up to 16. |
 | `description`, `owners`, `tags`, `dataset` | What the asset holds, who owns it, its tags and its physical dataset; see [Declare asset roles](../guides/data/asset-roles.md#describe-an-asset). |
-| `partitions` | A partition domain, written as in [Partition assets](../guides/data/partitions.md#declare-an-assets-partitions). |
+| `partitions` | A partition domain, written as in [Partition assets](../guides/data/partitions.md#choose-a-domain). |
 | `start`, `end`, `exclude`, `include-open` | The asset's extent in its domain. |
 | `order` | The ordering every producer of the asset uses. |
 

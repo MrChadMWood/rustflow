@@ -863,7 +863,7 @@ def resume(root, env):
 def control_dag(root, env):
     page = Guide("author/order.md", env)
     work = new_dir(root, "control-dag")
-    copy("control-dag", work, "dag.py", "follow_up.py", "resource.py")
+    copy("control-dag", work, "dag.py", "follow_up.py")
     page.run(work, "rflow list dag.py")
     json.loads(page.run(work, "rflow plan dag.py"))
     for call in ('rflow.local.list_tasks("dag.py")', 'rflow.local.plan("dag.py")'):
@@ -890,8 +890,6 @@ def control_dag(root, env):
     value = report(page.run(work, "rflow run follow_up.py --db follow-up.sqlite"))
     expect_states(value, {"load": "succeeded", "notify_loaded": "succeeded",
                           "notify_failed": "skipped"})
-    value = report(page.run(work, "rflow run resource.py --db resource.sqlite"))
-    require(value["tasks"]["count_rows"]["value"] == 2, f"{value}")
     page.finish()
 
 

@@ -244,7 +244,7 @@ not settings that are applied to a backend.
 
 `artifacts` is the store every worker of the target reads and keeps values
 above 16 KiB in; see
-[Store large values](../guides/author/values.md#store-large-values).
+[Store large values](../guides/deploy/storage.md).
 
 No target applies the project on its own: `rflow run --target T` refuses a
 target that has not applied the project as it is (`PROJECT_NOT_APPLIED`)
@@ -780,7 +780,7 @@ flows:
   caught up along time; its schedule selects it through a rule for each
   dimension domain.
   `stale` partitions are never filled automatically. See [backfill
-  partitions](../guides/data/partitions.md#automatic-backfill-of-partitions).
+  partitions](../guides/data/partition-status.md#automatic-backfill-of-partitions).
 - `tasks.TASK.backfill: false` excludes a task, and every task that depends
   on it, from the flow's automatic backfills: those tasks are recorded
   `skipped: not_selected`, also in a repair. Only `false` is accepted, and

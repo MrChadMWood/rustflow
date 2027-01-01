@@ -281,7 +281,7 @@ The YAML and equivalent Python declarations lower to the same plan.
 
 A producer reads a recorded asset's data with an `inputs` entry that names
 the asset, `{asset: KEY}`, with optional `mapping`, `missing` and `from`: see
-[Read an asset's data](../guides/data/partitions.md#read-an-assets-data).
+[Read partitioned inputs](../guides/data/partition-inputs.md).
 
 ### Pass named outputs
 

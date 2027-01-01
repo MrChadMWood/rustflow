@@ -1,0 +1,15 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend:
+      postgres:
+        url: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        schema: shop_values
+    artifacts:
+      s3:
+        bucket: shop-values
+        prefix: orders/
+        endpoint: http://127.0.0.1:9000
+        credentials: {file: s3-credentials.json}

@@ -172,7 +172,7 @@ reused value whose bytes are missing, corrupt or not in the stores you named
 is refused with `RERUN_MISSING_PREREQUISITE` before anything is written;
 RustFlow never recomputes it silently. If you have an exact copy of the
 bytes, put it back with `rflow artifact-restore`, as
-[Task values and storage](../author/values.md#store-large-values)
+[Task values and storage](../deploy/storage.md)
 describes, and rerun again. If you have no copy and running the producer
 again is safe, select it as well, `--from A --from B`, or add `--upstream`,
 which also selects each predecessor without an accepted success or whose
