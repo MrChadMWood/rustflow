@@ -90,7 +90,10 @@ PAGES = {
     "guides/automate/plan-apply.md": "plan-apply",
     "guides/automate/schedules.md": "schedules",
     "guides/automate/triggers.md": "triggers",
+    "guides/automate/sensors.md": "sensors",
     "guides/automate/backfills.md": "backfills",
+    "guides/automate/limits.md": "limits",
+    "guides/automate/pacing.md": "pacing",
 }
 # Pages another installed journey runs, with the journey.
 OTHER_LANES = {

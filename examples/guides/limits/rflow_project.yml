@@ -1,0 +1,10 @@
+version: 1
+name: shop
+default-target: local
+targets:
+  local:
+    backend: {sqlite: .rflow/local.db}
+limits:
+  warehouse:
+    slots: 1
+    tasks: [orders.load, invoices.load]

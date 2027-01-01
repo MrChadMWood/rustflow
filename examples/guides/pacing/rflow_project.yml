@@ -1,0 +1,12 @@
+version: 1
+name: shop
+default-target: local
+targets:
+  local:
+    backend: {sqlite: .rflow/local.db}
+limits:
+  vendor-api:
+    slots: 1
+    rate: 1/1s
+    tasks: [orders.fetch, orders.refunds]
+    on-throttle: {max_retries: 3, delay_ms: 2000}
