@@ -401,6 +401,13 @@ nothing to do: tasks waiting for a limit, runs waiting for their flow's
 limit and tasks it may not run (`--allow-task`, …) never hide one it may run.
 With nothing to do, the worker exits at once; with `--idle-exit
 SECONDS` it waits up to that long for work, such as a schedule's next tick.
+The exit is decided from the store, not by a timer: once the tasks it
+claimed have finished, it exits as soon as a last look (a due schedule's
+pass, then recovery and propagation, then a claim) finds nothing it may
+run. A task that becomes claimable before that look is run; one that
+becomes claimable after it, or that is not due yet in a run other than
+the one it started, is left for the next invocation or another worker and
+counted in the `exited` event's `pending`.
 A SQLite target that does not exist yet is refused like any
 target that never applied the project (`rflow project plan` names
 `DEPLOY_NOT_FOUND`); `--apply` initializes it, creating its directory,
@@ -478,10 +485,11 @@ flows:
 
 - `wait`: the new run is created, but none of its tasks starts until fewer
   than `max-active-runs` of the flow's earlier runs are active; runs start
-  first come, in creation order. The command waits like any worker, until
-  its idle exit (1 s for `rflow run --target`, or `--idle-exit`) or
-  `--max-wall`; whichever worker is running then takes the waiting run's
-  tasks once it may start. `rflow tasks explain` shows such a task with the
+  first come, in creation order. The command works like any worker: it
+  exits once nothing it may run is claimable (with `--idle-exit` it waits
+  up to that long first), or at `--max-wall`, and leaves the waiting run
+  active; whichever worker is running once the run may start takes its
+  tasks, such as the next `rflow run --target`. `rflow tasks explain` shows such a task with the
   wait `RunLimit`, and the submission's reply carries `run_limit` with
   `"waiting": true`.
 - `skip`: the new run is not started. The command prints the code
@@ -750,8 +758,9 @@ the project's `retention.runs` policy no longer keeps (and, with
 `retention.plans`, plan revisions only removed runs used),
 **`retention.values`** lets go the values that `retention.values` no longer
 keeps, and **`artifacts.sweep`** removes unreferenced artifact-store objects
-when `retention.orphans.sweep` is on; it runs only on a worker started with
-`--artifact-root` or `--object-store`. See
+when `retention.orphans.sweep` is on; it runs only on a worker with an
+artifact store: started with `--artifact-root` or `--object-store`, or on a
+target that declares `artifacts`. See
 [Keep and remove old runs, values and artifacts](retention.md). **`workers.reap`** deletes worker registrations that
 are drained, or that no claim or renewal has seen for the idle age (one day),
 and that no attempt names and that own no domain. Registrations of workers that

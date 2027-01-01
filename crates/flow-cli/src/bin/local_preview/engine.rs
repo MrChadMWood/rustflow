@@ -76,15 +76,19 @@ pub struct Facet {
 pub struct Storage {
     pub artifact_root: Option<PathBuf>,
     pub object_store: Option<PathBuf>,
+    /// `--artifact-s3 LOCATION`: a project target's `artifacts: {s3: ...}`
+    /// (in place of `--object-store`).
+    pub artifact_s3: Option<String>,
     pub trusted: bool,
 }
 
 impl Storage {
     /// The artifact stores this command's worker reads and publishes to.
     pub(super) fn stores(&self) -> Result<flow_runtime::flow_artifacts::Stores> {
-        flow_runtime::flow_artifacts::Stores::configured(
+        configured_stores(
             self.artifact_root.as_deref(),
             self.object_store.as_deref(),
+            self.artifact_s3.as_deref(),
         )
         .map_err(|error| {
             Error::Engine(format!(
@@ -92,6 +96,32 @@ impl Storage {
             ))
         })
     }
+}
+
+/// The artifact stores of `--artifact-root DIR`, `--object-store CONFIG`
+/// and `--artifact-s3 LOCATION` (a project target's `artifacts`), as
+/// [`flow_runtime::flow_artifacts::Stores::configured`] orders them: the
+/// bucket first, where values are published, then the directory.
+pub(super) fn configured_stores(
+    artifact_root: Option<&std::path::Path>,
+    object_store: Option<&std::path::Path>,
+    artifact_s3: Option<&str>,
+) -> std::result::Result<flow_runtime::flow_artifacts::Stores, String> {
+    use flow_runtime::flow_artifacts::{ArtifactStore, LocalCas, Stores};
+    let Some(s3) = artifact_s3 else {
+        return Stores::configured(artifact_root, object_store).map_err(|e| e.to_string());
+    };
+    if object_store.is_some() {
+        return Err("name one of --object-store and --artifact-s3".to_owned());
+    }
+    let mut stores: Vec<std::sync::Arc<dyn ArtifactStore>> =
+        vec![std::sync::Arc::new(super::destination::artifact_store(s3)?)];
+    if let Some(root) = artifact_root {
+        stores.push(std::sync::Arc::new(
+            LocalCas::open(root).map_err(|e| e.to_string())?,
+        ));
+    }
+    Ok(Stores::new(stores))
 }
 
 /// The canonical descriptor text of a declared codec, as the SDK's
@@ -1927,6 +1957,9 @@ fn parse_options(
                     options.storage.object_store = Some(path);
                 }
             }
+            "--artifact-s3" => {
+                options.storage.artifact_s3 = Some(value.into_string().map_err(|_| Error::Usage)?);
+            }
             // The environment report is old-route diagnostic metadata.
             "--environment-json" => {}
             _ => return Err(Error::Usage),
@@ -1949,6 +1982,7 @@ const EXECUTE_FLAGS: &[&str] = &[
     "--new-run",
     "--artifact-root",
     "--object-store",
+    "--artifact-s3",
     "--trust-codecs",
     "--environment-json",
 ];

@@ -350,6 +350,12 @@ _PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineag
              'feedback W8, decision D8); no r3.2 acceptance case states the declared '
              'dataset identity')
 
+_RUN_TARGET_WORKER = ('a project target\'s declared artifact store reaching every worker of '
+                      'the target, and `rflow run --target` exiting on what is stored rather '
+                      'than after a wait (user feedback W12 and a reported defect); no r3.2 '
+                      'acceptance case states a target\'s artifact configuration or the '
+                      'scheduled-job command\'s exit')
+
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
 # case binding it. A new blocking lane must be bound by a case or added here,
@@ -359,6 +365,8 @@ UNBOUND_LANES = {
     'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
     'installed/first_target': _FIRST_TARGET,
     'installed/postgres-first_target': _FIRST_TARGET,
+    'installed/run_target_worker': _RUN_TARGET_WORKER,
+    'installed/postgres-run_target_worker': _RUN_TARGET_WORKER,
     **{f'installed/{prefix}bi_devops_{name}': _BI_DEVOPS
        for prefix in ('', 'postgres-') for name in ('graphs', 'external', 'history')},
     'installed/postgres-bi_devops_concurrent_apply': _BI_DEVOPS,

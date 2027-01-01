@@ -719,6 +719,9 @@ struct Options {
     /// worker reads and publishes to (the first; an object store first).
     artifact_root: Option<PathBuf>,
     object_store: Option<PathBuf>,
+    /// `--artifact-s3 LOCATION`: a project target's `artifacts: {s3: ...}`
+    /// in place of `--object-store` (its credentials by reference only).
+    artifact_s3: Option<String>,
     /// `retention pin --reason`.
     reason: Option<String>,
     /// `rflow worker --role R`, `--max-wall`, `--max-items`: narrow the
@@ -931,6 +934,11 @@ fn parse(
                     &mut options.object_store
                 };
                 if slot.replace(path).is_some() {
+                    return Err(Error::Usage);
+                }
+            }
+            "--artifact-s3" => {
+                if options.artifact_s3.replace(value).is_some() {
                     return Err(Error::Usage);
                 }
             }
@@ -1368,6 +1376,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                 "--sweep-interval-ms",
                 "--artifact-root",
                 "--object-store",
+                "--artifact-s3",
                 "--role",
                 "--max-wall",
                 "--max-items",
@@ -1418,6 +1427,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         "--sweep-interval-ms",
                         "--artifact-root",
                         "--object-store",
+                        "--artifact-s3",
                     ]),
                     false,
                 )?),
@@ -3226,7 +3236,8 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
             .sweep_interval_ms
             .unwrap_or(applied.sweep_interval_ms),
     };
-    // `--once` does what is available now: a short idle exit by default.
+    // `--once` does what is available now: it exits as soon as the store
+    // shows nothing it may do, with no idle wait.
     let idle_exit = options.idle_exit.or(options.once.then_some(ONCE_IDLE_EXIT));
     let drain = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
@@ -3250,9 +3261,10 @@ fn serve_worker(mut options: Options, mode: &Mode) -> Result<Served> {
             stop.store(true, Ordering::SeqCst);
         });
     }
-    let artifacts = flow_runtime::flow_artifacts::Stores::configured(
+    let artifacts = super::engine::configured_stores(
         options.artifact_root.as_deref(),
         options.object_store.as_deref(),
+        options.artifact_s3.as_deref(),
     )
     .map_err(|error| {
         refused(
@@ -3704,8 +3716,9 @@ struct Hooks {
     imports: Option<ImportHook>,
 }
 
-/// How long `--once` waits with nothing claimable before it exits.
-const ONCE_IDLE_EXIT: Duration = Duration::from_secs(1);
+/// How long `--once` waits with nothing claimable before it exits: not at
+/// all. The exit is decided from the store ([`ExecOptions::idle_exit`]).
+const ONCE_IDLE_EXIT: Duration = Duration::ZERO;
 
 /// What `serve_profile` does besides serving.
 struct Serve<'a> {

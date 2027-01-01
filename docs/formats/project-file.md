@@ -242,6 +242,10 @@ not settings that are applied to a backend.
 | `roles` | true or false | `false` | keep the deployment's `<prefix>_read` and `<prefix>_runtime` group roles; PostgreSQL only |
 | `role-prefix` | lower-case identifier | `derived` | the group roles' name prefix; derived: the PostgreSQL schema |
 
+`artifacts` is the store every worker of the target reads and keeps values
+above 16 KiB in; see
+[Store large values](../runbooks/values-and-storage.md#store-large-values).
+
 No target applies the project on its own: `rflow run --target T` refuses a
 target that has not applied the project as it is (`PROJECT_NOT_APPLIED`)
 until `rflow project apply` does, or until a run passes `--apply`. See

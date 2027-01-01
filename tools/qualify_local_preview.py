@@ -688,6 +688,11 @@ _JOURNEY_GROUPS = (
             # existing one untouched, a login without CREATE refused.
             journey("first_target"),
             postgres("first_target"),
+            # A target's artifacts (a local directory, an S3 bucket) reach
+            # every worker of it: run --target, worker --target, rerun; and
+            # run --target exits on what is stored, not after a wait.
+            journey("run_target_worker"),
+            postgres("run_target_worker"),
             # Schedules as project resources (PC-11) on SQLite and
             # socket-only PostgreSQL: pinned calendars, create, update,
             # pause, retire, reactivate, protect, adopt, PROJECT_NOT_APPLIED

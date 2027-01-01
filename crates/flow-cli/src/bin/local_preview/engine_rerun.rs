@@ -463,6 +463,9 @@ fn restore_options(args: Vec<OsString>, allowed: &[&str]) -> Result<RestoreOptio
             "--target-db" => options.target = Some(PathBuf::from(value)),
             "--artifact-root" => options.storage.artifact_root = Some(PathBuf::from(value)),
             "--object-store" => options.storage.object_store = Some(PathBuf::from(value)),
+            "--artifact-s3" => {
+                options.storage.artifact_s3 = Some(value.into_string().map_err(|_| Error::Usage)?);
+            }
             "--expect-incarnation" => {
                 options.expect = Some(
                     value
@@ -555,6 +558,7 @@ fn restore(args: Vec<OsString>) -> Result<Outcome> {
                 "--expect-incarnation",
                 "--artifact-root",
                 "--object-store",
+                "--artifact-s3",
             ],
         )?,
         _ => return Err(Error::Usage),
@@ -589,7 +593,12 @@ fn restore_on_profile(profile: &Profile, verb: String, args: Vec<OsString>) -> R
         "deactivate" => restore_options(args, &["--expect-incarnation"])?,
         "validate" | "activate" => restore_options(
             args,
-            &["--expect-incarnation", "--artifact-root", "--object-store"],
+            &[
+                "--expect-incarnation",
+                "--artifact-root",
+                "--object-store",
+                "--artifact-s3",
+            ],
         )?,
         _ => return Err(Error::Usage),
     };

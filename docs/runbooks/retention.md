@@ -369,7 +369,7 @@ items (and the objects the sweep would condemn) and writes nothing. `--job
 KIND` repeats to choose jobs; a job that deletes nothing (`lineage.emit`)
 is refused with `MAINTENANCE_JOB`. The command also takes `--backend NAME`
 or `--profile FILE` in place of `--target`, and `--artifact-root DIR` or
-`--object-store CONFIG` for the sweep (a target's `artifacts: {local: DIR}`
+`--object-store CONFIG` for the sweep (a target's `artifacts`, local or s3,
 is used by default).
 
 To have a SQLite target clean up on its own, set it on the target:

@@ -46,6 +46,11 @@ pub struct ExecOptions {
     /// [`Exit::AttemptLimit`]. The run stays resumable.
     pub max_attempts: Option<u64>,
     /// [`serve`] only: return [`Exit::Idle`] after this long without work.
+    /// However long, the exit also needs the store to show nothing this
+    /// worker may do now: a control step, then a claim that finds nothing,
+    /// each with a definite answer, after a due automation's pass. With
+    /// [`Duration::ZERO`] that look decides the exit alone (`rflow worker
+    /// --once`).
     pub idle_exit: Option<Duration>,
     /// [`serve`] only: do not return [`Exit::Idle`] while a task of this
     /// run waits for a stored time (a retry or throttle wait, a

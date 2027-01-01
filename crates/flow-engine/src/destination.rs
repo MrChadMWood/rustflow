@@ -93,6 +93,14 @@ pub(crate) fn located<'a>(
     parse_s3(s3).map(Location::S3).ok_or("destination s3")
 }
 
+/// An `s3` location value, as `rflow project apply` stores a
+/// destination's and a target's `artifacts: {s3: ...}` is passed to its
+/// workers: `bucket`, `prefix`, `endpoint`, `region` (or null) and the
+/// credentials reference. `None` when it is not one.
+pub fn s3_location(value: &Json) -> Option<S3Location> {
+    parse_s3(value)
+}
+
 fn parse_s3(value: &Json) -> Option<S3Location> {
     let object = value.as_object()?;
     let text = |key: &str| object.get(key).and_then(Json::as_str);
