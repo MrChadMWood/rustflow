@@ -2444,7 +2444,7 @@ fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
     let mut out = std::io::stdout().lock();
     out.write_all(&plan.document)
         .and_then(|()| out.flush())
-        .map_err(|_| Error::Contract)?;
+        .map_err(super::io_output_error)?;
     Ok(0)
 }
 
@@ -3024,8 +3024,16 @@ fn hostname() -> String {
     }
 }
 
+/// Write one worker event. A closed stdout does not stop the worker: it
+/// finishes its work, and the command ends with the closed-output status.
 fn event(value: &Value) -> Result<()> {
-    write_response(value)
+    if super::stdout_closed() {
+        return Ok(());
+    }
+    match write_response(value) {
+        Err(Error::ClosedOutput) => Ok(()),
+        result => result,
+    }
 }
 
 /// Whether the deployment's maintenance that deletes runs on its own: the

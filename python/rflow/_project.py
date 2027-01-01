@@ -3246,20 +3246,23 @@ def _plan_command(options):
                 continue
             line = f"{action['action']} {action['kind']} {action['name']}"
             if action["action"] == "retire" and action["kind"] == "flow":
-                line += (f" ({action['unfinished_runs']} unfinished runs, "
-                         f"{action['open_holds']} open holds, "
-                         f"{action['once_admissions']} once admissions)")
+                line += (f" ({local._counted(action['unfinished_runs'], 'unfinished run')}, "
+                         f"{local._counted(action['open_holds'], 'open hold')}, "
+                         f"{local._counted(action['once_admissions'], 'once admission')})")
                 for automation in action.get("automations", []):
                     line += (f"\n  {automation['kind']} {automation['name']} targets it "
-                             f"({automation['state']}, {automation['open_requests']} open "
-                             "requests)")
+                             f"({automation['state']}, "
+                             f"{local._counted(automation['open_requests'], 'open request')})")
             elif action["action"] == "retire" and action["kind"] == "partition_domain":
-                line += f" ({action['open_runs']} open runs select it)"
+                open_runs = action["open_runs"]
+                line += (f" ({local._counted(open_runs, 'open run')} "
+                         f"{'selects' if open_runs == 1 else 'select'} it)")
             elif action["action"] == "retire" and action["kind"] == "limit":
-                line += (f" ({action['holders']} slots in use, {action['waiting']} tasks "
-                         "waiting; it stops bounding its members)")
+                line += (f" ({local._counted(action['holders'], 'slot')} in use, "
+                         f"{local._counted(action['waiting'], 'task')} waiting; it stops "
+                         "bounding its members)")
             elif action["action"] == "retire":
-                line += f" ({action['open_requests']} open requests)"
+                line += f" ({local._counted(action['open_requests'], 'open request')})"
             elif action["action"] == "adopt":
                 line += f" (from {action['managed_by']})"
             if action["kind"] == "schedule" and action["action"] in ("update", "adopt") \
@@ -3384,7 +3387,8 @@ def run(options):
             print(json.dumps(report, sort_keys=True, separators=(",", ":")))
         else:
             for flow in report["flows"]:
-                print(f"{flow['name']}\t{flow['kind']}\t{flow['file']}\t{len(flow['tasks'])} tasks")
+                print(f"{flow['name']}\t{flow['kind']}\t{flow['file']}\t"
+                      f"{local._counted(len(flow['tasks']), 'task')}")
         return 0
     try:
         ticks = _next_ticks(document, options.next)

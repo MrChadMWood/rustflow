@@ -212,7 +212,7 @@ pub(super) fn command(
             let mut out = std::io::stdout().lock();
             out.write_all(sql.as_bytes())
                 .and_then(|()| out.flush())
-                .map_err(|_| Error::Contract)?;
+                .map_err(crate::runner::io_output_error)?;
         }
         return Ok(0);
     }

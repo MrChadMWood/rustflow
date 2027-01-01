@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // Keep the declaration compatible with the local plan bounds. The
 // caller must still validate the actual Python functions and their signatures.
-const SOURCE_BYTES: usize = 64 * 1024;
+const SOURCE_BYTES: usize = crate::YAML_SOURCE_BYTES;
 pub(crate) const MAX_TASKS: usize = 64;
 pub(crate) const MAX_INPUTS: usize = 64;
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
@@ -134,7 +134,7 @@ fn validate(source: &str, projection: Projection<'_>) -> Result<String, Failure>
     };
     let parser = Limits {
         bytes: SOURCE_BYTES,
-        depth: 16,
+        depth: crate::YAML_NESTING_DEPTH,
         events: 32 * 1024,
         key_bytes: 1024,
         scalar_bytes: SOURCE_BYTES,

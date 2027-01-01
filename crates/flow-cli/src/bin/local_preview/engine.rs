@@ -2010,13 +2010,16 @@ pub fn command(args: Vec<OsString>, stdin: impl Read) -> Result<Outcome> {
                 .filter(|_| run)
                 .and_then(|action| action_note(action, &response));
             // The store operation has committed: an undelivered reply is not
-            // a rollback, so direct the operator to the retained state.
-            write_response(&response).map_err(|_| {
-                Error::Engine(
+            // a rollback, so direct the operator to the retained state. A
+            // reader that closed the pipe chose not to read it: that ends
+            // quietly.
+            write_response(&response).map_err(|error| match error {
+                Error::ClosedOutput => error,
+                _ => Error::Engine(
                     "ENGINE_REPLY_UNDELIVERED: the reply could not be written after the \
                      operation committed; inspect the run for its retained state"
                         .to_owned(),
-                )
+                ),
             })?;
             if let Some(note) = note {
                 // Advisory: the reply has been delivered.

@@ -43,7 +43,7 @@ const MAX_ROLE_COLUMNS: usize = 16;
 const MAX_COLUMN_BYTES: usize = 256;
 const MAX_BINDINGS: usize = 64;
 const USE_CLAUSES: [&str; 6] = ["filter", "group", "match", "order", "requires", "write"];
-const SOURCE_BYTES: usize = 64 * 1024;
+const SOURCE_BYTES: usize = crate::YAML_SOURCE_BYTES;
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 fn identifier(name: &str) -> bool {
@@ -258,7 +258,7 @@ pub fn validate_assets_yaml(source: &str) -> Result<String, Failure> {
     };
     let parser = Limits {
         bytes: SOURCE_BYTES,
-        depth: 16,
+        depth: crate::YAML_NESTING_DEPTH,
         events: 32 * 1024,
         key_bytes: 1024,
         scalar_bytes: SOURCE_BYTES,

@@ -52,5 +52,14 @@ describes the command.
 | `5` | `BACKFILL_CANCELLED` | The backfill was cancelled. |
 | `6` | `BACKFILL_ACTIVE` | The backfill is still running when the worker stopped, for example because the remaining work belongs to tasks this worker may not take. Run the command again to go on. |
 
+## A closed output pipe
+
+When the reader of standard output goes away, as `head` does in
+`rflow runs list --target T | head -n 1`, a command writes nothing more
+and ends with exit `141`, the status a shell reports for a process that
+`SIGPIPE` stopped. What the command had committed stays committed, and a
+run it started is still worked to its end. A failure keeps its own exit
+status.
+
 The [diagnostics reference](diagnostics.md) lists the refusal codes, and
 [Runtime errors](runtime-errors.md) lists the errors of a task attempt.

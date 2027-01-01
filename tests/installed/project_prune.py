@@ -237,7 +237,7 @@ def run(journey, postgres):
         retire = actions(pruned)[("flow", name)]
         require((retire["unfinished_runs"], retire["open_holds"], retire["once_admissions"])
                 == (1, 0, 0) and retire["before"] == retire["after"], f"retire {name}: {retire}")
-    require("retire flow etl.orders (1 unfinished runs, 0 open holds, 0 once admissions)"
+    require("retire flow etl.orders (1 unfinished run, 0 open holds, 0 once admissions)"
             in human, f"plan rendering: {human}")
     require(pruned["warnings"] == [], f"pruned warnings: {pruned['warnings']}")
 
