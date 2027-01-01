@@ -3,8 +3,8 @@
 This Linux preview runs the same static Python DAG as the
 [SQLite preview](local-preview.md), with two local workers connected to
 native PostgreSQL over one Unix socket. Use a composed wheel that matches your
-Linux platform and CPython interpreter. See the [roadmap](../roadmap.md)
-for what the first beta adds.
+Linux platform and CPython interpreter. See [Feature status](../reference/feature-status.md)
+for what is available and what is planned.
 
 ## Install, run, and inspect
 
@@ -24,13 +24,13 @@ run only trusted Python and imports. The worker is not a sandbox.
 
 Runs of the execution engine (scalar, JSON and checkpoint DAGs without the
 older per-route features) also accept a `postgresql://` URL in
-`RUSTFLOW_POSTGRES_DSN`, with the same [URL and TLS rules](shared-deployments.md#connection-url-and-tls)
+`RUSTFLOW_POSTGRES_DSN`, with the same [URL and TLS rules](../guides/deploy/shared-deployment.md#connection-url-and-tls)
 as a deployment profile: a TCP host uses verified TLS with `sslrootcert`, and a
 socket-directory host stays local. The URL never holds a password; put it in
 an owner-private file named by `RUSTFLOW_POSTGRES_PASSWORD_FILE`. A route that
 keeps its own PostgreSQL store refuses a URL with `POSTGRES_URL_ENGINE_ONLY`
 before writing anything; use the keyword socket form for it. To run tasks on
-workers of several nodes, use a [shared deployment](shared-deployments.md).
+workers of several nodes, use a [shared deployment](../guides/deploy/shared-deployment.md).
 
 Set `wheel` and `repo` to absolute paths to the wheel and its matching source
 checkout. The checkout supplies the example, not any runtime imports. Replace
@@ -332,7 +332,7 @@ and `work_approved_runs`.
 
 ## Own fixed scheduling domains
 
-Owned task domains are a [shared deployment](shared-deployments.md#owned-domains)
+Owned task domains are a [shared deployment](../guides/deploy/shared-deployment.md#owned-domains)
 feature: publish the domain in the deployment policy and assign its owner with
 `rflow domains assign`. A `rflow run --postgres` database has no domains.
 
@@ -858,7 +858,7 @@ write resource with local inboxes in the same deployment, so a held
 destination delivery also excludes other plain inbox deliveries there. Work
 on independent resources, such as the merge target, continues. For a load
 that must not be repeated on the execution engine, declare a `once=True`
-consumer task instead (see [Load each new version once](consumers.md#never-apply-a-version-twice)).
+consumer task instead (see [Load each new version once](../guides/data/consumers.md#never-apply-a-version-twice)).
 
 #### Deliver an explicitly declared ordered group
 
@@ -1205,7 +1205,7 @@ schema integrity checks.
 For [one opt-in retry and exact resume](retry-details.md), reuse the
 original task source. This route does not support general continuation or
 protected operations. To run tasks on several nodes over TCP and verified TLS,
-use a [shared deployment](shared-deployments.md) and `rflow worker`. This does not qualify
+use a [shared deployment](../guides/deploy/shared-deployment.md) and `rflow worker`. This does not qualify
 production provisioning, arbitrary task effects, other PostgreSQL majors or
 other operating systems.
 

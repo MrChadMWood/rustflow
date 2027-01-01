@@ -42,7 +42,7 @@ UI_FILES = ("catalog/index.html", "catalog/catalog.js", "catalog/source.js", "ca
             "app/index.html", "app/app.js", "app/app.css", "app/app-layout.js")
 # The browser files an export writes beside its data: the app, or the single-run reader.
 SERVED = {"index.html", "app.js", "app.css", "app-layout.js", "catalog.js", "source.js", "catalog.css"}
-CHOOSE = ROOT / "docs/get-started/choose-what-to-install.md"
+CHOOSE = ROOT / "docs/learn/choose-what-to-install.md"
 FOUND = "import importlib.util as u; print(u.find_spec('rflow_ui') is not None)"
 
 
@@ -116,7 +116,7 @@ class Venv:
         shutil.rmtree(catalog, ignore_errors=True)
         catalog.mkdir(mode=0o700)
         result = run([self.dir / "bin/rflow", "catalog", "export-workspace", catalog,
-                      work / "stopped.sqlite"], self.env, work, code)
+                      work / "run.sqlite"], self.env, work, code)
         return catalog, result
 
 
@@ -264,8 +264,8 @@ def metadata_check(wheel, root):
         require(f"rflow-ui {wrong} does not match rflow {version}" in result.stderr
                 and f'pip install "rflow[ui]=={version}"' in result.stderr,
                 f"{verb} mismatch: {result.stderr!r}")
-    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work)
-    run([venv.dir / "bin/rflow", "runs", "list", "--db", work / "stopped.sqlite"], venv.env, work)
+    run([venv.dir / "bin/rflow", "inspect", "--db", work / "run.sqlite"], venv.env, work)
+    run([venv.dir / "bin/rflow", "runs", "list", "--db", work / "run.sqlite"], venv.env, work)
 
     # The matching version again, with one changed web file: the engine
     # refuses it before writing, on each export path that verifies the files.
@@ -280,7 +280,7 @@ def metadata_check(wheel, root):
             result = venv.catalog(verb, argv, code=2)
             require("UI_FILES_INVALID" in result.stdout + result.stderr,
                     f"{verb} tampered: {result.stderr!r}")
-    run([venv.dir / "bin/rflow", "inspect", "--db", work / "stopped.sqlite"], venv.env, work)
+    run([venv.dir / "bin/rflow", "inspect", "--db", work / "run.sqlite"], venv.env, work)
     print(f"metadata: rflow and rflow-ui {version} resolve offline from the cut's two wheels; "
           f"a mismatched rflow-ui is refused by {len(exports)} catalog exports and a changed "
           "web file by the engine")
@@ -296,7 +296,7 @@ def catalog_exports(venv, work):
     placeholder = work / "placeholder.json"
     placeholder.write_text("{}\n", encoding="utf-8")
     placeholder.chmod(0o600)
-    engine = work / "stopped.sqlite"
+    engine = work / "run.sqlite"
     app = {"index.html", "app.js", "app.css", "app-layout.js"}
     reader = {"index.html", "catalog.js", "source.js", "catalog.css"}
     return {

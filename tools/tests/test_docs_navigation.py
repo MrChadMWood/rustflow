@@ -5,6 +5,7 @@ beside `test_docs_terms` and `test_generated_docs`.
 """
 
 import re
+import sys
 import unittest
 import unittest.mock
 
@@ -22,14 +23,14 @@ class Navigation(unittest.TestCase):
         nav = public_docs.site_nav(reference)
         self.assertEqual(
             [entry[0] for entry in nav],
-            ["Home", "Get started", "Guides", "Reference", "Project"],
+            ["Home", "Learn", "Guides", "Concepts", "Reference", "About"],
         )
         self.assertEqual(nav[0], ("Home", "index.md"))
         self.assertEqual(dict(nav)["Reference"][0], reference[0])
 
     def test_unplaced_public_page_is_refused(self):
         sections = dict(public_docs.NAV_SECTIONS)
-        sections["Project"] = sections["Project"][1:]
+        sections["About"] = sections["About"][1:]
         with unittest.mock.patch.object(public_docs, "NAV_SECTIONS", sections):
             with self.assertRaisesRegex(ValueError, "exactly once"):
                 public_docs.site_nav([])
@@ -45,14 +46,14 @@ class Navigation(unittest.TestCase):
         titles = {page: title for title, page in public_docs.PUBLIC_PAGES.items()}
         landing = (public_docs.ROOT / "docs/index.md").read_text(encoding="utf-8")
         for text, target in re.findall(r"\[([^\]]+)\]\(([^)#]+\.md)\)", landing):
-            if target in titles and target != "roadmap.md":
+            if target in titles:
                 with self.subTest(target=target):
                     self.assertEqual(text, titles[target])
 
     def test_guides_open_with_a_plain_paragraph(self):
         # Each guide starts with prose, not a command or a link list, and the
         # opening paragraph stays short.
-        for page in public_docs.NAV_SECTIONS["Guides"]:
+        for page in public_docs.section_pages("Guides"):
             with self.subTest(page=page):
                 text = (public_docs.ROOT / "docs" / page).read_text(encoding="utf-8")
                 opening = text.split("\n\n")[1]
@@ -62,3 +63,45 @@ class Navigation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestedExamples(unittest.TestCase):
+    """Every Learn and Guides page is run by an installed journey, or says why not."""
+
+    # The pages written before the docs lane read pages. The list only shrinks.
+    UNRUN = {
+        "learn/install.md", "learn/tutorial/index.md", "guides/author/tasks.md",
+        "guides/author/values.md", "guides/author/yaml.md", "guides/data/partitions.md",
+        "guides/data/consumers.md",
+        "guides/automate/projects.md", "guides/automate/schedules.md",
+        "guides/deploy/shared-deployment.md", "guides/deploy/retention.md",
+    }
+
+    def lane(self):
+        installed = str(public_docs.ROOT / "tests/installed")
+        sys.path.insert(0, installed)
+        try:
+            import docs_examples
+        finally:
+            sys.path.remove(installed)
+        return docs_examples
+
+    def test_each_page_is_in_exactly_one_table(self):
+        lane = self.lane()
+        tables = [set(lane.PAGES) - {"index.md"}, set(lane.OTHER_LANES), set(lane.UNRUN)]
+        pages = public_docs.section_pages("Learn") + public_docs.section_pages("Guides")
+        for page in pages:
+            with self.subTest(page=page):
+                self.assertEqual(sum(page in table for table in tables), 1)
+        self.assertEqual(set().union(*tables) - set(pages), set())
+
+    def test_other_journeys_read_their_pages(self):
+        lane = self.lane()
+        for page, journey in lane.OTHER_LANES.items():
+            with self.subTest(page=page):
+                source = (public_docs.ROOT / "tests/installed" / f"{journey}.py").read_text(
+                    encoding="utf-8")
+                self.assertTrue(page in source or page.split("/", 1)[1] in source)
+
+    def test_no_new_page_goes_unrun(self):
+        self.assertLessEqual(set(self.lane().UNRUN), self.UNRUN)

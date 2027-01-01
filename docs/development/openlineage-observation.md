@@ -70,7 +70,7 @@ FLOW_INSTALLED_OBSERVATION="$VENV/bin/rflow" TMPDIR="$SCRATCH" \
 
 The acceptance cases R32-G, S20, S21, S23 and P20 are bound to the engine's
 `lineage.import` maintenance job and `rflow lineage imports` instead (see the
-[runbook](../runbooks/shared-deployments.md#import-openlineage-events)); this
+[runbook](../guides/deploy/shared-deployment.md#import-openlineage-events)); this
 journey remains for the catalog browser tests that still read an observation
 workspace.
 

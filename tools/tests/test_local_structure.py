@@ -3,7 +3,7 @@ function for several tasks.
 
 Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md) and
 R32-G07, an asset's optional description, owners and tags, and its
-optional physical dataset (docs/runbooks/asset-roles.md).
+optional physical dataset (docs/guides/data/asset-roles.md).
 Python checks run without a native build. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build) the YAML parser, the
 native plan check and engine runs on SQLite are exercised too; task bodies

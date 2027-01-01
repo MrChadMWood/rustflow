@@ -4,10 +4,10 @@ This page describes the older `rflow rerun --from-db` form. It applies only to
 runs that the execution engine does not run yet: runs with
 once-only tasks, body repair, partition
 mappings, assets or resources. Rerun every other run, including one with an
-artifact store, with `rflow rerun --parent` as [Rerun selected tasks](rerun.md)
+artifact store, with `rflow rerun --parent` as [Rerun selected tasks](../guides/run/rerun.md)
 shows. The artifact, managed JSON, pickle and restore sections below apply
 only to such older runs: on the execution engine, values live in the
-content-addressed store of [Task values and storage](values-and-storage.md),
+content-addressed store of [Task values and storage](../guides/author/values.md),
 where `rflow artifact-restore` puts back a stored value of any output slot.
 On an execution-engine database, `rflow rerun --from-db` is refused with
 `ENGINE_RERUN_FORM`, which names the equivalent `rflow rerun --parent`
@@ -161,7 +161,7 @@ roles of an asset it binds or the shared code of the implementation file
 changed, and its dependants run with it. A comment, `dag_id`, key order,
 fragment layout, an added producer or a removed producer that nothing
 depends on changes no other task. See
-[Change the code](rerun.md#change-the-code).
+[Change the code](../guides/run/rerun.md#change-the-code).
 
 ## Trace a linked target's supplied inputs
 

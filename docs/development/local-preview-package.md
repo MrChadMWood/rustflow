@@ -63,7 +63,7 @@ native executable at `rflow/_bin/flow-local`. The supported authoring API is
   still admits only the reviewed CPython 3.13.15.
 - The build requires Git, the repository's pinned Rust toolchain with the
   `llvm-tools` component (and the `aarch64-unknown-linux-gnu` target for ARM64),
-  cargo-zigbuild 0.25.1 with zig 0.17.1 (see [install](../get-started/install.md)),
+  cargo-zigbuild 0.25.1 with zig 0.17.1 (see [install](../learn/install.md)),
   a host C toolchain for Cargo build scripts, and locked Cargo dependency
   sources. Installation does not
   require Cargo, a compiler, a source tree on `PYTHONPATH`, or third-party Python

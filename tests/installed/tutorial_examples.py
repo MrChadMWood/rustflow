@@ -1,10 +1,9 @@
 """Run the tutorials' documented commands against an exact installed wheel.
 
 A fresh venv installs only the wheel. The workflow files come from
-`examples/tutorials/`. The first tutorial shows its files inline: the journey
-extracts the page's titled blocks (`page_files`), requires them to equal the
-example files and runs them as shown. The other tutorials include their files.
-Every command this journey runs must appear verbatim in a shell block of its
+`examples/tutorials/`, which the pages include. The step-by-step tutorial is
+followed by `docs_examples.py`; `first_workflow` here follows its first two
+steps for the journeys that need a finished run. Every command this journey runs must appear verbatim in a shell block of its
 tutorial, and every documented command must run unless `EXPECTED_UNRUN` names
 it with a reason. The test checks the exit status and results each page tells
 the reader to expect.
@@ -34,9 +33,11 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "web" / "app" / "tests"))
 from read_model import Export  # noqa: E402
 
+import docs_examples  # noqa: E402
+
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
 EXAMPLES = ROOT / "examples/tutorials"
-TUTORIALS = ROOT / "docs/tutorials"
+TUTORIALS = ROOT / "docs/learn"
 RECORDED = FIXTURES / "world-bank-usa-population-2020-2023.json"
 API_HOST = "https://api.worldbank.org"
 API_PATH = "/v2/country/USA/indicator/SP.POP.TOTL"
@@ -45,12 +46,8 @@ API_QUERY = "date=2020:2023&format=json&per_page=4"
 # no wheel and installs the supplied one into its own venv (`install`), as the
 # Install page describes.
 EXPECTED_UNRUN = {
-    "first-workflow.md": {
-        'work=$(mktemp -d "$HOME/rustflow-orders.XXXXXX")': "the harness creates the directory",
-        'cd "$work"': "the harness runs in the work directory",
-    },
-    "world-bank-etl.md": {},
-    "yaml-assets.md": {
+    "examples/world-bank-etl.md": {},
+    "examples/yaml-assets.md": {
         'work=$(mktemp -d "$HOME/rustflow-sales.XXXXXX")': "the harness creates the directory",
         'cd "$work"': "the harness runs in the work directory",
         "python -m http.server --bind 127.0.0.1 --directory catalog 8000":
@@ -164,40 +161,10 @@ def install(root, wheel, env):
 
 
 def first_workflow(work, env):
-    page = Tutorial("first-workflow.md", work, env)
-    require(page.run("rflow --version").startswith("RustFlow "), "rflow --version")
-    files = page_files(TUTORIALS / "first-workflow.md")
-    require(set(files) == {"orders.csv", "orders.py"}, f"first-workflow.md files: {sorted(files)}")
-    for name, text in files.items():
-        example = EXAMPLES / "first-workflow" / name
-        require(text == example.read_text(encoding="utf-8"),
-                f"first-workflow.md shows a different {name} than {example.relative_to(ROOT)}")
-        (work / name).write_text(text, encoding="utf-8")
-    rows = list(csv.DictReader(files["orders.csv"].splitlines()))
-
-    printed = page.run("python orders.py")
-    require(printed == "4000\n", f"python orders.py printed {printed!r}")
-
-    page.run("rflow run orders.py --db stopped.sqlite --max-attempts 1", code=1)
-    report = tasks(page.run("rflow inspect --db stopped.sqlite"))
-    status(report, {"read_orders": "succeeded", "paid_total": "pending"})
-    require(
-        set(report["read_orders"]["outputs"]) == {"return"}
-        and report["read_orders"].get("value") == rows,
-        f"the extract must show its saved rows and how they are stored: {report}",
-    )
-
-    page.run("mv orders.csv orders.csv.saved")
-    # The same plain command continues the stopped run instead of starting one.
-    report = tasks(page.run("rflow run orders.py --db stopped.sqlite"))
-    status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
-    require(report["paid_total"].get("value") == 4000, f"paid total: {report}")
-
-    page.run("mv orders.py orders.py.saved")
-    report = tasks(page.run("rflow inspect --db stopped.sqlite"))
-    status(report, {"read_orders": "succeeded", "paid_total": "succeeded"})
-    require(report["paid_total"].get("value") == 4000, f"source-free inspect: {report}")
-    page.finish()
+    """Follow the tutorial's first two steps as written (see docs_examples)."""
+    walk = docs_examples.Walk(work, env)
+    for page in ("learn/tutorial/first-flow.md", "learn/tutorial/stop-and-continue.md"):
+        require(walk.follow(page) > 0, f"{page} ran no command")
 
 
 class Recorded(BaseHTTPRequestHandler):
@@ -220,7 +187,7 @@ class Recorded(BaseHTTPRequestHandler):
 
 
 def world_bank(work, env, host):
-    page = Tutorial("world-bank-etl.md", work, env)
+    page = Tutorial("examples/world-bank-etl.md", work, env)
     source = (EXAMPLES / "world-bank-etl/population.py").read_text(encoding="utf-8")
     require(source.count(API_HOST) == 1, "population.py must name the API host once")
     require(
@@ -270,7 +237,7 @@ def world_bank(work, env, host):
 
 
 def yaml_assets(work, env):
-    page = Tutorial("yaml-assets.md", work, env)
+    page = Tutorial("examples/yaml-assets.md", work, env)
     require(page.run("rflow --version").startswith("RustFlow "), "rflow --version")
     for name in ("sales.csv", "tasks.py", "pipeline.yaml", "snapshot.yaml"):
         shutil.copyfile(EXAMPLES / "yaml-assets" / name, work / name)
@@ -372,7 +339,6 @@ def main():
                        "LANG": "C.UTF-8"}
                 install(root, wheel, env)
                 for name, journey, extra in (
-                    ("first-workflow", first_workflow, ()),
                     ("world-bank-etl", world_bank, (f"http://127.0.0.1:{server.server_port}",)),
                     ("yaml-assets", yaml_assets, ()),
                 ):
@@ -385,7 +351,7 @@ def main():
     except (AssertionError, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"tutorial examples failed: {exc}", file=sys.stderr)
         return 1
-    print("tutorial examples passed: first-workflow, world-bank-etl (recorded response), yaml-assets")
+    print("tutorial examples passed: world-bank-etl (recorded response), yaml-assets")
     return 0
 
 

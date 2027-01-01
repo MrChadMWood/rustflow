@@ -87,7 +87,7 @@ class SourceReferences(Fixture):
     def test_design_authority_and_status_pages_stay_internal(self):
         # The initial-release scope, the r3.2 design specification and the
         # implementation map are contributor sources, not published pages; the
-        # roadmap replaces them.
+        # generated feature status page replaces them.
         for relative in (
             "architecture/initial-release.md",
             "reference/current-implementation.md",
@@ -97,7 +97,7 @@ class SourceReferences(Fixture):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("# Internal contract\n")
         sources = public_docs.public_sources(self.root)
-        self.assertIn("roadmap.md", set(sources))
+        self.assertIn("about/compare.md", set(sources))
         for relative in (
             "architecture/initial-release.md",
             "reference/current-implementation.md",
@@ -130,6 +130,10 @@ class SiteFixture(Fixture):
         # The runtime error page checks its codes against these sources.
         for relative in ("crates/flow-cli/src", public_docs.ENGINE_SOURCES):
             shutil.copytree(public_docs.ROOT / relative, self.root / relative)
+        # The feature status page reads its declarations and the bindings' routes.
+        for relative in (public_docs.feature_status.DECLARATIONS, "contracts/acceptance.json"):
+            (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(public_docs.ROOT / relative, self.root / relative)
         # The interpreter-matrix regions list the journeys' GATE_LANES.
         (self.root / "tests/installed").mkdir(parents=True)
         for journey in (public_docs.ROOT / "tests/installed").glob("*.py"):
@@ -152,7 +156,7 @@ class Site(SiteFixture):
             )
             self.assertTrue((site / rendered).is_file(), relative)
         home = (site / "index.html").read_text()
-        self.assertIn("roadmap.html", home)
+        self.assertIn("reference/feature-status.html", home)
         self.assertFalse((site / "architecture/r3.2").exists())
         self.assertFalse((site / "architecture/initial-release.html").exists())
 
@@ -198,7 +202,7 @@ class Site(SiteFixture):
             self.assertIn(f'id="{anchor}"', runtime)
         self.assertIn('href="runtime-errors.html"', diagnostics)
         tutorial = unescape(
-            re.sub(r"<[^>]+>", "", (site / "tutorials/first-workflow.html").read_text())
+            re.sub(r"<[^>]+>", "", (site / "learn/tutorial/first-flow.html").read_text())
         )
         self.assertIn("def paid_total(orders):", tutorial)
         self.assertNotIn("--8<--", tutorial)
@@ -237,8 +241,8 @@ class Site(SiteFixture):
         self.assertFalse((run / "public-site").exists())
 
     def test_unresolved_reference_fails_strict_build(self):
-        roadmap = self.root / "docs/roadmap.md"
-        with roadmap.open("ab") as file:
+        compare = self.root / "docs/about/compare.md"
+        with compare.open("ab") as file:
             file.write(b"\nMissing reference: [S01]\n")
         run = self.run_dir("strict-unresolved")
         with self.assertRaises(subprocess.CalledProcessError):
@@ -246,11 +250,11 @@ class Site(SiteFixture):
         self.assertFalse((run / "public-site").exists())
 
     def test_internal_vocabulary_fails_build(self):
-        roadmap = self.root / "docs/roadmap.md"
-        with roadmap.open("ab") as file:
+        compare = self.root / "docs/about/compare.md"
+        with compare.open("ab") as file:
             file.write(b"\nResume an ordinary DAG.\n")
         run = self.run_dir("terms-refusal")
-        with self.assertRaisesRegex(ValueError, "roadmap.md:.*'ordinary'"):
+        with self.assertRaisesRegex(ValueError, "about/compare.md:.*'ordinary'"):
             public_docs.build_site(self.root, run)
         self.assertFalse((run / "public-site").exists())
 
@@ -286,7 +290,7 @@ class Generated(SiteFixture):
     def test_stale_page_refuses_the_build(self):
         refusals = self.root / public_docs.REFUSALS
         with refusals.open("a") as file:
-            file.write("NEW_REFUSAL\twire\tstage 9\tan added refusal\tremove it\n")
+            file.write("NEW_REFUSAL\twire\tsemantic: an added rule.\tan added refusal\tremove it\n")
         run = self.run_dir("stale")
         with self.assertRaisesRegex(ValueError, "docs/reference/diagnostics.md"):
             public_docs.build_site(self.root, run)
@@ -308,7 +312,7 @@ class Generated(SiteFixture):
             public_docs.limits_reference(self.root)
 
     def test_snippets_only_from_examples(self):
-        tutorial = self.root / "docs/tutorials/first-workflow.md"
+        tutorial = self.root / "docs/learn/tutorial/first-flow.md"
         with tutorial.open("a") as file:
             file.write('\n```text\n--8<-- "todo.md"\n```\n')
         with self.assertRaisesRegex(ValueError, "snippets come only from examples/"):

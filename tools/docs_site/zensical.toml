@@ -1,7 +1,7 @@
 # Use tools/public_docs.py to stage the explicitly maintained pages first.
 [project]
 site_name = "RustFlow Alpha Preview"
-site_description = "Run Python data workflows locally and keep the work that already finished."
+site_description = "Bring your own schedule and compute. RustFlow orchestrates the work inside it."
 # The public site is served under a sub-path. site_url gives the 404 page and
 # the sitemap that path; change it if the site moves.
 site_url = "https://mrchadmwood.github.io/rustflow/"
@@ -16,6 +16,7 @@ extra_css = ["stylesheets/extra.css"]
 [project.theme]
 font = false
 features = [
+  "content.code.annotate",
   "content.code.copy",
   "content.tabs.link",
   "navigation.footer",
@@ -24,7 +25,9 @@ features = [
   "navigation.sections",
   "navigation.tabs",
   "navigation.top",
+  "navigation.tracking",
   "search.highlight",
+  "toc.follow",
 ]
 
 # Follow the reader's system preference, with a toggle in the header.

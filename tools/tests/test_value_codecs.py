@@ -1,4 +1,4 @@
-"""Fidelity table of the task value codecs (docs/runbooks/values-and-storage.md).
+"""Fidelity table of the task value codecs (docs/guides/author/values.md).
 
 Each row is one value, the codec the default registry selects for it and
 what a consumer receives. The table is the documentation: a row that stops

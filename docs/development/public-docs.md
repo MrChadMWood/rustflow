@@ -1,7 +1,7 @@
 # Build the public documentation site
 
 The published corpus is an explicit allowlist of user guides, tutorials, the
-roadmap, generated references and contributor pages. The initial-release scope
+generated references and contributor pages. The initial-release scope
 (`docs/architecture/initial-release.md`), the r3.2 design specification under
 `docs/architecture/r3.2/` and the implementation status page are internal
 sources: they stay in the repository and are not published. Earlier candidate
@@ -23,7 +23,7 @@ The default output root is `$HOME/.cache/rustflow-docs`. Set
 - **Tutorials:** start from a clean supported environment and deliver one
   recognizable outcome. Include the input, runnable code, commands, and
   observable results, including intentional nonzero exits. The
-  [first workflow](../tutorials/first-workflow.md) is the canonical beginner
+  [first workflow](../learn/tutorial/first-flow.md) is the canonical beginner
   path; link to it rather than maintaining separate quickstarts.
 - **Task guides:** organize around user actions. State what state or credentials
   the command needs, what result to expect, and which route limits affect that
@@ -68,7 +68,7 @@ above works at its root; only the 404 page expects the prefix. Change
 `site_url` if the site is published elsewhere.
 
 The default build (also selected by `--full`) starts at canonical `docs/index.md`
-and includes only the explicitly listed tutorial, guide, roadmap, contributor and
+and includes only the explicitly listed tutorial, guide, contributor and
 ADR pages, plus the generated reference pages below. Pages are staged
 unchanged.
 A clean site build does not qualify a runtime example.

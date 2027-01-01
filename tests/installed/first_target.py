@@ -3,7 +3,7 @@
     python3 -B tests/installed/first_target.py WHEEL [--postgres]
 
 A fresh venv installs only the wheel. The journey writes the project that
-`docs/runbooks/first-target.md` shows (its `orders.py` and
+`docs/guides/deploy/scheduled-command.md` shows (its `orders.py` and
 `rflow_project.yml` blocks) and runs, verbatim through bash, every command
 of the page's SQLite tab or (``--postgres``) its PostgreSQL tab, in order;
 every command of that tab must run. On PostgreSQL the target's URL is the
@@ -73,7 +73,7 @@ from urllib.parse import quote
 from local_preview import ROOT, require
 from postgres_preview import Journey
 
-PAGE = ROOT / "docs/runbooks/first-target.md"
+PAGE = ROOT / "docs/guides/deploy/scheduled-command.md"
 DATABASE, AUTO_DATABASE = "rflow", "rflow_auto"
 DOCUMENTED_URL = "postgresql://rf_sales@db.internal:5432/rflow?sslrootcert=/etc/rustflow/ca.pem"
 CREATED = "rflow: created PostgreSQL schema and the deployment of target shared (create-schema)"

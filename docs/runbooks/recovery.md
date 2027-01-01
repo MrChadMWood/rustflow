@@ -138,7 +138,7 @@ run or resume without `retry`, assets, managed output codecs, artifacts,
 declaration permits
 [re-entry from its committed checkpoint](resume-details.md#re-enter-a-checkpoint-after-losing-its-continuation)
 after a lost continuation;
-[Start an external job and wait for it](external-jobs.md) builds a task on
+[Start an external job and wait for it](../guides/run/external-jobs.md) builds a task on
 it that submits a remote job at most once and has a recovery evaluator
 decide its one remaining hold.
 A prepared
@@ -193,7 +193,7 @@ before the body can start and keeps it after success or failure:
   the admission. Independent scopes and tasks continue.
 
 List, inspect and resolve the hold with `rflow recovery list`, `inspect` and
-`resolve` as for any held task (see [Resolve a held task](held-task.md)).
+`resolve` as for any held task (see [Resolve a held task](../guides/run/held-task.md)).
 `inspect` also shows the `once_admissions` and the held reservations. Every
 decision records its actor, explanation and the affected scopes; none stops
 an old process:
@@ -207,7 +207,7 @@ an old process:
   --evidence sha256:HEX`: for a `once=True` consumer task, the target's own
   record shows the held operation was applied; its versions are confirmed
   with that receipt (see
-  [Never apply a version twice](consumers.md#never-apply-a-version-twice)).
+  [Never apply a version twice](../guides/data/consumers.md#never-apply-a-version-twice)).
 - `--action authorise-repeat --risk possible_overlap_and_duplicate_effects`:
   the next `rflow resume` runs the body once more on its original inputs.
 - `--action release-exclusion --evidence sha256:HEX`: other tasks may write
@@ -504,7 +504,7 @@ output whose stored object is missing or damaged (a value that value retention
 expired is not one: it stays expired on the copy, counted in `expired`, with
 its record and policy generation, and removed runs keep their tombstones), and the same
 `artifact-restore --slot` command, given the copy's `--db`, puts one back
-([Task values and storage](values-and-storage.md#store-large-values)).
+([Task values and storage](../guides/author/values.md#store-large-values)).
 
 Recovery does not import the source or decode the objects. `rflow inspect`
 reports the retained pair with both authoring files and the CAS offline.

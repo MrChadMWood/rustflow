@@ -4,7 +4,7 @@
 //! A project's desired state is a set of flows and resources, each a list of
 //! effective [`Value`]s with their origin and source. [`Engine::plan_project`]
 //! compares it with what the deployment last applied and returns a
-//! deterministic `rflow.project-plan/1` document (`docs/formats/project-plan.md`):
+//! deterministic `rflow.project-plan/1` document (`docs/reference/project-plan.md`):
 //! every flow and resource with its action, every effective value, the
 //! backend base it was computed against and a digest over all of it.
 //! [`Engine::apply_project`] writes such a document in one transaction under

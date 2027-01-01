@@ -1,0 +1,585 @@
+# The features of RustFlow, as input of the generated feature status page
+# (docs/reference/feature-status.md; tools/feature_status.py).
+#
+# Written here: a name, one sentence, the page to read, and the facts that
+# prove the feature: `commands` (top-level rflow commands), `sdk` (names
+# exported by rflow.local) and `journeys` (tests/installed journeys the test lanes
+# runs, as shell patterns; a pattern also covers the journey's PostgreSQL and
+# S3 lanes).
+# Never written here: the status. The generator derives it, and refuses a
+# command, an exported name or a test lane that no feature owns.
+#
+# `old_route` (keys a test binding can name), `facets` (plan facets) and the
+# commands of the command-line reference's "Earlier implementation" group put
+# a feature on the earlier implementation while any of them is still in use.
+# `lifted_when` names the refusal-table reasons a feature owns: while a row
+# with that reason is open, the page lists its code beside the feature.
+# `planned = true` and `not_planned = "reason"` are allowed only for a
+# feature that names no command, SDK name or journey.
+
+[[area]]
+id = "author"
+title = "Author"
+
+[[area]]
+id = "data"
+title = "Data"
+
+[[area]]
+id = "run"
+title = "Run and recover"
+
+[[area]]
+id = "automate"
+title = "Automate"
+
+[[area]]
+id = "deploy"
+title = "Deploy and operate"
+
+[[area]]
+id = "observe"
+title = "Observe"
+
+[[area]]
+id = "platform"
+title = "Platform and packaging"
+
+# Author
+
+[[feature]]
+id = "tasks"
+area = "author"
+name = "Python tasks"
+summary = "Plain functions marked with @task; a parameter names the task that supplies it."
+guide = "guides/author/tasks.md"
+commands = ["run", "plan", "list"]
+sdk = ["task", "run", "plan", "list_tasks"]
+journeys = ["ordinary_familiar_tasks", "tutorial_examples", "docs_examples", "local_preview", "ordinary_upstream", "ordinary_definition_handoff", "ordinary_durable_progress", "worked_case_sqlite", "worked-case-orders-merge"]
+lifted_when = ["the plan runs on the execution engine, which never refuses it"]
+refusal_codes = ["MODULE_CODE_*"]
+
+[[feature]]
+id = "yaml"
+area = "author"
+name = "Flows in YAML"
+summary = "Declare the tasks of a flow in a YAML file that names plain functions."
+guide = "guides/author/yaml.md"
+commands = ["validate-asset-yaml"]
+sdk = ["AssetYamlError"]
+journeys = ["ordinary_yaml*", "asset_yaml_fragments", "yaml-sqlite-linked-json"]
+
+[[feature]]
+id = "values"
+area = "author"
+name = "Values between tasks"
+summary = "A task's return value is stored and given to its consumers as the same Python type, with JSON, trusted pickle or your own codec, and named outputs."
+guide = "guides/author/values.md"
+journeys = ["engine_values*", "ordinary_objects", "ordinary_named_*", "ordinary_postgres_json", "ordinary_postgres_named_*", "named-acceptance-ack", "ordinary_typed_config_*", "scalar-renewal", "backend_parity"]
+
+[[feature]]
+id = "order"
+area = "author"
+name = "Order, trigger rules and joins"
+summary = "Order tasks without passing a value, and decide whether a task runs after a predecessor failed."
+guide = "guides/author/order.md"
+journeys = ["control_dag", "control_all_done", "engine_fan_in", "ordinary_shared_join", "ordinary_tolerant_join"]
+lifted_when = ["the plan runs on the execution engine, which never refuses it"]
+refusal_codes = ["ENGINE_TRIGGER_RULE_*"]
+
+[[feature]]
+id = "resources"
+area = "author"
+name = "Resources"
+summary = "Open a connection or client around a task's body and close it afterwards."
+sdk = ["resource"]
+journeys = ["engine_resources"]
+
+[[feature]]
+id = "hooks"
+area = "author"
+name = "Hooks"
+summary = "Run a function after a task succeeds or fails."
+journeys = ["engine_hooks"]
+
+[[feature]]
+id = "fan-out"
+area = "author"
+name = "Fan out over keys"
+summary = "One task returns rows, and a child task runs once per key."
+journeys = ["engine_keyed_children"]
+lifted_when = ["the engine runs assets: materialization, recorded assets, keyed children and mapped windows"]
+refusal_codes = ["KEYED_CHILD_*"]
+
+[[feature]]
+id = "run-context"
+area = "author"
+name = "Run parameters"
+summary = "A task reads its run's parameters, schedule time and partition."
+guide = "guides/deploy/shared-deployment.md"
+sdk = ["run_context"]
+journeys = ["engine_run_context"]
+
+[[feature]]
+id = "deadlines"
+area = "author"
+name = "Deadlines and budgets"
+summary = "Give a task a deadline, and bound its attempts and running time."
+journeys = ["ordinary_deadline", "ordinary_postgres_deadline", "engine_budgets"]
+lifted_when = ["the engine runs protected work: once-only scopes, loss policies, budgets, repair and linked reruns"]
+refusal_codes = ["BUDGETS_*"]
+
+# Data
+
+[[feature]]
+id = "assets"
+area = "data"
+name = "Assets"
+summary = "Name the data a task produces; each run records what it materialized, and a selection materializes only chosen assets."
+guide = "learn/tutorial/assets.md"
+commands = ["materialize", "inspect-materialization"]
+sdk = ["asset", "AssetResult", "materialize", "inspect_materialization", "COMPLETED_EMPTY"]
+journeys = ["engine_assets", "ordinary_asset_run", "asset_yaml_materialization", "ordinary_provisional_yields", "physical_datasets", "ordinary_landing_schema"]
+lifted_when = ["the engine runs assets: materialization, recorded assets, keyed children and mapped windows"]
+refusal_codes = ["RECORD*", "CHECKS_*", "SEMANTIC_YIELD_*", "REQUESTED_ASSET_*", "OBJECTS_*", "ASSET_*", "HOOK_WITH_ASSETS", "TRIGGER_RULE_WITH_ASSETS", "DEADLINE_*", "PLAN_TOO_LARGE_FOR_ROUTE"]
+
+[[feature]]
+id = "asset-roles"
+area = "data"
+name = "Asset roles and columns"
+summary = "Declare which columns a task reads and writes, and receive a view limited to them."
+guide = "guides/data/asset-roles.md"
+sdk = ["AssetView", "Uses", "UndeclaredRole"]
+journeys = ["structural_columns", "guide_examples"]
+
+[[feature]]
+id = "checks"
+area = "data"
+name = "Asset checks"
+summary = "Record pass or fail results about an asset, with severities that can block its consumers."
+guide = "learn/tutorial/assets.md"
+journeys = ["engine_assets"]
+
+[[feature]]
+id = "partitions"
+area = "data"
+name = "Partitions"
+summary = "Split an asset by hour, day, week, month, a fixed list or keys found at run time."
+guide = "guides/data/partitions.md"
+commands = ["partitions"]
+sdk = ["daily", "hourly", "weekly", "monthly", "static", "dynamic", "multi", "dimensions", "partition_keys", "partition_window", "EMPTY", "Partitions", "Slices", "AssetData"]
+journeys = ["engine_partitions_d", "project_partitions"]
+
+[[feature]]
+id = "sources"
+area = "data"
+name = "Sources"
+summary = "Capture each new version of outside data as a batch, with its schema."
+commands = ["sources"]
+sdk = ["source", "Source", "Batch", "Batches"]
+journeys = ["engine_sources", "engine_observed_schema", "engine_capture_automation", "engine_capture_readers"]
+
+[[feature]]
+id = "consumers"
+area = "data"
+name = "Consumers"
+summary = "Load each new version of an asset once, in order, and record what was loaded."
+guide = "guides/data/consumers.md"
+commands = ["consumers"]
+sdk = ["UNCHANGED", "latest", "PortMapping"]
+journeys = ["engine_consumers", "engine_protected_consumers"]
+
+[[feature]]
+id = "streams"
+area = "data"
+name = "Ordered streams"
+summary = "Process units such as days strictly in order, one at a time."
+guide = "guides/automate/schedules.md"
+commands = ["streams"]
+sdk = ["stream", "streams", "pass_unit", "set_stream_start", "window"]
+journeys = ["engine_ordered_days"]
+
+# Run and recover
+
+[[feature]]
+id = "resume"
+area = "run"
+name = "Continue a stopped run"
+summary = "The same command continues an unfinished run; finished tasks are not run again."
+guide = "guides/run/resume.md"
+commands = ["resume"]
+sdk = ["resume"]
+journeys = ["ordinary_resume", "run_applied", "ordinary_scheduled_reentry", "ordinary_renewal*", "renewable-lifetimes"]
+
+[[feature]]
+id = "retry"
+area = "run"
+name = "Retries"
+summary = "Retry a failed task a set number of times, with delays, for the exceptions you name."
+guide = "guides/run/retry.md"
+sdk = ["RetryTask"]
+journeys = ["ordinary_retry*", "engine_retry_on", "ordinary_failure_reexecution"]
+
+[[feature]]
+id = "rerun"
+area = "run"
+name = "Rerun selected tasks"
+summary = "Run chosen tasks again in a new run that is linked to the original and takes its other results."
+guide = "guides/run/rerun.md"
+commands = ["rerun", "resume-linked"]
+sdk = ["rerun", "resume_linked"]
+journeys = ["engine_rerun_restore", "ordinary_rerun", "ordinary_postgres_rerun", "linked_ancestry", "ordinary_linked_*", "ordinary_postgres_linked_*", "ordinary_repair", "ordinary_multi_repair"]
+lifted_when = ["the engine runs protected work: once-only scopes, loss policies, budgets, repair and linked reruns"]
+refusal_codes = ["*REPAIR*", "LINKED_*"]
+
+[[feature]]
+id = "cancel"
+area = "run"
+name = "Cancel"
+summary = "Cancel a task or a whole run, at once or after the running tasks finish."
+guide = "guides/run/cancel.md"
+commands = ["cancel"]
+sdk = ["cancel", "cancel_run"]
+journeys = ["ordinary_cancel", "fault-cancel-race", "fault-run-cancel-race"]
+
+[[feature]]
+id = "holds"
+area = "run"
+name = "Held tasks and loss policy"
+summary = "A task whose attempt was lost is held until someone decides, unless the task says it is safe to repeat."
+guide = "guides/run/held-task.md"
+commands = ["recovery"]
+sdk = ["Hold", "REPEAT_RISK"]
+journeys = ["engine_loss_policy", "ordinary_hold", "ordinary_claim_race", "fault-paused-worker", "fault-backend-loss", "concurrent-kill"]
+lifted_when = ["the engine runs protected work: once-only scopes, loss policies, budgets, repair and linked reruns"]
+refusal_codes = ["LOSS_POLICY_*"]
+
+[[feature]]
+id = "once"
+area = "run"
+name = "Effects that must happen once"
+summary = "A once-only scope keeps a task from repeating across runs until an operator resolves it."
+guide = "guides/run/held-task.md"
+journeys = ["engine_once"]
+lifted_when = ["the engine runs protected work: once-only scopes, loss policies, budgets, repair and linked reruns"]
+refusal_codes = ["ONCE_*"]
+
+[[feature]]
+id = "external-jobs"
+area = "run"
+name = "External jobs"
+summary = "Start a job elsewhere, release the worker, and continue when the job has finished."
+guide = "guides/run/external-jobs.md"
+sdk = ["defer"]
+journeys = ["external_job", "engine_deferral", "engine_deferred_chains"]
+
+# Automate
+
+[[feature]]
+id = "projects"
+area = "automate"
+name = "Projects, plan and apply"
+summary = "One file declares flows, targets, schedules and limits; a plan shows every change before it is applied."
+guide = "guides/automate/projects.md"
+commands = ["project"]
+journeys = ["project_apply", "project_show", "project_prune", "concurrent_first_apply", "first_target"]
+
+[[feature]]
+id = "schedules"
+area = "automate"
+name = "Schedules"
+summary = "Run a flow on a cron or interval schedule, with catch-up rules, evaluated by any worker."
+guide = "guides/automate/schedules.md"
+commands = ["schedules"]
+journeys = ["engine_schedules", "engine_schedule_dispatch", "project_schedules"]
+
+[[feature]]
+id = "triggers"
+area = "automate"
+name = "Triggers"
+summary = "Start a flow when another flow finishes, when assets change or when a backlog builds up."
+guide = "guides/automate/projects.md"
+commands = ["triggers"]
+journeys = ["engine_conditions", "engine_capture_automation"]
+
+[[feature]]
+id = "sensors"
+area = "automate"
+name = "Sensors"
+summary = "A function you write looks for new work and requests runs for it."
+guide = "guides/deploy/shared-deployment.md"
+commands = ["sensors"]
+sdk = ["sensor", "RunRequest", "Evaluation"]
+journeys = ["engine_sensor"]
+
+[[feature]]
+id = "backfills"
+area = "automate"
+name = "Backfills"
+summary = "Run a flow over a range of partitions or schedule ticks, by hand or automatically for missing ones."
+guide = "learn/tutorial/backfill.md"
+commands = ["backfills"]
+journeys = ["engine_backfill*"]
+
+[[feature]]
+id = "recovery-rules"
+area = "automate"
+name = "Recovery rules"
+summary = "A function you write decides what to do with a held task, so that nobody is woken for the known cases."
+guide = "guides/deploy/shared-deployment.md"
+sdk = ["recovery", "Recovery", "decisions"]
+journeys = ["engine_recovery_evaluator"]
+
+[[feature]]
+id = "limits"
+area = "automate"
+name = "Limits and pacing"
+summary = "Bound how many tasks run at once under a named limit, and pace calls to a rate-limited service."
+guide = "guides/automate/projects.md"
+commands = ["limits"]
+sdk = ["limit", "limits", "Throttled"]
+journeys = ["project_limits", "project_pacing", "project_throttled", "plan_limit_boundary", "plan_100k_tasks"]
+
+# Deploy and operate
+
+[[feature]]
+id = "scheduled-command"
+area = "deploy"
+name = "One scheduled command"
+summary = "rflow run --target does the due and unfinished work of a target and exits, with an exit status for the scheduler."
+guide = "guides/deploy/scheduled-command.md"
+journeys = ["run_target_worker", "run_applied", "run_concurrency"]
+
+[[feature]]
+id = "shared-deployment"
+area = "deploy"
+name = "Shared deployment on PostgreSQL"
+summary = "Many workers on many machines share one PostgreSQL schema."
+guide = "guides/deploy/shared-deployment.md"
+commands = ["deploy"]
+sdk = ["submit", "runs", "inspect_run"]
+journeys = ["shared_deployment_control", "shared_deployment_workers", "shared_deployment_isolated_nodes", "shared_deployment_modes", "postgres_preview", "independent-hosts", "automation-independent-hosts", "ordinary_postgres_lifecycle"]
+
+[[feature]]
+id = "workers"
+area = "deploy"
+name = "Workers"
+summary = "Long-running or bounded workers, with roles, drain and a list of who is alive."
+guide = "guides/deploy/shared-deployment.md"
+commands = ["worker", "workers"]
+journeys = ["worker_roles", "deployment_roles", "queued_runs_progress"]
+
+[[feature]]
+id = "placement"
+area = "deploy"
+name = "Choose which worker runs a task"
+summary = "Requirements, groups, queues, pools and ownership domains decide where a task may run, and a command explains why."
+guide = "guides/deploy/shared-deployment.md"
+commands = ["tasks", "explain", "policy", "domains"]
+sdk = ["explain_run"]
+journeys = ["shared_deployment_eligibility"]
+
+[[feature]]
+id = "storage"
+area = "deploy"
+name = "Artifact storage"
+summary = "Large values go to a local directory or an S3-compatible object store."
+guide = "guides/author/values.md"
+commands = ["artifact-restore", "artifact-restore-materialization"]
+sdk = ["restore_artifact", "restore_materialization_artifact"]
+journeys = ["ordinary_artifact*", "ordinary_postgres_artifact", "ordinary_postgres_s3_objects", "ordinary_object_schedule"]
+
+[[feature]]
+id = "retention"
+area = "deploy"
+name = "Retention and cleanup"
+summary = "Keep runs, values and artifacts for a set time, and remove them with a maintenance job or on demand."
+guide = "guides/deploy/retention.md"
+commands = ["retention", "maintenance"]
+journeys = ["run_retention", "value_expiry", "local_cleanup", "maintenance_jobs", "generation_settings"]
+
+[[feature]]
+id = "restore"
+area = "deploy"
+name = "Restore a deployment"
+summary = "Copy a deployment from a backup, check it while inactive, and activate it as a new incarnation."
+commands = ["restore"]
+sdk = ["recovery_status", "recovery_copy", "recovery_validate", "recovery_activate", "recovery_deactivate"]
+journeys = ["engine_rerun_restore", "ordinary_restore_activation", "restore-activation", "recovery-live-*", "ordinary_recovery"]
+
+# Observe
+
+[[feature]]
+id = "inspect"
+area = "observe"
+name = "Inspect runs and tasks"
+summary = "Read a run's state, values, attempts and failures without importing your code."
+guide = "learn/tutorial/observe.md"
+commands = ["inspect", "runs", "environment"]
+sdk = ["inspect", "environment", "LocalCommandError", "LocalRunIncomplete", "PlanRefused"]
+journeys = ["many_runs", "ordinary_environment*"]
+lifted_when = ["the engine runs shared deployments: provisioned PostgreSQL incarnations and launch environments"]
+refusal_codes = ["ENVIRONMENT_*"]
+
+[[feature]]
+id = "catalog"
+area = "observe"
+name = "Catalog and web UI"
+summary = "Export a static catalog of runs and assets, and browse it with the optional rflow-ui package."
+guide = "learn/tutorial/observe.md"
+commands = ["catalog"]
+journeys = ["catalog_export_job", "ui_*"]
+
+[[feature]]
+id = "lineage"
+area = "observe"
+name = "OpenLineage"
+summary = "Emit OpenLineage events for runs, and import events from other tools."
+commands = ["lineage"]
+journeys = ["engine_lineage_export", "lineage_emit_job", "automation_lineage", "engine_lineage_import"]
+
+[[feature]]
+id = "history"
+area = "observe"
+name = "History export"
+summary = "Export finished runs to files and compact them."
+commands = ["history"]
+journeys = ["history_export_job", "history_compaction"]
+
+# Platform and packaging
+
+[[feature]]
+id = "wheel"
+area = "platform"
+name = "One wheel for Linux"
+summary = "One package for x86-64 and ARM64 Linux with glibc 2.28 or newer, on CPython 3.11 to 3.14, built from source."
+guide = "learn/install.md"
+journeys = ["ui_core_only", "ordinary_environment"]
+
+# Earlier implementation
+
+[[feature]]
+id = "mapped-windows"
+area = "data"
+name = "Mapped weekly and monthly windows"
+summary = "Bind and run a flow over a registered calendar window."
+commands = ["mapped"]
+old_route = ["mapped"]
+lifted_when = ["the engine runs assets: materialization, recorded assets, keyed children and mapped windows"]
+refusal_codes = ["MAPPING_*", "MONTHLY_WINDOW_*"]
+replaced_by = "partitions"
+
+[[feature]]
+id = "approved-runs"
+area = "deploy"
+name = "Approved runs on a provisioned PostgreSQL database"
+summary = "Submit a run, approve it and let workers take only approved runs."
+sdk = ["provision_postgres", "submit_run", "approve_run", "revoke_run", "approved_runs", "work_approved_runs"]
+old_route = ["approved-runs"]
+lifted_when = ["the engine runs shared deployments: provisioned PostgreSQL incarnations and launch environments"]
+refusal_codes = ["EXPECTED_INCARNATION_*"]
+journeys = ["ordinary_postgres_approved_runs", "ordinary_postgres_preprovision"]
+replaced_by = "shared-deployment"
+
+[[feature]]
+id = "capture-workspaces"
+area = "data"
+name = "Capture workspaces"
+summary = "Capture outside data into a workspace prepared by its owner, and deliver it in order."
+commands = ["capture"]
+old_route = ["capture", "destination"]
+journeys = ["grouped_inbox_delivery", "grouped_postgres_inbox", "incremental_capture", "manual_orders_capture_recovery", "ordinary_capture_*", "ordinary_postgres_capture", "ordinary_postgres_ordered_inbox", "ordered-inbox-*"]
+replaced_by = "sources"
+
+[[feature]]
+id = "observation-workspaces"
+area = "observe"
+name = "Observation workspaces"
+summary = "Record lineage events from other tools in a workspace of its own."
+commands = ["observation"]
+old_route = ["observation"]
+replaced_by = "lineage"
+
+[[feature]]
+id = "sqlite-check"
+area = "data"
+name = "Approved SQLite text check"
+summary = "Run one approved check against a SQLite table."
+commands = ["check"]
+old_route = ["check"]
+replaced_by = "checks"
+
+[[feature]]
+id = "single-database-automation"
+area = "automate"
+name = "Schedules, sensors and backfills on one database file"
+summary = "The forms of schedules, sensors and backfill campaigns that are registered on a single database, outside a project."
+old_route = ["schedule", "sensor", "backfill"]
+journeys = ["daily_backfill_*", "ordinary-sensor-*", "ordinary_sensor_atomic", "ordinary_daily_schedule", "paged-ordered-merge-sensor"]
+replaced_by = "projects"
+
+[[feature]]
+id = "earlier-stores"
+area = "observe"
+name = "History, catalog and recovery of earlier databases"
+summary = "The history, catalog, materialization and recovery commands that read databases written by the earlier implementation."
+old_route = ["old-store", "history", "catalog", "materialize", "recovery"]
+replaced_by = "inspect"
+
+# Planned
+
+[[feature]]
+id = "prebuilt-wheels"
+area = "platform"
+name = "Prebuilt packages"
+summary = "Published rflow and rflow-ui wheels, so that pip install replaces the build from source."
+planned = true
+
+[[feature]]
+id = "arm64-hardware"
+area = "platform"
+name = "ARM64 checked on hardware"
+summary = "The ARM64 build run on real ARM64 machines; it has been run under emulation."
+planned = true
+
+[[feature]]
+id = "one-engine"
+area = "platform"
+name = "Everything on one engine"
+summary = "The features listed under Earlier implementation run on the execution engine, and the refused combinations are lifted."
+planned = true
+
+[[feature]]
+id = "measured-comparison"
+area = "platform"
+name = "A measured comparison with other orchestrators"
+summary = "Measurements beside other tools, with a published method that anyone can repeat."
+planned = true
+
+# Not planned
+
+[[feature]]
+id = "always-on-server"
+area = "deploy"
+name = "An always-on server"
+summary = "A scheduler or web server that must run before your first task."
+not_planned = "Any worker evaluates schedules, and a scheduler you already have starts it."
+
+[[feature]]
+id = "exactly-once-anywhere"
+area = "run"
+name = "Exactly-once effects in other systems"
+summary = "A promise that a side effect in another system never repeats."
+not_planned = "RustFlow keeps at most one accepted result per task and holds uncertain attempts; whether an effect repeats depends on the other system."
+
+[[feature]]
+id = "assets-on-workers"
+area = "deploy"
+name = "Assigning assets to particular workers"
+summary = "A rule that ties an asset to a machine."
+not_planned = "Workers choose tasks by requirements, groups and policy."
+
+[unmapped]
+commands = {}
+sdk = {}
+journeys = {}

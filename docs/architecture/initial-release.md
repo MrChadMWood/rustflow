@@ -277,7 +277,7 @@ every file against the manifest. Without `rflow-ui` a catalog export writes its
 data only and names `pip install "rflow[ui]"`. There are no other extras, no
 engine variants and no aliases; `rflow-live` and `rflow-openlineage` are
 reserved names only. A native capability gets its own distribution only under
-the rule in [choose what to install](../get-started/choose-what-to-install.md).
+the rule in [choose what to install](../learn/choose-what-to-install.md).
 
 Acceptance cases:
 

@@ -28,7 +28,7 @@ needs no Node.js and no network. The engine embeds no web files: the builder
 packages the app and the single-run reader in `web/catalog` into the separate
 pure-Python `rflow-ui` wheel, with a SHA-256 manifest of them, and `rflow[ui]`
 or `rflow[all]` installs it (see
-[choose what to install](../get-started/choose-what-to-install.md)). With it,
+[choose what to install](../learn/choose-what-to-install.md)). With it,
 `rflow catalog export-workspace` and `export-workspace-postgres` write the app
 as the export's whole frontend; open the export root on the static server.
 Without it they write the data only. Rust unit tests of `flow-cli` read the
@@ -131,7 +131,7 @@ cargo test --workspace --all-targets --locked
 ```
 
 The second command lints the ARM64 wheel platform's cfgs; it needs the
-cross-linking tools in [install](../get-started/install.md) and, when only
+cross-linking tools in [install](../learn/install.md) and, when only
 `python-zig` is installed, `CARGO_ZIGBUILD_ZIG_PATH=python-zig`.
 
 Run affected tests first and broader suites at an actual integration boundary.
@@ -578,7 +578,7 @@ Omit `--tmp-dir` to use the system temporary directory (normally honoring
 trusted Linux x86-64 host, a Python 3.11+ runner, GIL-enabled CPython
 3.11, 3.13 and 3.14 (and 3.12 for the full matrix) with venv/pip and pidfds, cached offline Cargo
 inputs, the cross-linking tools and `aarch64-unknown-linux-gnu` target from
-[install](../get-started/install.md), and local
+[install](../learn/install.md), and local
 Docker with preloaded `postgres:16.4` and
 `minio/minio:RELEASE.2024-08-17T01-24-54Z` images. No image pulls, prebuilt wheel,
 shared venv, live database DSN or existing object store are accepted. Installed
@@ -619,6 +619,7 @@ Journey families on both release-gate lanes (and every lane of the full matrix):
 - concurrent first apply: three simultaneous first rflow run --apply commands on PostgreSQL, against a missing schema with create-schema: true and an administrator-made empty schema owned by a login without database CREATE: every command succeeds, one deployment is created, the project is applied once, and each task of the one run is claimed and executed once, as the bodies' own log, deploy inspect and runs list agree; the lane's Python plans and applies the project in every command, reports which one applied it, and runs the bodies. `postgres-concurrent_first_apply`.
 - deferral in a task graph: checkpoint deferral on any task: the engine's claim, defer and re-entry with pinned inputs, a named limit's slot held across a deferral, retry and loss policy beside it, and a deferring partitioned asset in a backfill, on SQLite and PostgreSQL; the lane's SDK lowers the declarations and its worker passes inputs and the checkpoint together. `engine_deferred_chains`, `postgres-engine_deferred_chains`.
 - external jobs: an external job started from a deferring task in a DAG: the attempt identity run_context() returns in every run, the intent checkpoint keyed by run and task, re-entry after a lost acknowledgement under loss_policy retry_safe, and a recovery evaluator that resolves a lost first dispatch, on SQLite and PostgreSQL; the lane's SDK reads the identity and runs the evaluator body. `external_job`, `postgres-external_job`.
+- install, authoring and plan emission: the Learn and Guides pages run as written: every file a page shows is saved, every command is run in order and every shown output is compared; the PostgreSQL lane runs the tutorial's shared-deployment step. `docs_examples`, `postgres-docs_examples`.
 - retry on named exception types: the Python worker classifies a raised exception whose class or a base class a task's `retry` `on` list names as retryable, and any other as a final failure named by its class; the engine spends the retry budget on SQLite and PostgreSQL, and a lost attempt is still held, driven through installed `rflow run` and `resume`. `engine_retry_on`, `postgres-engine_retry_on`.
 <!-- end generated: declared-lanes-release -->
 
@@ -975,7 +976,7 @@ a reader to appear verbatim in the guide, and every documented command to run
 unless `EXPECTED_UNRUN` names it with a reason. It compares the JSON the
 guides show with what the wheel prints, apart from run names, revisions and
 times. The `compare` journey extracts the RustFlow tab's Python and commands
-from [the comparison page](../compare.md), runs them as shown with
+from [the comparison page](../about/compare.md), runs them as shown with
 `python run.py`, and resumes from the database they leave, so the page cannot
 drift from what runs. `--guide NAME` runs one guide; the held task guide takes about 90
 seconds because it waits for lost leases to end:
@@ -986,7 +987,7 @@ python3 -B tests/installed/guide_examples.py /absolute/path/to/preview.whl
 
 ### Control task order
 
-For the [control task order guide](../runbooks/control-dag.md):
+For the [control task order guide](../guides/author/order.md):
 
 Run these from the matching checkout with a wheel built outside it:
 
@@ -1006,7 +1007,7 @@ failed control branch blocks the join and its downstream task after reopen.
 
 ### Declare asset roles
 
-For the [asset roles guide](../runbooks/asset-roles.md):
+For the [asset roles guide](../guides/data/asset-roles.md):
 
 ```sh
 python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl
@@ -1027,10 +1028,10 @@ dependants, and an added producer or a removed leaf leaves the others bound.
 
 ### Resume a run
 
-For the [resume a run guide](../runbooks/resume.md):
+For the [resume a run guide](../guides/run/resume.md):
 
 To check that extra workers can join a running DAG
-([add workers](../runbooks/resume.md#add-workers-to-a-running-dag)), run
+([add workers](../guides/run/resume.md#add-workers-to-a-running-dag)), run
 `python3 -B tests/installed/ordinary_shared_join.py WHEEL`, and again with
 `--postgres` for a disposable PostgreSQL 16 socket.
 
@@ -1059,7 +1060,7 @@ never-started consumer and an unrelated queued root succeed on resume; the
 held and failed branches stay blocked where they require success. The test
 does not inject any graph, claim, hold, or completion records into the database.
 
-To check [crash durability](../runbooks/resume.md#what-a-runner-crash-cannot-lose) on both backends:
+To check [crash durability](../guides/run/resume.md#what-a-runner-crash-cannot-lose) on both backends:
 
 ```sh
 python3 -B tests/installed/ordinary_durable_progress.py /absolute/path/to/preview.whl
@@ -1078,7 +1079,7 @@ The gated attempt is held at its original epoch and its consumer is blocked.
 
 ### Retry failed tasks
 
-For the [retry failed tasks guide](../runbooks/retry.md):
+For the [retry failed tasks guide](../guides/run/retry.md):
 
 From the matching checkout, pass the composed wheel from outside the checkout
 to the same test for each backend:
@@ -1105,7 +1106,7 @@ receipts, attempt epochs and retry eligibility after expiry.
 
 ### Rerun selected tasks
 
-For the [rerun selected tasks guide](../runbooks/rerun.md):
+For the [rerun selected tasks guide](../guides/run/rerun.md):
 
 From the matching checkout, pass the composed wheel from outside it:
 
@@ -1224,7 +1225,7 @@ other codecs, or a rerun sourced from a linked target.
 
 ### Cancel work
 
-For the [cancel work guide](../runbooks/cancel.md):
+For the [cancel work guide](../guides/run/cancel.md):
 
 Run the installed journey from the matching checkout with Linux CPython
 compatible with the composed wheel:

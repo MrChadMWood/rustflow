@@ -7,7 +7,7 @@ The [installed preview](docs/runbooks/local-preview.md) runs Python DAGs on the
 execution engine: one SQLite file or PostgreSQL schema holds any number of runs,
 with up to 64 concurrent task bodies per command. Resume preserves accepted work
 and continues eligible work; an interrupted in-flight task can remain held.
-[Shared deployments](docs/runbooks/shared-deployments.md) put one engine
+[Shared deployments](docs/guides/deploy/shared-deployment.md) put one engine
 deployment in a PostgreSQL schema reached over a Unix socket or verified TLS,
 worked by `rflow worker` processes on several nodes. A plan that uses a feature
 the engine does not run yet keeps an earlier route, whose

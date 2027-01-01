@@ -27,7 +27,7 @@ predecessor in the same run: nodes (sorted by task) give each task's
 `attempt`, `commit`, `outcome` and `control_only` predecessors, and each
 edge (sorted by consumer and input) names the consumer's parameter in
 `input` and the producer's output slot in `upstream_slot`. A task that a
-[linked rerun](rerun.md) reused instead of running names its accepted
+[linked rerun](../guides/run/rerun.md) reused instead of running names its accepted
 attempt in the parent and `bound_from`, the run it is bound from. An attempt
 that is not an accepted success of the named task is refused with
 `ORDINARY_ANCESTRY_UNAVAILABLE`. So is a deployment whose retained rows no

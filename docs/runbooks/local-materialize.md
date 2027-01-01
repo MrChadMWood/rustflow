@@ -75,7 +75,7 @@ for subsettable producers, `--dry-run` and the matching `rflow rerun
 `--yaml ASSETS.yaml` names an AssetWorkflow manifest that declares one
 required, unpartitioned `result` asset of one no-input function of the
 source file. The manifest's producer is lowered onto the execution engine
-like a [YAML DAG](yaml-dag.md) producer, and the run records its asset:
+like a [YAML DAG](../guides/author/yaml.md) producer, and the run records its asset:
 
 ```sh
 rflow materialize tasks.py --yaml assets.yaml --db assets.sqlite

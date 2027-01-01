@@ -1,0 +1,12 @@
+version: 1
+name: shop
+default-target: local
+targets:
+  local:
+    backend: {sqlite: .rflow/local.db}
+schedules:
+  nightly:
+    flow: orders
+    cron: "0 2 * * *"
+    timezone: Europe/Berlin
+    start: "2026-12-01T00:00:00Z"

@@ -86,9 +86,9 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | [`rflow lineage`](lineage.md) | emit OpenLineage events durably to a directory or S3 prefix, or list, show and step the applied lineage imports |
 | [`rflow catalog`](catalog.md) | inspect or publish exact retained catalog evidence |
 
-## Owner-provisioned routes
+## Earlier implementation
 
-Each of these commands operates one route that its own profile, workspace or registry prepares, outside a project. `rflow check` is not a project's asset check: use a task's `checks=` for those.
+These commands belong to an earlier implementation that is being moved to the execution engine. Each works on a profile, workspace or registry of its own, outside a project, and does not combine with project targets. \[Feature status\](../feature-status.md) names what to use instead. `rflow check` is not a project's asset check: use a task's `checks=` for those.
 
 | Command | Summary |
 | --- | --- |

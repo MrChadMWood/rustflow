@@ -189,7 +189,7 @@ source or the command arguments are invalid.
 `@task(retry={"delay_ms": 250})` allows one retry after a fixed delay. The
 delay must be an integer from 1 through 2592000000 milliseconds (30 days);
 `max_retries`, `backoff`, `max_delay_ms` and `jitter` are described in
-[Retry failed tasks](../runbooks/retry.md#allow-more-retries-longer-delays-and-jitter). The decorator also
+[Retry failed tasks](../guides/run/retry.md#allow-more-retries-longer-delays-and-jitter). The decorator also
 accepts `inputs={...}` and `after=[...]` alongside `retry`. For example, this
 read-only task can try again if its input file is not yet present:
 
@@ -332,7 +332,7 @@ report without source or CAS access.
   top level runs in every attempt, and a module beside the flow file is
   not importable: only that one file is stored. Install helper code or put
   it on `PYTHONPATH` for the worker; see
-  [Lay out the directory](../runbooks/projects.md#lay-out-the-directory).
+  [Lay out the directory](../guides/automate/projects.md#lay-out-the-directory).
   Relative imports stay refused for the same reason.
 - The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
   (specialized routes such as named returns, once,

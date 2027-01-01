@@ -16,6 +16,12 @@ from html.parser import HTMLParser
 from tempfile import mkdtemp
 from urllib.parse import unquote, urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import feature_status
+finally:
+    sys.path.pop(0)
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_ROOT = (
     Path(os.environ["RUSTFLOW_DOCS_OUTPUT_ROOT"]).expanduser().resolve()
@@ -24,36 +30,53 @@ OUTPUT_ROOT = (
 )
 PUBLIC_PAGES = {
     "Home": "index.md",
-    "Why RustFlow": "get-started/why.md",
-    "Install": "get-started/install.md",
-    "Choose what to install": "get-started/choose-what-to-install.md",
-    "Concepts": "get-started/concepts.md",
-    "Run and continue your first workflow": "tutorials/first-workflow.md",
-    "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
-    "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
-    "Write Python tasks": "runbooks/local-python-tasks.md",
-    "Pass values and store them": "runbooks/values-and-storage.md",
-    "Author a DAG in YAML": "runbooks/yaml-dag.md",
-    "Declare asset roles": "runbooks/asset-roles.md",
-    "Control task order": "runbooks/control-dag.md",
-    "Resume a run": "runbooks/resume.md",
-    "Retry failed tasks": "runbooks/retry.md",
-    "Resolve a held task": "runbooks/held-task.md",
-    "Start an external job and wait for it": "runbooks/external-jobs.md",
-    "Rerun selected tasks": "runbooks/rerun.md",
-    "Cancel work": "runbooks/cancel.md",
-    "Run workers on a shared deployment": "runbooks/shared-deployments.md",
-    "Lay out a project": "runbooks/projects.md",
-    "Set up a first project target": "runbooks/first-target.md",
-    "Keep and remove old runs, values and artifacts": "runbooks/retention.md",
-    "Run flows on a schedule": "runbooks/schedules.md",
-    "Partition assets": "runbooks/partitions.md",
-    "Load each new version once": "runbooks/consumers.md",
-    "Project file": "formats/project-file.md",
-    "Project plan file": "formats/project-plan.md",
+    "Why RustFlow": "learn/why.md",
+    "Install": "learn/install.md",
+    "Choose what to install": "learn/choose-what-to-install.md",
+    "Concepts": "concepts/index.md",
+    "How a run executes": "concepts/execution.md",
+    "SQLite and PostgreSQL": "concepts/stores.md",
+    "Loss, holds and recovery": "concepts/recovery.md",
+    "Exit statuses": "reference/exit-status.md",
+    "What RustFlow guarantees": "concepts/guarantees.md",
+    "Trade-offs and when not to use RustFlow": "concepts/trade-offs.md",
+    "Performance": "concepts/performance.md",
+    "Tutorial": "learn/tutorial/index.md",
+    "1. Your first flow": "learn/tutorial/first-flow.md",
+    "2. Stop and continue": "learn/tutorial/stop-and-continue.md",
+    "3. Pass values between tasks": "learn/tutorial/values.md",
+    "4. When a task fails": "learn/tutorial/failure.md",
+    "5. When a runner disappears": "learn/tutorial/held.md",
+    "6. Describe your data": "learn/tutorial/assets.md",
+    "7. Make it a project": "learn/tutorial/project.md",
+    "8. Run it on a schedule": "learn/tutorial/schedule.md",
+    "9. Backfill past dates": "learn/tutorial/backfill.md",
+    "10. Share the work": "learn/tutorial/shared.md",
+    "11. See what happened": "learn/tutorial/observe.md",
+    "Download World Bank data and write a CSV": "learn/examples/world-bank-etl.md",
+    "Build an asset pipeline in YAML": "learn/examples/yaml-assets.md",
+    "Write Python tasks": "guides/author/tasks.md",
+    "Pass values and store them": "guides/author/values.md",
+    "Author a DAG in YAML": "guides/author/yaml.md",
+    "Declare asset roles": "guides/data/asset-roles.md",
+    "Control task order": "guides/author/order.md",
+    "Resume a run": "guides/run/resume.md",
+    "Retry failed tasks": "guides/run/retry.md",
+    "Resolve a held task": "guides/run/held-task.md",
+    "Start an external job and wait for it": "guides/run/external-jobs.md",
+    "Rerun selected tasks": "guides/run/rerun.md",
+    "Cancel work": "guides/run/cancel.md",
+    "Run workers on a shared deployment": "guides/deploy/shared-deployment.md",
+    "Lay out a project": "guides/automate/projects.md",
+    "Set up a first project target": "guides/deploy/scheduled-command.md",
+    "Keep and remove old runs, values and artifacts": "guides/deploy/retention.md",
+    "Run flows on a schedule": "guides/automate/schedules.md",
+    "Partition assets": "guides/data/partitions.md",
+    "Load each new version once": "guides/data/consumers.md",
+    "Project file": "reference/project-file.md",
+    "Project plan file": "reference/project-plan.md",
     "Glossary": "reference/glossary.md",
-    "Compare with other tools": "compare.md",
-    "Roadmap": "roadmap.md",
+    "Compare with other tools": "about/compare.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
     "SDK and integrations": "adr/sdk-first.md",
@@ -71,59 +94,112 @@ PUBLIC_ASSETS = (
     "screenshots/catalog-asset-roles.png",
     "stylesheets/extra.css",
 )
-# Top-level navigation tabs and the public pages under each, in order. Every
-# public page appears in exactly one section; GENERATED marks where the
-# generated reference pages go.
+# Top-level navigation tabs and the public pages under each, in order. A
+# (group, pages) entry is a titled sidebar group. Every public page appears
+# exactly once; GENERATED marks where the generated reference pages go.
 GENERATED = None
 NAV_SECTIONS = {
     "Home": ["index.md"],
-    "Get started": [
-        "get-started/why.md",
-        "compare.md",
-        "get-started/install.md",
-        "get-started/choose-what-to-install.md",
-        "get-started/concepts.md",
-        "tutorials/first-workflow.md",
-        "tutorials/world-bank-etl.md",
-        "tutorials/yaml-assets.md",
+    "Learn": [
+        ("Start", [
+            "learn/why.md",
+            "learn/install.md",
+            "learn/choose-what-to-install.md",
+        ]),
+        ("Tutorial", [
+            "learn/tutorial/index.md",
+            "learn/tutorial/first-flow.md",
+            "learn/tutorial/stop-and-continue.md",
+            "learn/tutorial/values.md",
+            "learn/tutorial/failure.md",
+            "learn/tutorial/held.md",
+            "learn/tutorial/assets.md",
+            "learn/tutorial/project.md",
+            "learn/tutorial/schedule.md",
+            "learn/tutorial/backfill.md",
+            "learn/tutorial/shared.md",
+            "learn/tutorial/observe.md",
+        ]),
+        ("Worked examples", [
+            "learn/examples/world-bank-etl.md",
+            "learn/examples/yaml-assets.md",
+        ]),
     ],
     "Guides": [
-        "runbooks/local-python-tasks.md",
-        "runbooks/values-and-storage.md",
-        "runbooks/yaml-dag.md",
-        "runbooks/asset-roles.md",
-        "runbooks/control-dag.md",
-        "runbooks/resume.md",
-        "runbooks/retry.md",
-        "runbooks/held-task.md",
-        "runbooks/external-jobs.md",
-        "runbooks/rerun.md",
-        "runbooks/cancel.md",
-        "runbooks/shared-deployments.md",
-        "runbooks/projects.md",
-        "runbooks/first-target.md",
-        "runbooks/retention.md",
-        "runbooks/schedules.md",
-        "runbooks/partitions.md",
-        "runbooks/consumers.md",
+        ("Author", [
+            "guides/author/tasks.md",
+            "guides/author/values.md",
+            "guides/author/yaml.md",
+            "guides/author/order.md",
+        ]),
+        ("Data", [
+            "guides/data/asset-roles.md",
+            "guides/data/partitions.md",
+            "guides/data/consumers.md",
+        ]),
+        ("Run and recover", [
+            "guides/run/resume.md",
+            "guides/run/retry.md",
+            "guides/run/rerun.md",
+            "guides/run/cancel.md",
+            "guides/run/held-task.md",
+            "guides/run/external-jobs.md",
+        ]),
+        ("Automate", [
+            "guides/automate/projects.md",
+            "guides/automate/schedules.md",
+        ]),
+        ("Deploy and operate", [
+            "guides/deploy/scheduled-command.md",
+            "guides/deploy/shared-deployment.md",
+            "guides/deploy/retention.md",
+        ]),
+    ],
+    "Concepts": [
+        ("How it works", [
+            "concepts/index.md",
+            "concepts/execution.md",
+            "concepts/stores.md",
+        ]),
+        ("Guarantees", [
+            "concepts/guarantees.md",
+            "concepts/recovery.md",
+        ]),
+        ("Choosing RustFlow", [
+            "concepts/trade-offs.md",
+            "concepts/performance.md",
+        ]),
     ],
     "Reference": [
         GENERATED,
-        "formats/project-file.md",
-        "formats/project-plan.md",
+        ("Files", [
+            "reference/project-file.md",
+            "reference/project-plan.md",
+        ]),
+        "reference/exit-status.md",
         "reference/glossary.md",
     ],
-    "Project": [
-        "roadmap.md",
-        "development/build-and-test.md",
-        "architecture/engine.md",
-        "adr/sdk-first.md",
-        "adr/native-acceptance.md",
-        "adr/operational-profiles.md",
-        "adr/lifecycle-authority.md",
-        "adr/identity-and-compatibility.md",
+    "About": [
+        "about/compare.md",
+        ("Contributing", [
+            "development/build-and-test.md",
+            "architecture/engine.md",
+            "adr/sdk-first.md",
+            "adr/native-acceptance.md",
+            "adr/operational-profiles.md",
+            "adr/lifecycle-authority.md",
+            "adr/identity-and-compatibility.md",
+        ]),
     ],
 }
+
+
+def section_pages(section):
+    """The pages of one navigation tab, groups flattened, in order."""
+    return [page for entry in NAV_SECTIONS[section] if entry is not GENERATED
+            for page in (entry[1] if isinstance(entry, tuple) else [entry])]
+
+
 SNIPPET = re.compile(r'^[ \t]*-+8<-+[ \t]+"([^"\n]+)"[ \t]*$', re.MULTILINE)
 
 
@@ -157,8 +233,8 @@ REFUSALS = "docs/reference/refusals.tsv"
 # minor versions. One pinned interpreter keeps the committed text stable.
 CLI_PYTHON = "python3.14"
 LIMIT_MEANINGS = {
-    "artifact_bytes": "Largest byte artifact of the older route (mapped "
-    "windows and `--artifact-root` byte results), in bytes.",
+    "artifact_bytes": "Largest byte artifact of the earlier implementation "
+    "(mapped windows and `--artifact-root` byte results), in bytes.",
     "asset_checks": "Declared asset checks of one task.",
     "assets_per_task": "Declared assets of one `rflow run` or `rflow materialize` task.",
     "codec_source_files": "Source files hashed for one pinned "
@@ -166,7 +242,7 @@ LIMIT_MEANINGS = {
     "keyed_child_bytes": "Largest keyed-children result of one task, in bytes.",
     "keyed_children": "Children one keyed-children result may name (its rows).",
     "materialization_assets": "Declared assets of one task materialized on "
-    "the older route (mapped windows).",
+    "the earlier implementation (mapped windows).",
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
@@ -181,9 +257,9 @@ LIMIT_MEANINGS = {
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
     "route_task_inputs": "Data inputs, and distinct predecessor tasks, of one task "
-    "on an older route: approved PostgreSQL runs and capture links.",
-    "route_tasks": "Tasks of one plan on the specialized routes that read "
-    "their whole graph per attempt: named returns, "
+    "on the earlier implementation: approved PostgreSQL runs and capture links.",
+    "route_tasks": "Tasks of one plan of the earlier implementation's forms "
+    "that read their whole graph per attempt: named returns, "
     "once-only scopes, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
@@ -321,14 +397,14 @@ def summary_line(text):
 # Guides an entry of the SDK reference links to after its docstring
 # (docstrings render as literal prose, so a link lives here).
 SDK_GUIDES = {
-    "defer": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
-    "run_context": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
-    "recovery": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
+    "defer": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
+    "run_context": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
+    "recovery": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
 }
 
 
-# `rflow.local.__all__` by purpose, in the order a workflow uses it. An
-# exported name not listed here appears under "Other exported names".
+# `rflow.local.__all__` by purpose, in the order a workflow uses it. Every
+# exported name belongs to one group.
 SDK_GROUPS = (
     (
         "Author tasks",
@@ -340,11 +416,60 @@ SDK_GROUPS = (
             "RetryTask",
             "Throttled",
             "limit",
-            "AssetResult",
-            "COMPLETED_EMPTY",
         ),
     ),
-    ("Declare asset roles", ("asset", "AssetView", "Uses", "UndeclaredRole")),
+    (
+        "Declare assets and roles",
+        (
+            "asset",
+            "AssetResult",
+            "COMPLETED_EMPTY",
+            "AssetView",
+            "Uses",
+            "UndeclaredRole",
+            "AssetData",
+        ),
+    ),
+    (
+        "Partition assets",
+        (
+            "daily",
+            "hourly",
+            "weekly",
+            "monthly",
+            "static",
+            "dynamic",
+            "multi",
+            "dimensions",
+            "partition_keys",
+            "partition_window",
+            "window",
+            "EMPTY",
+            "Partitions",
+            "Slices",
+        ),
+    ),
+    (
+        "Capture sources and load each version once",
+        (
+            "source",
+            "Source",
+            "Batch",
+            "Batches",
+            "latest",
+            "UNCHANGED",
+            "PortMapping",
+            "stream",
+            "streams",
+            "pass_unit",
+            "set_stream_start",
+        ),
+    ),
+    (
+        "Automate: sensors and recovery rules",
+        ("sensor", "RunRequest", "Evaluation", "recovery", "Recovery", "decisions", "Hold",
+         "REPEAT_RISK"),
+    ),
     ("Check a plan", ("plan", "list_tasks", "limits", "environment")),
     (
         "Run and inspect",
@@ -367,11 +492,21 @@ SDK_GROUPS = (
         (
             "materialize",
             "inspect_materialization",
+            "restore_artifact",
             "restore_materialization_artifact",
         ),
     ),
     (
-        "Operate deployments",
+        "Restore a deployment",
+        ("recovery_status", "recovery_copy", "recovery_validate", "recovery_activate",
+         "recovery_deactivate"),
+    ),
+    (
+        "Errors",
+        ("PlanRefused", "LocalCommandError", "LocalRunIncomplete", "AssetYamlError"),
+    ),
+    (
+        "Earlier implementation: approved runs",
         (
             "provision_postgres",
             "submit_run",
@@ -380,21 +515,6 @@ SDK_GROUPS = (
             "approved_runs",
             "work_approved_runs",
         ),
-    ),
-    (
-        "Recover",
-        (
-            "restore_artifact",
-            "recovery_status",
-            "recovery_deactivate",
-            "recovery_copy",
-            "recovery_validate",
-            "recovery_activate",
-        ),
-    ),
-    (
-        "Errors",
-        ("LocalCommandError", "LocalRunIncomplete", "PlanRefused", "AssetYamlError"),
     ),
 )
 
@@ -520,7 +640,7 @@ def sdk_reference(root):
         )
     groups = [(title, [name for name in names]) for title, names in SDK_GROUPS]
     if rest := [name for name in exports if name not in grouped]:
-        groups.append(("Other exported names", rest))
+        raise ValueError(f"name the SDK_GROUPS group of each rflow.local export: {rest}")
     if others:
         groups.append(("Other public definitions", others))
 
@@ -651,7 +771,7 @@ CLI_GROUPS = (
     ("Recover", ("recovery", "restore")),
     ("History, lineage and catalog", ("history", "lineage", "catalog")),
     (
-        "Owner-provisioned routes",
+        "Earlier implementation",
         ("capture", "observation", "mapped", "check"),
     ),
 )
@@ -662,10 +782,13 @@ CLI_GROUP_NOTES = {
         "`schedules:` and `triggers:` of `rflow_project.yml`, the `@sensor` "
         "functions of its flows, backfill campaigns and partition domains."
     ),
-    "Owner-provisioned routes": (
-        "Each of these commands operates one route that its own profile, "
-        "workspace or registry prepares, outside a project. `rflow check` is "
-        "not a project's asset check: use a task's `checks=` for those."
+    "Earlier implementation": (
+        "These commands belong to an earlier implementation that is being "
+        "moved to the execution engine. Each works on a profile, workspace or "
+        "registry of its own, outside a project, and does not combine with "
+        "project targets. [Feature status](../feature-status.md) names what "
+        "to use instead. `rflow check` is not a project's asset check: use a "
+        "task's `checks=` for those."
     ),
 }
 
@@ -1132,12 +1255,34 @@ def runtime_errors_reference(root):
 # Generated reference pages, committed under docs/ and rebuilt by
 # `public_docs.py generate`. A renderer returns one page's text, or a
 # (pages, nav) pair for a directory of pages.
+LEGACY_FACETS_SOURCE = "crates/flow-cli/src/bin/local_preview/engine.rs"
+
+
+def feature_facts(root):
+    return feature_status.gather(
+        root, cli_help=cli_help, cli_groups=CLI_GROUPS, public_pages=PUBLIC_PAGES.values(),
+        legacy_facets_source=LEGACY_FACETS_SOURCE)
+
+
+def feature_status_reference(root):
+    """The feature status page; refuses declarations that disagree with the product."""
+    declarations = feature_status.load(root)
+    facts = feature_facts(root)
+    found = feature_status.problems(declarations, facts)
+    if found:
+        raise ValueError(
+            f"{feature_status.DECLARATIONS} and the product disagree:\n  " + "\n  ".join(found))
+    titles = {page: title for title, page in PUBLIC_PAGES.items()}
+    return feature_status.render(declarations, facts, titles)
+
+
 GENERATED_PAGES = {
     "Python SDK (rflow.local)": ("reference/python-sdk.md", sdk_reference),
     "Command line (flow)": (CLI_DIR, cli_reference),
     "Limits": ("reference/limits.md", limits_reference),
     "Diagnostics and refusals": ("reference/diagnostics.md", diagnostics_reference),
     "Runtime errors": ("reference/runtime-errors.md", runtime_errors_reference),
+    "Feature status": (feature_status.PAGE, feature_status_reference),
 }
 
 
@@ -1162,9 +1307,6 @@ def declared_lanes_region(interpreters):
         )
 
     return render
-
-
-LEGACY_FACETS_SOURCE = "crates/flow-cli/src/bin/local_preview/engine.rs"
 
 
 def legacy_facets_region(root):
@@ -1752,8 +1894,8 @@ def site_nav(reference_nav):
                 items.append((group, [(titles[member], member) for member in members]))
             else:
                 items.append((titles[page], page))
-        # A section of one page, such as Home, is a plain tab.
-        nav.append(items[0] if len(items) == 1 else (section, items))
+        # Home is a plain tab; every other tab keeps its name with one page.
+        nav.append(items[0] if section == "Home" else (section, items))
     return nav
 
 

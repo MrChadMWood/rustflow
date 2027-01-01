@@ -437,7 +437,7 @@ owner-private when absent (its parent must exist).
 `ARCHIVE` may instead be `s3://BUCKET[/PREFIX]` with `--object-store FILE`
 (the owner-private S3 store configuration, as for artifacts: endpoint and
 keys), or the applied `s3://` history destination
-([project file](project-file.md#destinations)). The archive's names are then
+([project file](../reference/project-file.md#destinations)). The archive's names are then
 keys under the prefix with the same bytes. Each object is placed once with a
 conditional `PUT` (`If-None-Match: *`) and never replaced; an object already
 there is read and must hold the same bytes, else `HISTORY_BATCH_DIVERGED`
@@ -887,7 +887,7 @@ A destination may instead be an S3 bucket and key prefix: `--to
 s3://BUCKET[/PREFIX] --object-store FILE` (the owner-private S3 store
 configuration, as for artifacts, supplies the endpoint and keys; the URL
 supplies the bucket and prefix), or an applied `s3://` lineage destination
-([project file](project-file.md#destinations)). The batch's two objects are
+([project file](../reference/project-file.md#destinations)). The batch's two objects are
 `PREFIX/segments/NAME.ndjson` and `PREFIX/manifests/NAME.json`, with the same
 bytes as the files. Each is placed with a conditional `PUT` (`If-None-Match:
 *`) that never replaces an object: when the name is taken, the object there
@@ -939,7 +939,7 @@ lists the destination, as for a directory.
 OpenLineage records of the applied `lineage.imports` (design in
 [capture-consumption.md](../architecture/capture-consumption.md);
 operation in the
-[runbook](../runbooks/shared-deployments.md#import-openlineage-events)).
+[runbook](../guides/deploy/shared-deployment.md#import-openlineage-events)).
 Each prints one JSON document:
 
 - `list`: per import `{name, applied, location, read_location, objects,

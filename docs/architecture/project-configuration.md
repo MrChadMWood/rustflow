@@ -2,7 +2,7 @@
 
 Part of the [initial-release scope](initial-release.md), "Project configuration,
 data lifecycle and worker roles (24 December 2026)". The user reference is
-[docs/formats/project-file.md](../formats/project-file.md).
+[docs/formats/project-file.md](../reference/project-file.md).
 
 ## PC-01 project file and effective configuration
 
@@ -112,7 +112,7 @@ one step of its loop (PC-11).
 
 `rflow project plan --target T --out FILE [--json] [--detailed-exitcode]`
 compares the project with the target's deployment and writes a deterministic
-`rflow.project-plan/1` document ([format](../formats/project-plan.md)):
+`rflow.project-plan/1` document ([format](../reference/project-plan.md)):
 every flow and resource with its action (`create`, `update` or `none`),
 every effective value with its origin and source, `before` and `after` for a
 changed value, the backend base (incarnation, project generation, policy
@@ -614,7 +614,7 @@ include.
 
 The applied `retention_policy` resource `runs` decides which finished runs
 are removed; the operator guide is
-[docs/runbooks/retention.md](../runbooks/retention.md) and the code is
+[docs/runbooks/retention.md](../guides/deploy/retention.md) and the code is
 `flow_engine::retention`. Only explicitly set rules count, and they are a
 union: a run stays while `runs.keep-for`, `runs.keep-last` (newest finished
 runs of the same registered flow, or of the same plan revision for runs
@@ -909,7 +909,7 @@ schedules list` and `show` read them, and `pause`, `resume` and `skip` are
 the operator's actions on them (Operations, below). Evaluating
 the rows (ticks, requests, dispatch) is AU-02's (Schedule ticks and
 dispatch, above). The fields, defaults and rules are in
-[the project-file reference](../formats/project-file.md#schedules).
+[the project-file reference](../reference/project-file.md#schedules).
 
 Desired state. `rflow._project` resolves each schedule's fields with
 origin and source (`SCHEDULE_FIELDS`) and validates them: `flow` names a
@@ -1036,7 +1036,7 @@ the plan pins it (`flow-local schedule-ticks`, `project::preview`), in UTC
 and the schedule's timezone with gap and fold marks; JSON adds
 `next_ticks`.
 
-The schedules runbook is [`docs/runbooks/schedules.md`](../runbooks/schedules.md).
+The schedules runbook is [`docs/runbooks/schedules.md`](../guides/automate/schedules.md).
 
 ## PC-11 triggers: conditions over runs, assets and slices (AU-06)
 
@@ -1044,7 +1044,7 @@ AU-06 part a makes `triggers.NAME` a project resource
 (its own section, not a `schedules:` field) and evaluates it on the
 automation pass, in store format 216 (no format change). The fields and
 the condition grammar are in
-[the project-file reference](../formats/project-file.md#triggers).
+[the project-file reference](../reference/project-file.md#triggers).
 
 Desired state. `rflow._project` resolves `TRIGGER_FIELDS` with origin and
 source and checks the grammar (`CONDITION_INVALID` with file and line: scopes,
@@ -1756,7 +1756,7 @@ create, update, retire, reactivate and adopt `partition_domain` rows,
 `Engine::change_membership` adds and retires a dynamic domain's keys, and
 `rflow partitions list|show|add|retire` read and change them. The fields
 and rules are in [the project-file
-reference](../formats/project-file.md#partition-domains).
+reference](../reference/project-file.md#partition-domains).
 
 Desired state. `rflow._project` resolves `partitions.NAME` (`kind`
 `dynamic` or `static`, a static domain's `keys`) and

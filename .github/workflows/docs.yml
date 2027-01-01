@@ -1,0 +1,76 @@
+# Build the documentation site on every pull request and on main: generated
+# pages must be current, every link must resolve, and the docs unit tests
+# must pass. Publishing to GitHub Pages is a separate job that only a person
+# starts (Actions, "Docs", "Run workflow").
+name: Docs
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RUSTFLOW_DOCS_OUTPUT_ROOT: ${{ runner.temp }}/rustflow-docs
+    steps:
+      - uses: actions/checkout@v4
+      # The docs tools run on 3.13; the command-line reference is generated
+      # with python3.14, whose argparse lays out --help as the pages show it.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.14
+            3.13
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Install the docs tools
+        run: >
+          UV_PROJECT_ENVIRONMENT="$RUSTFLOW_DOCS_OUTPUT_ROOT/docs-env"
+          uv sync --locked --no-python-downloads --python 3.13 --only-group docs
+      - name: Build the site (generated pages current, strict, links checked)
+        id: site
+        run: |
+          site=$("$RUSTFLOW_DOCS_OUTPUT_ROOT/docs-env/bin/python" -B tools/public_docs.py build \
+            --output "$RUSTFLOW_DOCS_OUTPUT_ROOT/site")
+          echo "path=$site" >> "$GITHUB_OUTPUT"
+      - name: Test the site build
+        run: >
+          "$RUSTFLOW_DOCS_OUTPUT_ROOT/docs-env/bin/python" -B -m unittest tools.docs_site.tests
+      - name: Test navigation, generated pages and page examples
+        run: >
+          PYTHONPATH=.:tools/tests:python python3.14 -B -m unittest
+          tools.tests.test_docs_navigation
+          tools.tests.test_generated_docs
+          tools.tests.test_docs_inline_examples
+          tools.tests.test_docs_project_file
+      - uses: actions/configure-pages@v5
+        if: github.event_name == 'workflow_dispatch'
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ steps.site.outputs.path }}
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

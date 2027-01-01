@@ -36,7 +36,7 @@ earlier path keep that path and its fixed-run, fresh-store rules. The
 workspace catalog exports (`rflow catalog export-workspace` and
 `export-workspace-postgres`) read engine and earlier-path deployments together
 into one catalog.
-[Shared deployments](../runbooks/shared-deployments.md) put one
+[Shared deployments](../guides/deploy/shared-deployment.md) put one
 engine deployment in one PostgreSQL schema reached over a Unix socket or
 verified TLS: `rflow deploy init|status|submit|inspect` operate it and
 `rflow worker` processes on several nodes register their measured capability,

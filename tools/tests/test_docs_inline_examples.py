@@ -18,9 +18,8 @@ from tutorial_examples import page_files  # noqa: E402
 
 EXAMPLE = ROOT / "examples/tutorials/first-workflow"
 PAGES = {
-    ("docs/tutorials/first-workflow.md", None): ("orders.csv", "orders.py"),
-    ("docs/get-started/why.md", None): ("orders.py",),
-    ("docs/compare.md", "RustFlow"): ("orders.py",),
+    ("docs/learn/why.md", None): ("orders.py",),
+    ("docs/about/compare.md", "RustFlow"): ("orders.py",),
 }
 
 
@@ -38,7 +37,7 @@ class InlineExamples(unittest.TestCase):
                     )
 
     def test_a_changed_page_is_noticed(self):
-        page = ROOT / "docs/get-started/why.md"
+        page = ROOT / "docs/learn/why.md"
         text = page.read_text(encoding="utf-8").replace('db="orders.sqlite"', 'db="other.sqlite"')
         self.assertNotEqual(text, page.read_text(encoding="utf-8"))
         changed = Path(self.enterContext(tempfile.TemporaryDirectory())) / "why.md"
