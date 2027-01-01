@@ -70,8 +70,9 @@ disposable socket-only PostgreSQL 16.4 deployment. Through the installed
    materialized) explains its run ``a20`` as ``waiting`` until ``approve``
    runs, then requests it; ``rflow triggers resume --catch-up latest``
    requests only the newest run of A finished while paused, ``all`` every
-   one; a partition key in a leaf, a run predicate on the trigger's own
-   flow and an unknown run state are refused at plan with
+   one; a partition key in a leaf, slices beside a run predicate, a run
+   predicate on the trigger's own flow and an unknown run state are refused
+   at plan with
    ``CONDITION_INVALID`` and the project file's line; ``ghost`` removed
    under ``schedules: {on-missing: warn}`` is planned ``retire`` and
    retired;
@@ -275,6 +276,8 @@ def sign():
 # Plan refusals: each replaces the condition of after-extract.
 REFUSED = (
     ("a partition key", "{asset: 'sales:fx', is: updated, partition: '2026-12-01'}"),
+    ("slices beside a run predicate", "{all: [{run: extract, is: succeeded}, "
+     "{asset: 'sales:report', is: missing, partitions: all}]}"),
     ("a run predicate on its own flow", "{run: load, is: succeeded}"),
     ("an unknown run state", "{run: extract, is: started}"),
 )

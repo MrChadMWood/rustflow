@@ -99,6 +99,17 @@ the installed ``rflow``, ``rflow project`` and ``rflow worker`` only:
    and ``keeper``'s requests, members, evaluations and rows, and none of
    ``live``'s or ``early``'s requests.
 
+7. (R32-AU10-5) a held write scope blocks a policy member like any run: the
+   flow ``vault`` declares the once-only target ``wh:vault``; a manual run
+   of it loses its worker inside the body and is held with the scope's
+   reservation held. A schedule ``vaultd`` from ``T-2d`` (``catchup:
+   latest``) with ``lookback: 2d`` is then applied: the policy's backfill
+   members and the scheduled tick's run start no body through idle
+   workers, and ``tasks explain`` gives each ``scope_reserved`` held by the
+   manual run. After ``authorise-repeat`` the manual run's body runs once
+   more and succeeds; its once admission keeps the others waiting
+   (``once_admitted``).
+
 Step 1 also creates ``rflow backfills create orders --reprocess failed``,
 which alone runs the failed member ``T-3d`` again (R32-AU10-2), and
 repairs that member once its tick loads (``rflow backfills repair``):
@@ -978,6 +989,77 @@ def ended(case):
           "evaluations and row once their runs were gone")
 
 
+
+# A once-only target; only an attempt that starts while STALL exists stalls.
+VAULT = """\
+import time
+from pathlib import Path
+
+from rflow.local import task
+
+STALL = Path({stall!r})
+MARKER = Path({marker!r})
+BODIES = Path({bodies!r})
+
+
+@task(once={{"asset": "wh:vault"}})
+def store():
+    with BODIES.open("a", encoding="utf-8") as bodies:
+        bodies.write("store\\n")
+    if STALL.exists():
+        MARKER.write_text("started")
+        while True:
+            time.sleep(1)
+    return 1
+"""
+
+
+def scoped(case):
+    """Step 7 (R32-AU10-5): a policy member waits on a held scope."""
+    t = case.t
+    marker, stall = case.root / "vault.started", case.root / "vault.stall"
+    bodies = case.root / "vault.bodies"
+    case.flow_file("vault", VAULT.format(stall=str(stall), marker=str(marker),
+                                         bodies=str(bodies)))
+    case.apply()
+    stall.write_text("")
+    case.flow("deploy", "submit", "--flow", "vault", "--run-id", "vault-manual")
+    hold = case.lose("vault-manual", "store", marker, stall, "vault-doomed")
+    project(case, ledger=True, extra=(
+        f"  vaultd:\n    flow: vault\n    every: 1d\n    start: '{instant(t - 2 * DAY)}'\n"
+        "    catchup: latest\n",
+        "    vault:\n      backfill:\n        lookback: 2d\n"))
+    case.apply()
+    Worker(case, "vault-idle", "--idle-exit", "15").exited()
+    require(bodies.read_text().count("store") == 1, "a body ran past the held scope")
+    found = [b for b in policy_backfills(case) if b["started_by"] == "policy vaultd.fill"]
+    require(len(found) == 1, f"policy backfills: {policy_backfills(case)}")
+    members = [r["run"] for r in case.show(found[0]["name"])["requests"] if r["run"]]
+    ticks = [r["run"] for r in case.flow("schedules", "show", "vaultd", "--json")["requests"]
+             if r["run"]]
+    waiting = members + ticks
+    require(members and ticks and case.count("run", "flow = 'vault'") == 1 + len(waiting),
+            f"vault runs: members {members}, ticks {ticks}")
+    for run in waiting:
+        state = inspect(case, run)["tasks"]["store"]["state"]
+        require(state == "ready", f"{run}: store is {state}")
+    for run, waits in case.waits(waiting, "store", "vault-explain").items():
+        require(all(w["reason"] == "scope_reserved" and w["held"] and w["run"] == "vault-manual"
+                    for w in waits), f"{run}: {waits}")
+    # Only the resolution releases the hold; the once admission then stays.
+    case.flow("recovery", "resolve", "--run", "vault-manual", "--task", "store",
+              "--epoch", str(hold["epoch"]), "--action", "authorise-repeat",
+              "--risk", "possible_overlap_and_duplicate_effects", "--actor", "operator",
+              "--explanation", "the killed store wrote nothing to the vault")
+    Worker(case, "vault-resolved", "--idle-exit", "15").exited()
+    require(inspect(case, "vault-manual")["state"] == "succeeded", "the manual run did not end")
+    for run, waits in case.waits(waiting, "store", "vault-once").items():
+        require(all(w["reason"] == "once_admitted" and w["run"] == "vault-manual"
+                    for w in waits), f"once admitted: {run} {waits}")
+    require(bodies.read_text().count("store") == 2, f"bodies: {bodies.read_text()}")
+    print(f"scoped: the held wh:vault scope blocked the policy members {members} and the tick "
+          f"{ticks}; after authorise-repeat the manual run completed and they wait once_admitted")
+
 def run(journey, postgres):
     case = Case(journey, postgres, "policy")
     case.t = int(time.time()) // DAY * DAY
@@ -988,6 +1070,7 @@ def run(journey, postgres):
         multi(case)
         ticks(case)
         ended(case)
+        scoped(case)
     finally:
         case.stop_all()
 

@@ -526,6 +526,11 @@ UNBOUND_LANES = {
         'check a source-side Definition handoff and exact recovery on a stock wheel',
     'installed/daily_backfill_campaign':
         'exercise the normal installed UTC campaign and exact destination recovery',
+    # The hold-bypass case binds the engine's held once scope (engine_once
+    # and engine_backfill_hold); the frozen campaign route's held-apply
+    # refusals remain a supporting proof while that route is in the tree.
+    'installed/daily_backfill_held_bypass':
+        'refuse every campaign over a held UTC campaign apply and settle it only by its receipt',
     'installed/ordinary_capture_declaration':
         'verify an installed Python capture declaration and original receipt after restart',
     'installed/ordinary_landing_schema':

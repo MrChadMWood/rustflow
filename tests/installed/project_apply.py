@@ -31,10 +31,10 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
 9. ``rflow deploy submit --flow NAME`` works from an empty directory;
 10. no plan file holds a password or an environment value;
 11. after ``maintenance.strict`` and a worker profile are applied, a worker
-    with the default roles claims no maintenance job and ``workers inspect``
-    says why; ``rflow worker --profile-name`` starts from the applied
-    profile, an unknown name is refused and a flag that would widen the
-    profile is refused with ``WORKER_PROFILE_WIDENED``.
+    with the default roles claims no maintenance job, though one is due, and
+    ``workers inspect`` says why; ``rflow worker --profile-name`` starts
+    from the applied profile, an unknown name is refused and a flag that
+    would widen the profile is refused with ``WORKER_PROFILE_WIDENED``.
 """
 
 import argparse
@@ -372,8 +372,19 @@ def run(journey, postgres):
                     and action["action"] == "create" for action in joined["actions"]),
             f"profile plan: {changed(joined)}")
     case.apply(plan_h)
+
+    def jobs():
+        status = case.deploy("maintenance status", "maintenance", "status", "--json")
+        return {job["kind"]: job for job in status["jobs"]}
+
+    before = jobs()
+    require(any(job["due"] for job in before.values()), f"no maintenance job is due: {before}")
     event = case.worker()
     require(event["maintenance"] == [], f"a default worker under strict: {event}")
+    # A due job stays unclaimed: no job's epoch moved.
+    require({kind: job["epoch"] for kind, job in jobs().items()}
+            == {kind: job["epoch"] for kind, job in before.items()},
+            f"a default worker under strict claimed a job: {before} {jobs()}")
     inspected = case.deploy("inspect default", "workers", "inspect", event["incarnation"])
     require({kind["reason"]["code"] for kind in inspected["maintenance_kinds"]}
             == {"strict_requires_declared_role"}, f"strict: {inspected['maintenance_kinds']}")

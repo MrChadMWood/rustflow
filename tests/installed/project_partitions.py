@@ -15,11 +15,12 @@ deployment. Through the installed ``rflow``:
    order, an unknown domain is ``PARTITION_DOMAIN_UNKNOWN``, and planning
    again changes nothing;
 2. (PT05-2, S10) ``rflow partitions add customers`` adds keys as one new
-   revision and repeating it writes nothing; ``retire --reason`` retires a
-   key, recording the reason an earlier revision's listing shows, and
-   ``add`` reintroduces it; ``list --domain customers --revision N`` reads
-   each revision as it was, ``--after KEY`` pages; membership never
-   makes a plan change; a static domain's keys are
+   revision and repeating it writes nothing (the deployment dump is
+   unchanged); ``retire --reason`` retires a key, recording the reason an
+   earlier revision's listing shows, and ``add`` reintroduces it with a new
+   member row beside the retired one; ``list --domain customers --revision
+   N`` reads each revision as it was, ``--after KEY`` pages; membership
+   never makes a plan change; a static domain's keys are
    ``PARTITION_MEMBERSHIP_FIXED``, a never-added key ``PARTITION_KEY_UNKNOWN``
    and ``retire`` without ``--reason`` a usage error;
 3. (PT05-3) a changed static key list makes ``rflow run --target shared
@@ -176,6 +177,20 @@ class Case:
         require(self.dump() == before, f"{label}: a refused run wrote rows")
         return stderr
 
+    def members(self, key):
+        """(added_revision, retired_revision) of each ``customers`` row of `key`."""
+        statement = ("SELECT added_revision, retired_revision FROM {}partition_member "
+                     f"WHERE domain = 'customers' AND key = '{key}' ORDER BY added_revision")
+        if self.postgres:
+            out = self.journey.sql(self.database_name, statement.format(f"{SCHEMA}."))
+            return [tuple(int(v) if v else None for v in line.split("|"))
+                    for line in out.splitlines() if line]
+        connection = sqlite3.connect(self.database)
+        try:
+            return connection.execute(statement.format("")).fetchall()
+        finally:
+            connection.close()
+
     def dump(self):
         if self.postgres:
             return self.journey.command("pg_dump", [
@@ -221,15 +236,19 @@ def membership(case):
     added = case.partitions("add", "customers", "acme", "beta")
     require(added["changed"] and added["added"] == ["acme", "beta"]
             and added["domain"]["revision"] == 2, f"add: {added}")
+    before = case.dump()
     again = case.partitions("add", "customers", "acme", "beta")
     require(not again["changed"] and again["unchanged"] == ["acme", "beta"]
             and again["domain"]["revision"] == 2, f"replay: {again}")
+    require(case.dump() == before, "a repeated add wrote rows")
     retired = case.partitions("retire", "customers", "beta", "--reason", "churned")
     require(retired["retired"] == ["beta"] and retired["reason"] == "churned"
             and retired["domain"]["revision"] == 3, f"retire: {retired}")
     back = case.partitions("add", "customers", "beta", "gamma")
     require(back["reintroduced"] == ["beta"] and back["added"] == ["gamma"]
             and back["domain"]["revision"] == 4, f"reintroduce: {back}")
+    # The reintroduction is a new member row; the retired one stays as it was.
+    require(case.members("beta") == [(2, 3), (4, None)], f"beta rows: {case.members('beta')}")
     for revision, expected in ((2, ["acme", "beta"]), (3, ["acme"]),
                                (4, ["acme", "beta", "gamma"])):
         got = case.keys("--domain", "customers", "--revision", str(revision))
