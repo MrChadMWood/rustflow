@@ -11,6 +11,7 @@
 //!     description: One row per customer version.   # optional, descriptive only
 //!     owners: [team:crm, {name: user:jdoe, type: MAINTAINER}]
 //!     tags: [pii, {tier: gold}]
+//!     dataset: {namespace: "s3://lake", name: dim_customer/}   # optional
 //!   "sales:daily":
 //!     partitions: {daily: {timezone: America/New_York}}   # optional
 //!     start: 2024-01-01
@@ -24,8 +25,8 @@
 //! Passive: this reads declarations only. Which asset a binding names, and
 //! whether a used role is declared, is checked when the plan is lowered,
 //! where declarations from Python, YAML and an assets file meet. Every key
-//! of an asset entry is optional. `description`, `owners` and `tags` are
-//! reported as written; the SDK checks their shapes with the same function
+//! of an asset entry is optional. `description`, `owners`, `tags` and
+//! `dataset` are reported as written; the SDK checks their shapes with the same function
 //! that checks `asset(...)`, so both name the asset and the key alike.
 use crate::{
     Failure, Limits,
@@ -78,7 +79,7 @@ fn names<'a>(node: &'a Node, code: &'static str) -> Result<Vec<&'a str>, Error> 
 }
 
 /// The descriptive keys of an asset entry, reported as written.
-const METADATA: [&str; 3] = ["description", "owners", "tags"];
+const METADATA: [&str; 4] = ["description", "owners", "tags", "dataset"];
 
 /// The partition keys of an asset entry (R32-M4-01), reported as written:
 /// `partitions` (a domain such as `daily` or `{static: [us, eu]}`) and the
@@ -144,6 +145,7 @@ pub(crate) fn assets(node: &Node) -> Result<Map<String, Value>, Error> {
                 "description",
                 "owners",
                 "tags",
+                "dataset",
                 "order",
                 "partitions",
                 "start",
@@ -313,7 +315,7 @@ mod tests {
     #[test]
     fn descriptive_fields_are_reported_as_written_and_roles_are_optional() {
         let report = validate_assets_yaml(
-            "assets:\n  \"dw:orders\":\n    description: |\n      One row per order.\n    owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]\n    tags: [pii, {tier: gold}, 3]\n",
+            "assets:\n  \"dw:orders\":\n    description: |\n      One row per order.\n    owners: [team:sales, {name: user:jdoe, type: MAINTAINER}]\n    tags: [pii, {tier: gold}, 3]\n    dataset: {namespace: \"s3://lake\", name: orders/part-0.json}\n",
         )
         .unwrap();
         let report: Value = serde_json::from_str(&report).unwrap();
@@ -322,7 +324,8 @@ mod tests {
             json!({"roles": {}, "line": "2", "column": "3",
                    "description": "One row per order.\n",
                    "owners": ["team:sales", {"name": "user:jdoe", "type": "MAINTAINER"}],
-                   "tags": ["pii", {"tier": "gold"}, 3]})
+                   "tags": ["pii", {"tier": "gold"}, 3],
+                   "dataset": {"namespace": "s3://lake", "name": "orders/part-0.json"}})
         );
         // Without them, an entry reports what it did before.
         let report = validate_assets_yaml("assets:\n  \"dw:x\":\n    roles: {key: a}\n").unwrap();

@@ -156,6 +156,7 @@ LATEST_JOURNEYS = {
         "s3-lineage_emit_job", "postgres-s3-lineage_emit_job", "s3-history_export_job",
         "postgres-s3-history_export_job",
         "engine_assets", "postgres-engine_assets",
+        "physical_datasets", "postgres-physical_datasets",
         "engine_observed_schema", "postgres-engine_observed_schema",
     ),
     "run context": ("engine_run_context", "postgres-engine_run_context"),

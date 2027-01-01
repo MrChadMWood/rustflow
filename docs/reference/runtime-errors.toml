@@ -985,8 +985,8 @@ next = "Correct the asset declaration as the message says."
 
 [codes.INVALID_ASSET_METADATA]
 section = "declarations"
-when = "An asset's description or other metadata is not valid."
-next = "Correct the metadata field that the message names."
+when = "An asset's description or other metadata is not valid, or two assets of one plan name the same physical dataset."
+next = "Correct the metadata field that the message names, or give each asset its own dataset."
 
 [codes.INVALID_ASSET_BINDING]
 section = "declarations"

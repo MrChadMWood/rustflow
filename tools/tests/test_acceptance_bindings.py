@@ -346,6 +346,10 @@ _RETRY_ON = ('retry on named exception types (user feedback W11, decision D6): a
              'held; the r3.2 review asks for retryable error classification in RetryPolicy but '
              'no acceptance case states how a raised exception is classified')
 
+_PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineage (user '
+             'feedback W8, decision D8); no r3.2 acceptance case states the declared '
+             'dataset identity')
+
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
 # case binding it. A new blocking lane must be bound by a case or added here,
@@ -360,6 +364,8 @@ UNBOUND_LANES = {
     'installed/postgres-bi_devops_concurrent_apply': _BI_DEVOPS,
     'installed/engine_retry_on': _RETRY_ON,
     'installed/postgres-engine_retry_on': _RETRY_ON,
+    'installed/physical_datasets': _PHYSICAL,
+    'installed/postgres-physical_datasets': _PHYSICAL,
     'native/format': _LINT,
     'native/clippy': _LINT,
     'native/clippy-aarch64': _LINT,

@@ -3838,15 +3838,20 @@ def _plan(
     if partitions_out is not None:
         partitions_out.update(facet)
     if structure_out is not None:
+        # Every bound asset, and every produced asset that says what it is
+        # (a description, owners, tags or its physical dataset).
         for options in tasks.values():
-            for binding in options.get("bind", {}).values():
-                if binding["asset"] in roles:
-                    structure_out[binding["asset"]] = {
-                        "roles": {
-                            role: list(columns) for role, columns in roles[binding["asset"]].items()
-                        },
-                        **json.loads(json.dumps(described.get(binding["asset"], {}))),
+            keys = [binding["asset"] for binding in options.get("bind", {}).values()]
+            keys += [key for key in options.get("assets", ()) if key in described]
+            for key in keys:
+                if key in roles:
+                    structure_out[key] = {
+                        "roles": {role: list(columns) for role, columns in roles[key].items()},
+                        **json.loads(json.dumps(described.get(key, {}))),
                     }
+        conflict = _structure.dataset_conflict(structure_out)
+        if conflict is not None:
+            raise ValueError(conflict)
     # A loss policy is each task's own on the execution engine; the plan
     # rules (LOSS_POLICY_ROUTE) bound a plan another option keeps off it.
     if any("once" in options for options in tasks.values()):
@@ -5573,18 +5578,22 @@ def _engine_reply(result):
 
 
 def _engine_structure(assets):
-    """The ``assets`` of an engine run report: per bound asset its roles and
-    the task parameters bound to it (structural columns)."""
+    """The ``assets`` of an engine run report: per asset of the plan's
+    structure its roles, the task parameters bound to it (structural
+    columns) and, when declared, its physical ``dataset``."""
     if type(assets) is not dict or not assets:
         return False
     for key, entry in assets.items():
         if (
             not _structure.valid_key(key) or type(entry) is not dict
-            or entry.keys() != {"roles", "bound"} or type(entry["bound"]) is not list
+            or not {"roles", "bound"} <= entry.keys() <= {"roles", "bound", "dataset"}
+            or type(entry["bound"]) is not list
         ):
             return False
         try:
             _structure.normalize_roles(key, entry["roles"])
+            if "dataset" in entry:
+                _structure.normalize_metadata(key, dataset=entry["dataset"])
         except (ValueError, AttributeError, TypeError):
             return False
         for row in entry["bound"]:

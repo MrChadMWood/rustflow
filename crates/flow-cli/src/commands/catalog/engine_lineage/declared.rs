@@ -13,9 +13,12 @@
 //!   declared slots (a slot that materializes a declared asset is that
 //!   asset) and the assets it writes.
 //!
-//! and per bound asset and plan revision, exactly one DatasetEvent of the
-//! asset, named by its key in the job namespace `rflow://ID`
-//! ([`asset_event`]): the `rflow_asset` facet (its declared roles and the
+//! and per asset of the plan's structure (each asset a task binds, and each
+//! asset a task produces that declares a description, owners, tags or its
+//! physical dataset) and plan revision, exactly one DatasetEvent of the
+//! asset, named by its key in the job namespace `rflow://ID`, or by its
+//! declared physical dataset with the key as a symlink ([`asset_event`],
+//! [`super::physical`]): the `rflow_asset` facet (its declared roles and the
 //! task parameters bound to it) and, for what its declaration says about
 //! it (R32-G07), the standard `documentation`, `ownership` and `tags`
 //! dataset facets ([`descriptive_facets`]). A field it does not declare
@@ -35,6 +38,7 @@
 //! Each event's `eventTime` is the creation time of the first exported run
 //! of its DAG and revision, so the events are a pure function of the
 //! snapshot and replay byte-identically.
+use super::physical;
 use super::plan_facts;
 use super::{
     Namespace, PRODUCER, Pending, Skip, UNAVAILABLE, dag, job_type, standard, task_facet, time,
@@ -141,7 +145,16 @@ pub(super) fn events(
         } = pair;
         let plan = plans.get(revision).ok_or(UNAVAILABLE)?;
         let structure = &plan.structure;
+        let physical = physical::of(plan);
         let when = time(at)?;
+        // Every asset of the structure has its DatasetEvent, bound or not.
+        if with_datasets {
+            for key in structure.assets.keys() {
+                assets
+                    .entry((key.as_str(), revision))
+                    .or_insert((at, Vec::new()));
+            }
+        }
         let mut dag_inputs: Vec<Value> = Vec::new();
         let mut dag_outputs: Vec<Value> = Vec::new();
         let mut edges = Vec::new();
@@ -305,6 +318,7 @@ pub(super) fn events(
             if !outputs.is_empty() {
                 event["outputs"] = json!(outputs);
             }
+            physical::rename(&mut event, &ns.assets(), &physical);
             if with_jobs {
                 out.push((
                     at,
@@ -330,6 +344,7 @@ pub(super) fn events(
         if !dag_outputs.is_empty() {
             event["outputs"] = json!(dag_outputs);
         }
+        physical::rename(&mut event, &ns.assets(), &physical);
         if with_jobs {
             out.push((
                 at,
@@ -349,10 +364,12 @@ pub(super) fn events(
         );
         declared.insert("bindings".into(), Value::Array(bound));
         let facets = asset.map(descriptive_facets).unwrap_or_default();
+        let mut event = asset_event(&ns.assets(), key, revision, at, facets, declared)?;
+        physical::rename(&mut event, &ns.assets(), &physical::of(plan));
         out.push((
             at,
             format!("\u{10ffff}{key}\0{revision}"),
-            asset_event(&ns.assets(), key, revision, at, facets, declared)?,
+            event,
             Skip::Static("DatasetEvent", key.to_owned()),
         ));
     }

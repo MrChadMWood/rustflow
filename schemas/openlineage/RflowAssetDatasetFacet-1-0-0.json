@@ -17,7 +17,7 @@
               "const": "declared"
             },
             "asset": {
-              "description": "The asset key, the same as the dataset name.",
+              "description": "The asset key: the dataset name, unless the asset declares its physical dataset, which then names the dataset and keeps the key as a symlinks identifier.",
               "type": "string"
             },
             "planRevision": {
@@ -33,7 +33,7 @@
               }
             },
             "bindings": {
-              "description": "Each task parameter bound to the asset.",
+              "description": "Each task parameter bound to the asset; empty for an asset a task only produces.",
               "type": "array",
               "items": {
                 "type": "object",

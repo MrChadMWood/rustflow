@@ -10,8 +10,9 @@ asset declares its roles once::
 and a task parameter bound to it receives a frozen ``AssetView`` of those
 roles: ``target.column("key")`` is ``"customer_id"``. The declaration may
 also say what the asset is and who owns it (``description=``, ``owners=``,
-``tags=``); those fields are descriptive only and reach the plan, the
-catalog and lineage, never the view. ``Uses(...)`` in an
+``tags=``) and which physical dataset it is (``dataset=``); those fields are
+descriptive only and reach the plan, the catalog and lineage, never the
+view. ``Uses(...)`` in an
 ``Annotated`` parameter type may say which roles the task uses for what; each
 named role must then be declared.
 
@@ -36,7 +37,11 @@ MAX_OWNERS = 16
 MAX_TAGS = 32
 MAX_LABEL_BYTES = 256
 MAX_OWNER_TYPE_BYTES = 64
-METADATA_KEYS = ("description", "owners", "tags")
+MAX_DATASET_NAMESPACE_BYTES = 256
+MAX_DATASET_NAME_BYTES = 1024
+# The OpenLineage export's own namespaces (jobs, values and assets).
+RESERVED_DATASET_NAMESPACES = ("rflow://", "rflow-value://")
+METADATA_KEYS = ("description", "owners", "tags", "dataset")
 # The partition declaration of an asset (``_partitions.normalize``'s order).
 PARTITION_KEYS = ("partitions", "start", "end", "exclude", "include_open")
 
@@ -122,12 +127,13 @@ def _entries(value):
     return list(value) if isinstance(value, (list, tuple)) else None
 
 
-def normalize_metadata(key, description=None, owners=None, tags=None):
+def normalize_metadata(key, description=None, owners=None, tags=None, dataset=None):
     """The declared descriptive fields of asset ``key`` in canonical form.
 
     Returns a dict holding only the declared fields: ``description`` (text),
-    ``owners`` (``[{"name", "type"?}]``) and ``tags`` (``[{"key",
-    "value"?}]``), each in declared order. An owner is a name or ``{"name":
+    ``owners`` (``[{"name", "type"?}]``), ``tags`` (``[{"key",
+    "value"?}]``), each in declared order, and ``dataset`` (``{"namespace",
+    "name"}``, the asset's physical dataset as OpenLineage names it). An owner is a name or ``{"name":
     ..., "type": ...}`` (``type`` optional, as in the OpenLineage ownership
     facet); a tag is a key or a one-entry mapping ``{key: value}``. ``None``
     means not declared. Raises ``ValueError`` naming the asset and the key.
@@ -199,7 +205,44 @@ def normalize_metadata(key, description=None, owners=None, tags=None):
                 raise invalid(f"tags names {json.dumps(entry['key'], ensure_ascii=False)} twice")
             found.append(entry)
         out["tags"] = found
+    if dataset is not None:
+        if (
+            not isinstance(dataset, Mapping) or set(dataset) != {"namespace", "name"}
+            or not _label(dataset["namespace"], MAX_DATASET_NAMESPACE_BYTES)
+            or not _label(dataset["name"], MAX_DATASET_NAME_BYTES)
+        ):
+            raise invalid(
+                f'dataset must be {{"namespace": ..., "name": ...}} with a namespace of 1 to '
+                f"{MAX_DATASET_NAMESPACE_BYTES} bytes and a name of 1 to "
+                f"{MAX_DATASET_NAME_BYTES} bytes, without control characters"
+            )
+        if dataset["namespace"].startswith(RESERVED_DATASET_NAMESPACES):
+            raise invalid(
+                f"dataset namespace {json.dumps(dataset['namespace'], ensure_ascii=False)} is "
+                "RustFlow's own; name the physical dataset's namespace"
+            )
+        out["dataset"] = {"namespace": dataset["namespace"], "name": dataset["name"]}
     return out
+
+
+def dataset_conflict(structure):
+    """The refusal when two assets of one plan's ``structure`` (key ->
+    entry) name the same physical dataset, else ``None``: lineage would
+    merge them into one dataset."""
+    seen = {}
+    for key, entry in sorted(structure.items()):
+        if "dataset" not in entry:
+            continue
+        identity = (entry["dataset"]["namespace"], entry["dataset"]["name"])
+        if identity in seen:
+            return (
+                f"INVALID_ASSET_METADATA: assets {seen[identity]} and {key} both name the "
+                f"dataset {json.dumps(identity[1], ensure_ascii=False)} in namespace "
+                f"{json.dumps(identity[0], ensure_ascii=False)}; each physical dataset is "
+                "one asset"
+            )
+        seen[identity] = key
+    return None
 
 
 class UndeclaredRole(LookupError):
@@ -411,6 +454,7 @@ def asset(
     description: str | None = None,
     owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
     tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
+    dataset: Mapping[str, str] | None = None,
     order: Union[bool, Mapping[str, object], None] = None,
     partitions=None,
     start: str | None = None,
@@ -433,6 +477,12 @@ def asset(
     An omitted field is absent everywhere. The view a task receives holds
     the key and roles only.
 
+    ``dataset`` names the physical dataset the asset is, as OpenLineage
+    identifies datasets: ``{"namespace": "s3://lake", "name":
+    "orders/part-0.json"}``. Lineage then names the asset by it (with the
+    asset key as a symlink), and the plan records it, so changing it is a
+    new plan revision. Two assets of one plan cannot name the same dataset.
+
     ``order=True`` (or an ``order`` mapping, as ``@task(order=...)`` takes)
     makes every task that produces this asset (``assets=[key]``) ordered on
     the stream ``asset:KEY``: each waits for the previous position's
@@ -448,7 +498,7 @@ def asset(
     (``assets=[key], record_assets=True``) then runs per partition: a run
     names its partitions (``rflow run --partition KEY``).
     """
-    normalize_metadata(key, description, owners, tags)
+    normalize_metadata(key, description, owners, tags, dataset)
     from . import _partitions
 
     _partitions.normalize(key, partitions, start, end, exclude, include_open)
@@ -545,7 +595,8 @@ def _call_of(node, name):
 
 def asset_declaration(node):
     """``(key, roles, metadata)`` for ``asset("ns:key", roles={...},
-    description=..., owners=[...], tags=[...], order=..., partitions=...)``,
+    description=..., owners=[...], tags=[...], dataset={...}, order=...,
+    partitions=...)``,
     else ``None``. ``metadata`` holds only the declared descriptive fields
     (``normalize_metadata``) and, when declared, the asset's ``order``
     fields (``_order.fields``) and ``partitions`` (``_partitions.normalize``)."""
@@ -553,7 +604,7 @@ def asset_declaration(node):
         return None
     message = (
         "asset(...) takes a literal key and optional literal roles=, description=, "
-        "owners=, tags=, order=, start=, end=, exclude=, include_open= and a "
+        "owners=, tags=, dataset=, order=, start=, end=, exclude=, include_open= and a "
         "partitions= constructor call"
     )
     names = [keyword.arg for keyword in node.keywords]
