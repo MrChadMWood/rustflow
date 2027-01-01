@@ -104,6 +104,10 @@ pub struct ClaimSelector {
     pub only: Option<InvocationId>,
     /// Resume discovery strictly after this position.
     pub after: Option<ClaimCursor>,
+    /// The store time discovery compares `not_before_ms` with; `None` is
+    /// the transaction's own `now_ms`. A test clock sets it to the time
+    /// its commands see.
+    pub due_by_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,6 +391,10 @@ pub struct PropagationPage {
     pub dependents: Vec<Dependent>,
     /// Last examined successor when more remain; `None` when the row is drained.
     pub next: Option<String>,
+    /// Another transaction moved this row's cursor (or drained it) after it
+    /// was read: that transaction evaluated these successors, so the page
+    /// names none and nothing is to be written. The next step reads again.
+    pub moved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -751,11 +759,13 @@ pub trait Tx {
 
     /// With `selector.only`: that invocation, in any state, or `None` when it
     /// does not exist. Otherwise the first invocation in claim order after
-    /// `selector.after` that is claimable (`ready` or `retry_wait`), is in a
-    /// served queue and belongs to a sealed run; PostgreSQL may skip
-    /// candidates locked by another transaction. The backend does not compare
-    /// `not_before_ms` with its clock: the engine stops at the first
-    /// candidate that is not yet due. Under `Intent::Write` the run, worker
+    /// `selector.after` that is claimable (`ready`, `retry_wait` or
+    /// `deferred`), is due (`not_before_ms` at most `selector.due_by_ms`, or
+    /// the transaction's `now_ms`), is in a served queue and belongs to a
+    /// sealed run; PostgreSQL may skip candidates locked by another
+    /// transaction. A candidate that is not due yet is never returned, so
+    /// discovery never locks one: a parked limit waiter stays unlocked for
+    /// the wake that makes it due. Under `Intent::Write` the run, worker
     /// and invocation are locked.
     fn load_claim_context(&mut self, selector: &ClaimSelector)
     -> StoreResult<Option<ClaimContext>>;
@@ -800,6 +810,9 @@ pub trait Tx {
 
     /// One propagation row (the smallest `(run, task)`; PostgreSQL may skip
     /// locked rows) and up to `limit` successors of its task after its cursor.
+    /// A backend whose writers run concurrently reports a row another
+    /// transaction moved meanwhile as [`PropagationPage::moved`], never as
+    /// an error.
     fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>>;
 
     /// Up to `limit` `waiting` invocations of sealed runs after `after`, in

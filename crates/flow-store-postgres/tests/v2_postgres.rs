@@ -1040,7 +1040,7 @@ fn only_the_v2_marker_opens_and_the_rendered_schema_guards_itself() {
                 "EXPLAIN {}",
                 flow_store_postgres::v2::claim_discovery_sql(&schema)
             ),
-            &[&Vec::<String>::new()],
+            &[&Vec::<String>::new(), &0i64],
         )
         .unwrap()
         .iter()
@@ -1474,6 +1474,65 @@ fn two_predecessors_completing_together_make_their_dependant_ready() {
     assert!(!a.propagate(1).unwrap(), "no propagation row was needed");
     let admitted = admit(&mut b, &wb, &joined);
     assert_eq!(admitted.inputs.len(), 2);
+}
+
+/// Two propagation steps read the same row: the second waits for the
+/// dependants the first locked, then finds the row's cursor moved. That
+/// page was evaluated by the first step, so the second writes nothing and
+/// reads again; neither step fails, and every dependant becomes ready once.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn concurrent_propagation_steps_on_one_row_both_succeed() {
+    let schema = fresh_schema("propagation");
+    initialize(&schema);
+    let clock = Controls::default();
+    // A completion defers its two dependants; a step evaluates one.
+    let limits = Limits {
+        fanout: 1,
+        propagation_batch: 1,
+        ..Limits::default()
+    };
+    let open_engine = || {
+        Engine::open_with(
+            Controlled {
+                inner: open(&schema),
+                controls: clock.clone(),
+            },
+            limits.clone(),
+        )
+        .unwrap()
+    };
+    let (mut a, mut b) = (open_engine(), open_engine());
+    let run = a
+        .submit(
+            &plan(vec![
+                task("root"),
+                after("one", &["root"]),
+                after("two", &["root"]),
+            ]),
+            &request("propagation"),
+        )
+        .unwrap();
+    let worker = a.register_worker("first", "host").unwrap();
+    let root = admit(&mut a, &worker, &id(&run, "root"));
+    a.complete(&succeed(&root, "root")).unwrap();
+    let (one, two) = (id(&run, "one"), id(&run, "two"));
+    assert_eq!(state(&mut a, &one), InvocationState::Waiting);
+    // The first step is paused in its commit holding `one`; the second
+    // reads the same row and waits for `one`.
+    let (first, second) = race(
+        &mut a,
+        |e| e.propagate(1),
+        &mut b,
+        |e| e.propagate(1),
+        Meets::Waits,
+    );
+    assert!(first.unwrap(), "the first step leaves the row's next page");
+    assert!(second.unwrap(), "a moved page is no failure");
+    assert_eq!(state(&mut a, &one), InvocationState::Ready);
+    while b.propagate(1).unwrap() {}
+    assert_eq!(state(&mut a, &two), InvocationState::Ready);
+    assert!(!a.propagate(1).unwrap(), "every row is drained");
 }
 
 /// Which COMMIT the relay interferes with, once.
@@ -2649,6 +2708,79 @@ fn the_last_slot_of_a_limit_has_one_winner_and_a_release_never_loses_a_waiter() 
     assert_eq!(slots_of(&mut a).0, 2);
     a.complete(&succeed(&third, "c-1")).unwrap();
     assert_eq!(slots_of(&mut a).0, 1);
+}
+
+/// A parked limit waiter is not due until a wake makes it so, and the
+/// wake skips waiters another transaction holds. Discovery therefore never
+/// locks a candidate that is not due: a claim scan open on the other
+/// connection while the holder completes leaves the waiter to the wake,
+/// which makes it due at once rather than at its recheck.
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+fn discovery_never_holds_a_parked_waiter_from_the_wake() {
+    use flow_store_api::{ClaimSelector, Intent, Store, Tx};
+    let schema = fresh_schema("waiter");
+    initialize(&schema);
+    let clock = Controls::default();
+    // A recheck far beyond the test: the waiter is admitted because it was woken.
+    let limits = Limits {
+        limit_recheck_ms: 6_000_000,
+        ..Limits::default()
+    };
+    let open_engine = || {
+        Engine::open_with(
+            Controlled {
+                inner: open(&schema),
+                controls: clock.clone(),
+            },
+            limits.clone(),
+        )
+        .unwrap()
+    };
+    let (mut a, mut b) = (open_engine(), open_engine());
+    let planned = a
+        .plan_project(&limited(&["a", "b"], 1, &["etl.a", "etl.b"]))
+        .unwrap();
+    a.apply_project(&planned.document, None, None).unwrap();
+    let run = a.submit_flow("etl", &request("r1")).unwrap();
+    let (wa, wb) = (
+        a.register_worker("first", "host").unwrap(),
+        b.register_worker("second", "host").unwrap(),
+    );
+    let of = |name: &str| id(&run, name);
+    let holder = admit(&mut a, &wa, &of("a"));
+    assert!(
+        b.claim(&wb, &Selector::default(), LEASE).unwrap().is_none(),
+        "one slot, one holder"
+    );
+    assert_eq!(slots_of(&mut a), (1, 1), "the other member is parked");
+
+    // A claim scan is open on the second connection, its transaction
+    // still running, while the holder completes: the release wakes the
+    // waiter, which the scan did not lock (it is not due).
+    let store = b.store_mut();
+    let mut scan = store.begin(Intent::Write).unwrap();
+    let found = scan
+        .load_claim_context(&ClaimSelector {
+            worker_incarnation: wb.clone(),
+            queues: Vec::new(),
+            only: None,
+            after: None,
+            due_by_ms: None,
+        })
+        .unwrap();
+    a.complete(&succeed(&holder, "a-1")).unwrap();
+    drop(scan);
+    assert_eq!(slots_of(&mut a), (0, 1));
+    let woken = b
+        .claim(&wb, &Selector::default(), LEASE)
+        .unwrap()
+        .expect("the woken waiter is due now, not at its recheck");
+    assert_eq!(woken.fence.invocation, of("b"));
+    assert!(
+        found.is_none(),
+        "a waiter that is not due is not a candidate"
+    );
 }
 
 fn recorded_placement(engine: &mut E, id: &InvocationId) -> String {

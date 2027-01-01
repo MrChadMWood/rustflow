@@ -74,6 +74,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
         ("one_worker_serves_several_runs_and_plans", several_runs),
         ("renewal_keeps_the_lease_of_a_long_task", renewal),
         (
+            "renewal_keeps_the_lease_while_wide_inputs_are_read",
+            wide_preparation,
+        ),
+        (
             "an_unknown_completion_commit_is_decided_by_lookup",
             unknown_commit,
         ),
@@ -970,6 +974,52 @@ fn renewal<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.worker.lost, 0);
     assert_eq!(bystander.claimed, 0);
     assert_eq!(bystander.recovered_held + bystander.recovered_ready, 0);
+}
+
+/// A task with many data inputs from as many commits: the worker reads
+/// their values one commit at a time before the body starts, and the reads
+/// together take longer than a lease. The attempt is held, and renewed
+/// between the reads, from its claim: it is neither lost nor held.
+fn wide_preparation<D: Deployment>(h: &Harness<D>) {
+    const LEASE_MS: u32 = 600;
+    const INPUTS: usize = 12;
+    // Each read takes a sixth of a lease: two leases in all.
+    const READ_MS: u64 = LEASE_MS as u64 / 6;
+    let mut tasks: Vec<TaskSpec> = (0..INPUTS).map(|n| task(&format!("p{n:02}"))).collect();
+    let mut join = task("join");
+    join.after = (0..INPUTS)
+        .map(|n| data(&format!("p{n:02}"), &format!("x{n:02}"), false))
+        .collect();
+    tasks.push(join);
+    let mut engine = h.engine();
+    let run = submit(&mut engine, &plan(tasks), "wide");
+    // Time passes only while values are read, on the store and on the
+    // worker's lease clock alike.
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let lease_clock = LeaseClock::manual();
+    let (clock, controls) = (lease_clock.clone(), h.controls.clone());
+    h.controls.on_output_read(move || {
+        clock.advance(Duration::from_millis(READ_MS));
+        controls.advance(READ_MS as i64);
+    });
+    let programs = program(|attempt, _| {
+        if attempt.task() == "join" {
+            assert_eq!(attempt.inputs.len(), INPUTS);
+            assert!(attempt.inputs.iter().all(|input| input.value.is_some()));
+        }
+        Outcome::value(b"1".to_vec())
+    });
+    let options = ExecOptions {
+        lease_ms: LEASE_MS,
+        lease_clock,
+        ..options(1)
+    };
+    let report = execute(&mut h.engine(), &programs, &run.run, &options).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded, "{report:?}");
+    assert_eq!(report.worker.lost, 0, "{report:?}");
+    assert!(report.worker.renewals >= 5, "{report:?}");
+    let join = row(&mut engine, &run, "join");
+    assert_eq!((join.state, join.epoch), (InvocationState::Succeeded, 1));
 }
 
 fn unknown_commit<D: Deployment>(h: &Harness<D>) {

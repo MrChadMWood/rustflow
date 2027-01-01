@@ -1406,6 +1406,7 @@ impl<S: Store> Engine<S> {
             queues: selector.queues.clone(),
             only: selector.only.clone(),
             after: from.filter(|_| selector.only.is_none()),
+            due_by_ms: None,
         };
         let mut wrote = false;
         let (mut examined, mut skipped) = (0, 0);
@@ -2045,6 +2046,7 @@ impl<S: Store> Engine<S> {
             queues: Vec::new(),
             only: Some(fence.invocation.clone()),
             after: None,
+            due_by_ms: None,
         })?;
         let Some(mut claim) = claim else {
             return Err(Rejection::Stale.into());
@@ -2520,6 +2522,12 @@ impl<S: Store> Engine<S> {
             let Some(page) = tx.load_propagation(self.limits.propagation_batch)? else {
                 return Ok(false);
             };
+            // Another step moved this row first and evaluated its page:
+            // nothing to write, and the next step reads again.
+            if page.moved {
+                drop(tx);
+                continue;
+            }
             let mut mutations = decide::advance_dependents(&page.dependents, None, now_ms);
             mutations.push(match page.next {
                 Some(after) => Mutation::PutPropagation(PropagationRow {
@@ -2629,6 +2637,7 @@ impl<S: Store> Engine<S> {
             queues: Vec::new(),
             only: Some(id.clone()),
             after: None,
+            due_by_ms: None,
         })?)
     }
 

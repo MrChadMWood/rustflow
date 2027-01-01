@@ -250,6 +250,11 @@ most 1 MiB.
   lease. A renewal answered `Stale` or `Inactive` sets the attempt's stop reason to
   `LeaseLost`; so does a lease the worker could not renew in time (it stops before the
   lease ends by its own clock). A long task keeps its lease for as long as the worker lives.
+  An attempt is held from its claim: its program, selection and input values are read
+  before the body starts (one read per producing commit, a thousand for a thousand-input
+  fan-in), and each such read, each claim of a pass and each completion of a batch first
+  renews what is due, this attempt included, so neither preparing a wide fan-in nor a pass
+  that claims or completes many attempts outlasts a lease.
 - `rflow restore deactivate` (and `recovery-deactivate` on an engine deployment) refuses
   every later write as `Inactive`. The worker's next renewal stops the body as above; a
   control step refused first ends the loop with `ExecError::Inactive`, which interrupts
@@ -260,7 +265,11 @@ most 1 MiB.
   store call that does not return). `ExecOptions::on_stall` names a hook a guard thread
   calls once the coordinator has stayed inside one step for a whole lease and a lease it
   held ended `STALL_GRACE` (5 s) ago; the CLI ends the command there (`ENGINE_EXECUTION`,
-  exit 2, no report) and the run stays resumable.
+  exit 2, no report) and the run stays resumable. The step is counted only while the
+  process runs: when the guard's own look comes a second or more late (the whole process
+  was stopped, say by `SIGSTOP`, or not scheduled), it counts from that look, so a
+  coordinator that resumes after its leases ended begins its next step before it could be
+  reported.
 - `rflow cancel` is `Engine::cancel`/`cancel_run` from any process. The worker observes it
   at the next renewal, kills the body and does not complete. Never-dispatched tasks become
   `cancelled`; dispatched ones are `held` with the cancel flag (the engine's rule).

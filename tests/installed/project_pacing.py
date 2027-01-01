@@ -22,8 +22,10 @@ fixture, twenty times. Through the installed ``rflow``:
    limit one after the other. The fixture received forty calls, the twenty
    of one task and then the twenty of the other, and every call arrived at
    least the interval, less 1 ms, after the call before it left: each task
-   sends the monotonic time at which ``limit`` returned, and the fixture
-   compares it with the next arrival on the same clock (the arrivals
+   sends the monotonic time at which ``limit`` let the call go (the instant
+   the task's pacer took for the unit, so a pause of the task between
+   ``limit`` returning and reading the clock cannot shorten a gap), and the
+   fixture compares it with the next arrival on the same clock (the arrivals
    themselves, which also carry each request's own latency, are printed).
    That holds across the hand-over from one task, process and venv to the
    other. ``rflow inspect`` reports ``limits.youtube.units`` 20 for each
@@ -110,12 +112,15 @@ limits:
 """
 MEMBERS = "playlists.watch.watch, tracks.fetch"
 # One call of the service after each `limit`: the request carries the
-# monotonic time at which `limit` returned.
+# monotonic time at which `limit` let it go, read from the task's own pacer
+# (a private attribute of the SDK): a clock read after `limit` returned
+# would add any pause of the task in between, and a gap measured from it
+# could fall short of the interval though the pacing held it.
 CALLER = """\
 import socket
-import time
 from http.client import HTTPConnection
 
+import rflow.local
 from rflow.local import Evaluation, limit, sensor, task
 
 ADDRESS = {address!r}
@@ -131,7 +136,7 @@ def calls(who):
     service.getresponse().read()
     for call in range({calls}):
         limit("youtube")
-        left = time.monotonic_ns()
+        left = rflow.local._HELD_LIMITS["youtube"].last
         service.request("GET", f"/{{who}}?call={{call}}&left={{left}}")
         service.getresponse().read()
     service.close()

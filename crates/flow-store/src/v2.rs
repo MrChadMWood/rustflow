@@ -392,6 +392,7 @@ pub fn claim_candidate_sql() -> String {
          WHERE i.state IN ('ready', 'retry_wait', 'deferred') AND r.sealed = 1
            AND (?1 IS NULL OR (i.not_before_ms, i.run, i.task) > (?1, ?2, ?3))
            AND (?4 = '[]' OR i.queue IN (SELECT value FROM json_each(?4)))
+           AND i.not_before_ms <= ?5
          ORDER BY i.not_before_ms, i.run, i.task LIMIT 1"
     )
 }
@@ -779,7 +780,8 @@ impl Tx for SqliteTx<'_> {
                                     after.map(|cursor| cursor.not_before_ms),
                                     after.map(|cursor| cursor.run.as_str()),
                                     after.map(|cursor| cursor.task.as_str()),
-                                    queues
+                                    queues,
+                                    selector.due_by_ms.unwrap_or(self.now_ms)
                                 ],
                                 invocation,
                             )
@@ -1135,6 +1137,7 @@ impl Tx for SqliteTx<'_> {
             dependents: self.waiting_dependents(&row.run, &examined)?,
             next: examined.pop().filter(|_| more),
             row,
+            moved: false,
         }))
     }
 
