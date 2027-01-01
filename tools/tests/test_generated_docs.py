@@ -8,6 +8,7 @@ the docs environment. The CLI pages need `python3.14` on PATH (see
 import ast
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from tools import public_docs
@@ -386,3 +387,161 @@ class FeatureStatus(unittest.TestCase):
         self.assertIn("## Earlier implementation", page)
         self.assertIn("- **Later.** Not yet.", page)
         self.assertNotIn("status", feature_status.FEATURE_KEYS)
+
+    def test_status_region_notes_only_what_is_not_plainly_available(self):
+        facts = self.facts()
+        declarations = self.declarations()
+        note = feature_status.status_note(["run", "mapped"], declarations, facts,
+                                          "guides/run.md")
+        self.assertTrue(note.startswith('\n!!! info "Status"\n\n'))
+        self.assertIn("[`ONCE_ROUTE`](../reference/diagnostics.md#ONCE_ROUTE)", note)
+        self.assertIn("**Mapped:** runs on an earlier implementation", note)
+        self.assertIn("Use [Run](../guides/run.md) instead.", note)
+        facts.refusals = []
+        self.assertEqual(feature_status.status_note(["run"], declarations, facts,
+                                                    "guides/run.md"), "")
+        with self.assertRaisesRegex(ValueError, "names no feature gone"):
+            feature_status.status_note(["gone"], declarations, facts, "guides/run.md")
+
+
+class StatusRegions(unittest.TestCase):
+    """A guide's status region is rebuilt from the features it names."""
+
+    def test_stale_status_region_fails_the_check(self):
+        page = "guides/run/resume.md"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in public_docs.PUBLIC_PAGES.values():
+                (root / "docs" / relative).parent.mkdir(parents=True, exist_ok=True)
+                (root / "docs" / relative).write_text("# Page\n\nText.\n")
+            (root / "docs" / page).write_text(
+                "# Resume a run\n<!-- generated: status resume -->\nNot yet.\n"
+                "<!-- end generated: status resume -->\n\nText.\n")
+            regions = public_docs.status_regions(root)
+            self.assertEqual(list(regions), [(f"docs/{page}", "status resume")])
+            with unittest.mock.patch.object(public_docs, "GENERATED_REGIONS", {}), \
+                    unittest.mock.patch.object(public_docs.feature_status, "status_note",
+                                               return_value=""), \
+                    unittest.mock.patch.object(public_docs, "feature_facts"), \
+                    unittest.mock.patch.object(public_docs.feature_status, "load"):
+                ((found, current, rebuilt),) = public_docs.generated_regions(root)
+        self.assertEqual(found, f"docs/{page}")
+        self.assertIn("Not yet.", current)
+        self.assertEqual(rebuilt, "# Resume a run\n<!-- generated: status resume -->\n"
+                                  "<!-- end generated: status resume -->\n\nText.\n")
+
+    def test_committed_guides_carry_current_regions(self):
+        regions = public_docs.status_regions(public_docs.ROOT)
+        self.assertIn(("docs/guides/run/held-task.md", "status holds once"), regions)
+
+
+class StatesAndEnvironment(unittest.TestCase):
+    """The states and environment pages list exactly what the code has."""
+
+    ROWS = (
+        'vocabulary! {\n    /// A run.\n    RunState {\n        Active => "active",\n'
+        '        Done => "done",\n    }\n}\n\n'
+        'vocabulary! {\n    InvocationState {\n        Waiting => "waiting",\n'
+        '        Succeeded => "succeeded",\n    }\n}\n\n'
+        'impl InvocationState {\n    pub const fn is_terminal(self) -> bool {\n'
+        '        matches!(self, Self::Succeeded)\n    }\n}\n'
+    )
+
+    def states_root(self, directory, run_states='active = "Moving."\ndone = "Over."\n'):
+        root = Path(directory)
+        (root / public_docs.STATES_SOURCE).parent.mkdir(parents=True)
+        (root / public_docs.STATES_SOURCE).write_text(self.ROWS)
+        (root / "docs/reference").mkdir(parents=True)
+        (root / public_docs.STATES).write_text(
+            '[[vocabulary]]\nname = "RunState"\ntitle = "Runs"\nintro = "Of runs."\n'
+            f"[vocabulary.states]\n{run_states}"
+            '[[vocabulary]]\nname = "InvocationState"\ntitle = "Tasks"\nintro = "Of tasks."\n'
+            '[vocabulary.states]\nwaiting = "Waits."\nsucceeded = "Done | kept."\n')
+        return root
+
+    def test_states_render_in_code_order_with_final_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            text = public_docs.states_reference(self.states_root(directory))
+        self.assertLess(text.index("| `active` | Moving. |"), text.index("| `done` | Over. |"))
+        self.assertIn("| `waiting` | no | Waits. |", text)
+        self.assertIn("| `succeeded` | yes | Done \\| kept. |", text)
+
+    def test_new_state_without_meaning_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.states_root(directory, run_states='active = "Moving."\n')
+            with self.assertRaisesRegex(ValueError, r"describe the RunState states \['done'\]"):
+                public_docs.states_reference(root)
+
+    def test_removed_state_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.states_root(
+                directory, run_states='active = "A."\ndone = "B."\ngone = "C."\n')
+            with self.assertRaisesRegex(ValueError, r"RunState has no states \['gone'\]"):
+                public_docs.states_reference(root)
+
+    def environment_root(self, directory, variables):
+        root = Path(directory)
+        sources = {
+            "python/rflow/local.py": 'LIMIT = os.environ.get("RUSTFLOW_LIMIT")\n'
+                                     '_RUSTFLOW_PRIVATE = 1\n',
+            "crates/flow-cli/src/store.rs": (
+                'const DSN: &str = "RUSTFLOW_DSN";\n'
+                '#[cfg(test)]\nmod tests {\n    const T: &str = "RUSTFLOW_IN_TEST";\n}\n'),
+            "crates/flow-cli/src/crash.rs": 'const C: &str = "RUSTFLOW_CRASH";\n'
+                                            'const T: &str = "RUSTFLOW_TEST_FIXTURE";\n',
+            "crates/flow-cli/tests/journey.rs": 'const J: &str = "RUSTFLOW_JOURNEY";\n',
+            "crates/flow-cli/src/store_tests.rs": 'const J: &str = "RUSTFLOW_UNIT";\n',
+        }
+        for relative, text in sources.items():
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(text)
+        (root / "docs/reference").mkdir(parents=True)
+        (root / public_docs.ENVIRONMENT).write_text(
+            '[sections.main]\ntitle = "Main"\n' + variables)
+        return root
+
+    DESCRIBED = (
+        '[variables.RUSTFLOW_LIMIT]\nsection = "main"\nmeaning = "A limit."\ndefault = "5"\n'
+        '[variables.RUSTFLOW_DSN]\nsection = "main"\nmeaning = "A database."\n'
+        '[variables.RUSTFLOW_CRASH]\ninternal = "fault injection"\n'
+    )
+
+    def test_scan_skips_tests_and_private_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sites = public_docs.environment_sites(self.environment_root(directory, ""))
+        self.assertEqual(sorted(sites), ["RUSTFLOW_CRASH", "RUSTFLOW_DSN", "RUSTFLOW_LIMIT"])
+
+    def test_page_lists_described_variables_and_not_internal_ones(self):
+        with tempfile.TemporaryDirectory() as directory:
+            text = public_docs.environment_reference(
+                self.environment_root(directory, self.DESCRIBED))
+        self.assertIn('id="RUSTFLOW_LIMIT"', text)
+        self.assertIn("| 5 | A limit. |", text)
+        self.assertIn("| unset | A database. |", text)
+        self.assertNotIn("RUSTFLOW_CRASH", text)
+
+    def test_new_variable_without_meaning_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.environment_root(directory, self.DESCRIBED.split("[variables.RUSTFLOW_DSN]")[0]
+                                         + '[variables.RUSTFLOW_CRASH]\ninternal = "x"\n')
+            with self.assertRaisesRegex(ValueError, "describe the new environment variables.*"
+                                                    "RUSTFLOW_DSN"):
+                public_docs.environment_reference(root)
+
+    def test_variable_no_longer_read_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.environment_root(
+                directory, self.DESCRIBED + '[variables.RUSTFLOW_GONE]\ninternal = "x"\n')
+            with self.assertRaisesRegex(ValueError, "no shipped source reads RUSTFLOW_GONE"):
+                public_docs.environment_reference(root)
+
+
+class SdkGroups(unittest.TestCase):
+    def test_ungrouped_public_definition_is_refused(self):
+        groups = tuple(
+            (title, slug, tuple(name for name in names if name != "RunContext"))
+            for title, slug, names in public_docs.SDK_GROUPS)
+        with unittest.mock.patch.object(public_docs, "SDK_GROUPS", groups):
+            with self.assertRaisesRegex(ValueError, r"group of each public rflow.local name: "
+                                                    r"\['RunContext'\]"):
+                public_docs.sdk_reference(public_docs.ROOT)

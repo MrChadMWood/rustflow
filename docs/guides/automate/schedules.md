@@ -1,4 +1,6 @@
 # Run flows on a schedule
+<!-- generated: status schedules streams -->
+<!-- end generated: status schedules streams -->
 
 A *schedule* starts a run of one flow at the times it names, by a cron
 expression in a timezone or a fixed interval. Declare one when a flow

@@ -1,41 +1,46 @@
 # Build the public documentation site
 
-The published corpus is an explicit allowlist of user guides, tutorials, the
-generated references and contributor pages. The initial-release scope
-(`docs/architecture/initial-release.md`), the r3.2 design specification under
-`docs/architecture/r3.2/` and the implementation status page are internal
-sources: they stay in the repository and are not published. Earlier candidate
-guides, decision trees, historical archives and private state are excluded.
-A generated site describes the product; it does not override the
-initial-release scope.
+The public site is built from `docs/` by `tools/public_docs.py` with
+Zensical. It publishes an explicit list of pages; every other file under
+`docs/`, this page included, stays in the repository only. The builder
+never follows links to decide what to publish.
 
-These are contributor tools, not RustFlow runtime or installation requirements.
-Run from the product checkout with `uv` and an installed CPython 3.13.
-Environments, dependency cache and generated outputs stay outside the checkout.
-The default output root is `$HOME/.cache/rustflow-docs`. Set
-`RUSTFLOW_DOCS_OUTPUT_ROOT` to choose another directory outside the checkout.
+These are contributor tools, not RustFlow runtime requirements. Run them
+from the product checkout with `uv` and CPython 3.13, plus `python3.14` on
+`PATH` for the command-line reference. Environments, caches and built
+sites stay outside the checkout: under `$HOME/.cache/rustflow-docs`, or
+`RUSTFLOW_DOCS_OUTPUT_ROOT` if set.
 
-## Requirements for user-facing documentation
+## Layout
 
-- **README and site home:** say who RustFlow is for, which problem it solves,
-  what works in the current preview, and how to try it. Keep contributor setup
-  and future release scope behind their own links.
-- **Tutorials:** start from a clean supported environment and deliver one
-  recognizable outcome. Include the input, runnable code, commands, and
-  observable results, including intentional nonzero exits. The
-  [first workflow](../learn/tutorial/first-flow.md) is the canonical beginner
-  path; link to it rather than maintaining separate quickstarts.
-- **Task guides:** organize around user actions. State what state or credentials
-  the command needs, what result to expect, and which route limits affect that
-  action. Keep recovery and operating details in the relevant runbook.
-- **Reference and design:** distinguish the installed interface and supported
-  boundaries from the target. Label proposed APIs and private
-  fixtures so they cannot be mistaken for runnable product examples.
+`PUBLIC_PAGES` in `tools/public_docs.py` maps each published page's title
+to its path, and `NAV_SECTIONS` places every published and generated page
+under exactly one tab. The build refuses a page that is listed in one and
+not the other, and the navigation tests refuse a page whose first heading
+is not its title.
 
-Run changed runnable examples against a matching built artifact, using a fresh
-installation outside the source checkout. Check the output and exit status
-that the page tells the reader to expect. For documentation-only changes
-without runnable steps, use the relevant link and site checks below.
+| Tab | Holds | Kind |
+| --- | --- | --- |
+| Home | `index.md` | A landing page |
+| Learn | `learn/`: why, install, the tutorial, examples | Tutorials: one path from a clean environment to one outcome, each page linking to the previous and next |
+| Guides | `guides/author`, `data`, `run`, `automate`, `deploy` | How-to guides: one task each, from a working state named in the first paragraph |
+| Concepts | `concepts/` | Explanations: why the product behaves as it does, with a diagram where there is a sequence or a state machine |
+| Reference | `reference/`: generated pages, file formats, platforms, glossary | Facts to look up, in tables, with no instructions |
+| About | `about/`, the contributor and design pages | Comparison, release notes, licence |
+
+One kind per page. A guide opens with a plain paragraph that says what the
+reader will have done, uses its own headings for the steps, runs 80 to 200
+lines, and ends with links to at least one Reference and one Concept page.
+A concept page opens with its answer in one paragraph and has one section
+per "why" or "what if". A reference page states each fact once; other
+pages link to it instead of repeating it.
+
+The theme, palette and Markdown extensions (content tabs, admonitions,
+`attr_list`, Mermaid diagrams, snippets) are set in
+`tools/docs_site/zensical.toml`. `site_url` there
+(`https://mrchadmwood.github.io/rustflow/`) gives the canonical links, the
+sitemap and the 404 page their prefix; pages link to each other
+relatively.
 
 ## Build and preview
 
@@ -48,156 +53,85 @@ site=$("$out/docs-env/bin/python" -B tools/public_docs.py build \
   --bind 127.0.0.1 --directory "$site" 8000
 ```
 
-`UV_PROJECT_ENVIRONMENT` keeps the docs environment under `$out`. Without it,
-`uv sync` or `uv run --group docs` leaves an ignored `.venv` in the checkout;
-delete it afterwards, or set the variable as above.
+The build first checks that the generated pages are current, then runs
+Zensical in strict mode and checks every local link and anchor across the
+rendered pages and the search index. External links are not crawled.
+Open `http://127.0.0.1:8000/`, and serve only the printed site directory.
+Without `UV_PROJECT_ENVIRONMENT`, `uv sync` leaves an ignored `.venv` in the
+checkout; delete it afterwards.
 
-Open `http://127.0.0.1:8000/`. Serve only the printed `public-site` directory,
-never its parent, the staged `pages/`, or the canonical mixed documentation
-tree. The command runs Zensical in strict mode and checks local targets and
-anchors across all rendered pages and the search index. External reference
-links are not crawled. The build does not rewrite sources, start a service,
-install the SDK, or require Node.
+## Generated pages
 
-The site is built for a sub-path: `site_url` in `tools/docs_site/zensical.toml`
-(`https://mrchadmwood.github.io/rustflow/`) gives the 404 page, the canonical
-links and the sitemap the `/rustflow/` prefix, and `repo_url` adds the
-repository link to the header. The link check refuses a root-absolute link
-outside that prefix. Pages link to each other relatively, so the local server
-above works at its root; only the 404 page expects the prefix. Change
-`site_url` if the site is published elsewhere.
-
-The default build (also selected by `--full`) starts at canonical `docs/index.md`
-and includes only the explicitly listed tutorial, guide, contributor and
-ADR pages, plus the generated reference pages below. Pages are staged
-unchanged.
-A clean site build does not qualify a runtime example.
-
-`PUBLIC_PAGES` in `tools/public_docs.py` gives each published page its title,
-and `NAV_SECTIONS` places every one of them under exactly one navigation tab
-(Home, Get started, Guides, Reference, Project); the build refuses a page that
-is listed in one but not the other. A page's title is also its first heading, and the
-landing page links to it with the same words. These navigation checks need no
-docs environment:
+Generated pages are committed, so a review sees a reference change in the
+diff that causes it. Change the source, never the page:
 
 ```sh
-python3.14 -B -m unittest tools.tests.test_docs_navigation \
-  tools.tests.test_docs_terms tools.tests.test_generated_docs
+python3.14 -B tools/public_docs.py generate
+python3.14 -B tools/public_docs.py check-generated
 ```
 
-`python3 tools/project.py test-tools` runs the same tests. The theme, palette toggle and Markdown
-extensions, including content tabs (`=== "Python"`), are in
-`tools/docs_site/zensical.toml`. Zensical renders content tabs, navigation
-tabs, light and dark schemes and code copy buttons, and the Python API page is
-generated Markdown, so the site needs no MkDocs plugin.
-
-## Generated reference pages
-
-The reference pages under `docs/reference/` are generated and committed, so
-reviewers see reference changes in the diff that causes them:
+`check-generated` needs no docs environment. It fails on any difference,
+on a leftover page, and on a source the generator cannot describe.
 
 | Page | Source |
 | --- | --- |
-| `python-sdk.md` | `python/rflow/local.py`: `__all__` grouped by purpose (`SDK_GROUPS` in `tools/public_docs.py`), other public definitions, signatures and docstrings, read without importing the module |
-| `cli/index.md` and one `cli/COMMAND.md` per top-level command | `build_parser()` and `DELEGATED` in `python/rflow/_local_cli.py`, the parsers it delegates to, and `recovery-help.txt` for the native `rflow recovery`, as exact `--help` text; grouped by `CLI_GROUPS` |
-| `limits.md` | the native limits block in `python/rflow/local.py`, with meanings from `LIMIT_MEANINGS` in `tools/public_docs.py` |
-| `diagnostics.md` | `docs/reference/refusals.tsv` |
-| `runtime-errors.md` | `docs/reference/runtime-errors.toml`, checked against every runtime error code in the code (see below) |
+| `reference/sdk/` | `python/rflow/local.py`, read without importing it: one page per group of `SDK_GROUPS` in `tools/public_docs.py`, with signatures and docstrings. A public name in no group, or in two, is refused. |
+| `reference/cli/` | the exact `--help` of every command, grouped by `CLI_GROUPS`; `recovery-help.txt` for `rflow recovery` |
+| `reference/limits.md` | the native limits block in `python/rflow/local.py`, with meanings from `LIMIT_MEANINGS` |
+| `reference/diagnostics.md` | `docs/reference/refusals.tsv` |
+| `reference/runtime-errors.md` | `docs/reference/runtime-errors.toml`, checked against every runtime error code in the code |
+| `reference/states.md` | the `vocabulary!` enums of `crates/flow-store-api/src/rows.rs`, with meanings from `docs/reference/states.toml` |
+| `reference/environment.md` | every `RUSTFLOW_*` name that `python/rflow` and `crates/` read outside tests, with meanings from `docs/reference/environment.toml` |
+| `reference/feature-status.md` | `docs/reference/features.toml` and the product facts below |
 
-`refusals.tsv` and `recovery-help.txt` are written from the native tables by
-flow-cli tests, which fail when the committed copy is stale. Rewrite them with:
+A new native limit, refusal, runtime error code, state or environment
+variable fails `check-generated` until its TOML or table describes it, and
+so does a described one that the code no longer has. In
+`environment.toml`, a variable that is not for users (fault injection, test
+fixtures) gets `internal = "REASON"` and stays off the page.
+
+`refusals.tsv` and `recovery-help.txt` are written by flow-cli tests, which
+fail when the committed copy is stale:
 
 ```sh
 RUSTFLOW_WRITE_GENERATED=1 cargo test --locked -p flow-cli --bin flow-local \
   --bin rflow -- refusal_ledger native_recovery_help
 ```
 
-Change the source, never the page, then regenerate:
+The command pages capture argparse output with `python3.14`, because the
+usage layout differs between Python minor versions. Docstrings are prose:
+a paragraph of `>>>` examples renders as a code block, and an unbalanced
+backtick is refused.
 
-```sh
-python3 -B tools/public_docs.py generate
-python3 -B tools/public_docs.py check-generated
+## Feature status
+
+`docs/reference/features.toml` declares each feature: its area, name, one
+sentence, the guide to read, and the facts that prove it (the `rflow`
+commands, `rflow.local` names and installed journeys it owns). Nobody
+writes a status. `tools/feature_status.py` derives it from the product:
+the command tree, the SDK's exports, the journeys the test lanes run, the
+earlier implementation's facets and commands, and the open rows of the
+refusal table. A command, SDK name or journey that no feature owns, and a
+feature that names something gone, fail `check-generated`.
+
+A guide shows the status of the features it covers in a generated region
+right under its title:
+
+```md
+# Resume a run
+<!-- generated: status resume -->
+<!-- end generated: status resume -->
 ```
 
-`check-generated` needs no docs environment and fails on any difference or
-on a leftover command page. `python3 tools/project.py test-tools` runs the
-same check (`tools/tests/test_generated_docs.py`), and the site build runs it
-first. The CLI pages capture argparse output with `python3.14` (the running
-interpreter if it is 3.14), because the usage layout differs between Python
-minor versions; the tools environment is Python 3.13, so install
-`python3.14` on `PATH` separately. A new native limit, or a new refusal
-phase, must be described in `tools/public_docs.py` before the page
-generates. A new top-level command or SDK export without a group appears
-under "Other commands" or "Other exported names" until it is added to
-`CLI_GROUPS` or `SDK_GROUPS`. A public `rflow.local` definition without a
-docstring is refused; for a constant, put the docstring in a string literal
-right after the assignment. Docstrings are prose: a paragraph of `>>>`
-examples, or one indented under the paragraph before it, renders as a code
-block, and an unbalanced backtick is refused.
+List one or more feature ids after `status`. `generate` fills the region
+with a "Status" note for each feature that is not plainly available, and
+leaves it empty otherwise; `check-generated` fails when a region is stale
+or names an unknown feature. Write no status words by hand.
 
-`runtime-errors.md` lists the codes that `rflow` and the SDK print in a coded
-message (`CODE: message`) and that are not plan refusals of `refusals.tsv`.
-The code is the inventory: `runtime_error_sites` in `tools/public_docs.py`
-collects every code that a message in `python/rflow` or `crates/flow-cli/src`
-starts with (also after a `prefix: `), every code a `refused(CODE, ...)`
-helper prints (filling the file's `ENGINE_..._{code}` template, if it has
-one), and every code constant (`const NAME: &str = "NAME"`) of
-`crates/flow-engine/src`. `runtime-errors.toml` gives each code a section,
-`when` and `next`; a code printed from a value the scan cannot follow, such as
-the run outcome table, names its defining file in `source`. `check-generated`
-fails when a code is found and not described, when a described code is no
-longer found (or its `source` no longer contains it), and when a code is also
-in `refusals.tsv`. Diagnostics that the engine nests in one message, such as
-the `[CODE] message` list of `ENGINE_PLAN_INVALID`, are not listed one by one.
+## Examples and the docs lane
 
-## Internal vocabulary
-
-`python3 -B tools/public_docs.py check-terms` fails when a published page,
-the README or the CLI help uses internal vocabulary: "ordinary" (say "task",
-or "task/DAG"; the protected class is "protected operations"), "legacy",
-"old route", "migration stage", a work-item or milestone ID such as
-`R32-M2-02` or `M2`, "r3.2" or a `docs/architecture/` path. Outside the
-contributor page `development/build-and-test.md` it also refuses "candidate",
-"fixture", "format NN" and `tests/installed/` paths. The CLI help is checked
-through the generated command pages, which hold it verbatim. A word joined to
-an underscore, slash or dot is an identifier and is not matched, so file names
-and diagnostic codes keep their names. A command or option name built from
-"ordinary" is refused unless `ALLOWED_IDENTIFIERS` lists it; the four
-`ordinary-*` capture and catalog names stay listed until the pending decision
-on renaming them. `TERM_EXEMPT_PAGES` and `TERM_ALLOWED_LINES` in
-`tools/public_docs.py` list the few pages and lines that keep a term, each with
-its reason; prefer fixing the source.
-
-`python3 -B tools/public_docs.py check-literals` applies the same terms to the
-messages users read: the string literals and docstrings under
-`python/rflow` and `crates/flow-cli/src`. Tests, fixtures, byte strings,
-values without spaces (protocol values), Rust `.expect()` panics and lint
-`reason =` strings are skipped. `LITERAL_ALLOWED` lists the few literals that
-keep a term, each with its reason (a format marker matched by stored data, or
-a message another owner will reword). When you reword a message, change any
-test or format marker that matches it in the same commit.
-
-`check-literals` also refuses the retired message prefixes. Every message
-a user reads starts with `rflow:`, from the Python command line and from the
-bundled native engine alike. The check scans the sources, tests, fixtures and
-docs. It refuses `flow:` at the start of a literal, a line or an escaped
-newline, unless it is a one-word YAML mapping such as `flow: orders`. It also
-refuses the engine executable's name followed by a colon anywhere
-(`OLD_PREFIX` in `tools/public_docs.py`).
-
-The site build and `python3 tools/project.py test-tools`
-(`tools/tests/test_docs_terms.py`) run both checks.
-
-## Included example files
-
-Tutorials and guides do not type complete workflow files in Markdown, with
-one exception: the first workflow's single-file `orders.py`, which the first
-tutorial, the Why RustFlow page and the RustFlow tab of the comparison show
-inline so that a reader sees the whole program. Each copy must equal
-`examples/tutorials/first-workflow/` (`tools/tests/test_docs_inline_examples.py`
-checks it), and the installed journeys run the blocks they extract from the
-pages. Other pages include files from `examples/` with a Snippets line inside
-a fenced block:
+A page does not type a complete workflow file in Markdown. It includes one
+from `examples/` with a snippet line in a fenced block:
 
 ````md
 ```python title="orders.py"
@@ -205,34 +139,53 @@ a fenced block:
 ```
 ````
 
-The builder copies only the referenced files from `examples/` into the build
-and refuses any other snippet path. `tests/installed/tutorial_examples.py`
-runs each tutorial's documented commands against an installed wheel. It
-checks that every command it runs appears verbatim in the page, and that
-every documented command runs unless it is listed in its `EXPECTED_UNRUN`
-with a reason; its World
-Bank step uses a recorded API response instead of the network.
-`tests/installed/guide_examples.py` does the same for the guides that include
-files from `examples/guides/`, and also compares the JSON blocks they show
-with what the wheel prints.
+The builder copies only the referenced files and refuses any other snippet
+path. The first tutorial's `orders.py` is the one inline exception, and
+`tools/tests/test_docs_inline_examples.py` checks it against `examples/`.
 
-When adding a maintained page, explicitly admit it in `tools/public_docs.py`
-and check its links, including links from its destinations. The builder does
-not traverse links to decide what to publish. Replace dependencies on private
-material with self-contained public prose. Do not stage history, qualification,
-task state, or packaging evidence to make the build succeed.
+`tests/installed/docs_examples.py WHEEL` follows each Learn and Guides page
+the way a reader does, against an installed wheel: it writes each titled
+block, runs each `sh` block and compares each `Output` block. A comment
+before a block, `<!-- lane: skip REASON -->` or `<!-- lane: postgres -->`,
+says what the lane must do differently; `--postgres` runs the pages that
+need a server. Three tables in that file account for every Learn and
+Guides page, and `tools/tests/test_docs_navigation.py` requires each to be
+in exactly one:
 
-## Verification and quality tools
+| Table | Holds |
+| --- | --- |
+| `PAGES` | the pages this lane runs, with the directory each runs in; pages that share a directory run in order as one walk |
+| `OTHER_LANES` | pages another installed journey runs (`guide_examples`, `tutorial_examples`, ...), with its name |
+| `UNRUN` | pages whose commands no journey runs from the page, with the reason; it may only shrink |
+
+## Add a page
+
+1. Write the page under the directory of its tab, with the headings of its
+   kind, and make its first heading its title.
+2. Add `"Title": "dir/page.md"` to `PUBLIC_PAGES` and the path to its
+   group in `NAV_SECTIONS`, next to the entries of the same section.
+3. For a guide, add its features' status region under the title and its
+   page to `features.toml` as the features' `guide`.
+4. For a Learn or Guides page, add it to `PAGES` (or `OTHER_LANES`) and
+   run the lane against a wheel built from your checkout.
+5. Run the build. Link only to published pages; a page outside the list
+   cannot be linked from one inside it.
+
+## Checks
 
 ```sh
-"$out/docs-env/bin/python" -B -m unittest tools.docs_site.tests.Site tools.docs_site.tests.Generated tools.docs_site.tests.Boundaries
-UV_PROJECT_ENVIRONMENT="$out/quality-env" uv --cache-dir "$out/uv" sync \
-  --locked --no-python-downloads --python 3.13 --only-group quality
-"$out/quality-env/bin/ruff" check --no-cache tools/public_docs.py tools/docs_site/tests.py
-"$out/quality-env/bin/ruff" format --check --no-cache tools/public_docs.py tools/docs_site/tests.py
+PYTHONPATH=.:tools/tests:python python3.14 -B -m unittest \
+  tools.tests.test_docs_navigation tools.tests.test_generated_docs \
+  tools.tests.test_docs_inline_examples
+"$out/docs-env/bin/python" -B -m unittest tools.docs_site.tests
 ```
 
-The quality group retains the versions in `tools/requirements-quality.txt`;
-that file's existing prepared Linux wheel procedure remains available separately.
-The lock covers the contributor groups together, but installing with
-`--only-group` keeps their environments independent.
+`python3 tools/project.py test-tools` runs the first group too.
+
+## Continuous integration
+
+`.github/workflows/docs.yml` runs on every pull request and every push to
+`main`: it installs the docs group, builds the site (generated pages
+current, strict, links checked) and runs the docs unit tests. Publishing
+to GitHub Pages is a separate job that runs only when a person starts the
+workflow by hand (Actions, "Docs", "Run workflow").

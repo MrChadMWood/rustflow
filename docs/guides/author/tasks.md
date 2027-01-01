@@ -1,4 +1,13 @@
 # Write Python tasks
+<!-- generated: status tasks -->
+
+!!! info "Status"
+
+    **Python tasks:** available; a plan that combines it with certain other features or options is refused before anything runs: [`MODULE_CODE_UNSUPPORTED_HERE`](../../reference/diagnostics.md#MODULE_CODE_UNSUPPORTED_HERE).
+
+    [Feature status](../../reference/feature-status.md) lists every feature.
+
+<!-- end generated: status tasks -->
 
 A RustFlow workflow is a Python file whose functions are marked as tasks with
 `@task`. This guide shows how to connect tasks, pass values and Python objects
@@ -237,5 +246,5 @@ keep secrets out of exception messages.
 - [Retry failed tasks](../run/retry.md) that raise `RetryTask`.
 - [Resume a run](../run/resume.md) that stopped partway.
 - [Author the same workflow in YAML](yaml.md).
-- The [Python SDK reference](../../reference/python-sdk.md) lists every
+- The [Python SDK reference](../../reference/sdk/index.md) lists every
   function and option.

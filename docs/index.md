@@ -115,5 +115,5 @@ full list.
 | See a complete pipeline | [Download World Bank data and write a CSV](learn/examples/world-bank-etl.md) |
 | Do one specific thing | [Write Python tasks](guides/author/tasks.md) and the other guides |
 | Understand how it works | [Concepts](concepts/index.md) |
-| Look something up | [Command-line reference](reference/cli/index.md), [Python SDK](reference/python-sdk.md), [Glossary](reference/glossary.md) |
+| Look something up | [Command-line reference](reference/cli/index.md), [Python SDK](reference/sdk/index.md), [Glossary](reference/glossary.md) |
 | See it next to other tools | [Compare with other tools](about/compare.md) |

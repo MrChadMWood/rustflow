@@ -1,4 +1,13 @@
 # Rerun selected tasks
+<!-- generated: status rerun -->
+
+!!! info "Status"
+
+    **Rerun selected tasks:** available; a plan that combines it with certain other features or options is refused before anything runs: [`LINKED_OBJECTS_REQUEST_SCOPE`](../../reference/diagnostics.md#LINKED_OBJECTS_REQUEST_SCOPE), [`OBJECTS_WITH_REPAIR`](../../reference/diagnostics.md#OBJECTS_WITH_REPAIR), [`REPAIR_ON_RUN`](../../reference/diagnostics.md#REPAIR_ON_RUN), [`YAML_WITH_REPAIR`](../../reference/diagnostics.md#YAML_WITH_REPAIR).
+
+    [Feature status](../../reference/feature-status.md) lists every feature.
+
+<!-- end generated: status rerun -->
 
 `rflow rerun` runs the tasks you choose again as a new run in the same
 database, linked to the original run, and reuses the accepted results of every

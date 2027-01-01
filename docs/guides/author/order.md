@@ -1,4 +1,13 @@
 # Control task order
+<!-- generated: status order -->
+
+!!! info "Status"
+
+    **Order, trigger rules and joins:** available; a plan that combines it with certain other features or options is refused before anything runs: [`ENGINE_TRIGGER_RULE_ON_OLD_ROUTE`](../../reference/diagnostics.md#ENGINE_TRIGGER_RULE_ON_OLD_ROUTE).
+
+    [Feature status](../../reference/feature-status.md) lists every feature.
+
+<!-- end generated: status order -->
 
 A task runs after the tasks it depends on, either because it takes their
 results as inputs or because it lists them in `after`. This guide shows both

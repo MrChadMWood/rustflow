@@ -1,4 +1,6 @@
 # Declare asset roles
+<!-- generated: status asset-roles -->
+<!-- end generated: status asset-roles -->
 
 A task that reads or writes a table often needs some of its column names: the
 key to match rows on, the column that orders versions, the columns to group by.

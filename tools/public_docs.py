@@ -35,6 +35,10 @@ PUBLIC_PAGES = {
     "Choose what to install": "learn/choose-what-to-install.md",
     "Concepts": "concepts/index.md",
     "How a run executes": "concepts/execution.md",
+    "Tasks, assets and partitions": "concepts/tasks-and-assets.md",
+    "Plans, revisions and runs": "concepts/plans-and-runs.md",
+    "The deployment model": "concepts/deployment-model.md",
+    "Security and trust boundaries": "concepts/security.md",
     "SQLite and PostgreSQL": "concepts/stores.md",
     "Loss, holds and recovery": "concepts/recovery.md",
     "Exit statuses": "reference/exit-status.md",
@@ -83,8 +87,12 @@ PUBLIC_PAGES = {
     "Load each new version once": "guides/data/consumers.md",
     "Project file": "reference/project-file.md",
     "Project plan file": "reference/project-plan.md",
+    "YAML DAG": "reference/yaml-dag.md",
+    "Supported platforms": "reference/platforms.md",
     "Glossary": "reference/glossary.md",
     "Compare with other tools": "about/compare.md",
+    "Release notes": "about/release-notes.md",
+    "Licence and notices": "about/licence.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
     "SDK and integrations": "adr/sdk-first.md",
@@ -103,9 +111,9 @@ PUBLIC_ASSETS = (
     "stylesheets/extra.css",
 )
 # Top-level navigation tabs and the public pages under each, in order. A
-# (group, pages) entry is a titled sidebar group. Every public page appears
-# exactly once; GENERATED marks where the generated reference pages go.
-GENERATED = None
+# (group, pages) entry is a titled sidebar group. Every public page and every
+# entry of GENERATED_PAGES (by its page, or its directory for a set of pages)
+# appears exactly once.
 NAV_SECTIONS = {
     "Home": ["index.md"],
     "Learn": [
@@ -175,11 +183,15 @@ NAV_SECTIONS = {
         ("How it works", [
             "concepts/index.md",
             "concepts/execution.md",
+            "concepts/tasks-and-assets.md",
+            "concepts/plans-and-runs.md",
+            "concepts/deployment-model.md",
             "concepts/stores.md",
         ]),
         ("Guarantees", [
             "concepts/guarantees.md",
             "concepts/recovery.md",
+            "concepts/security.md",
         ]),
         ("Choosing RustFlow", [
             "concepts/trade-offs.md",
@@ -187,16 +199,28 @@ NAV_SECTIONS = {
         ]),
     ],
     "Reference": [
-        GENERATED,
+        "reference/cli",
+        "reference/sdk",
         ("Files", [
             "reference/project-file.md",
             "reference/project-plan.md",
+            "reference/yaml-dag.md",
         ]),
-        "reference/exit-status.md",
+        ("Limits and errors", [
+            "reference/limits.md",
+            "reference/diagnostics.md",
+            "reference/runtime-errors.md",
+            "reference/states.md",
+            "reference/exit-status.md",
+            "reference/environment.md",
+        ]),
+        "reference/feature-status.md",
+        "reference/platforms.md",
         "reference/glossary.md",
     ],
     "About": [
         "about/compare.md",
+        "about/release-notes.md",
         ("Contributing", [
             "development/build-and-test.md",
             "architecture/engine.md",
@@ -206,14 +230,17 @@ NAV_SECTIONS = {
             "adr/lifecycle-authority.md",
             "adr/identity-and-compatibility.md",
         ]),
+        "about/licence.md",
     ],
 }
 
 
 def section_pages(section):
-    """The pages of one navigation tab, groups flattened, in order."""
-    return [page for entry in NAV_SECTIONS[section] if entry is not GENERATED
-            for page in (entry[1] if isinstance(entry, tuple) else [entry])]
+    """The public pages of one navigation tab, groups flattened, in order."""
+    public = set(PUBLIC_PAGES.values())
+    return [page for entry in NAV_SECTIONS[section]
+            for page in (entry[1] if isinstance(entry, tuple) else [entry])
+            if page in public]
 
 
 SNIPPET = re.compile(r'^[ \t]*-+8<-+[ \t]+"([^"\n]+)"[ \t]*$', re.MULTILINE)
@@ -411,24 +438,30 @@ def summary_line(text):
 
 
 # Guides an entry of the SDK reference links to after its docstring
-# (docstrings render as literal prose, so a link lives here).
+# (docstrings render as literal prose, so a link lives here). Targets are
+# docs-relative pages.
 SDK_GUIDES = {
-    "defer": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
-    "run_context": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
-    "recovery": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
+    "defer": (("Start an external job and wait for it", "guides/run/external-jobs.md"),),
+    "run_context": (("Start an external job and wait for it", "guides/run/external-jobs.md"),),
+    "recovery": (("Start an external job and wait for it", "guides/run/external-jobs.md"),),
 }
 
 
-# `rflow.local.__all__` by purpose, in the order a workflow uses it. Every
-# exported name belongs to one group.
+SDK_DIR = "reference/sdk"
+# `rflow.local` by purpose, in the order a workflow uses it: (title, page,
+# names). Each group is one page under SDK_DIR. Every name in `__all__`, and
+# every other public class or function the module defines, belongs to one
+# group; `check-generated` refuses a name that none lists.
 SDK_GROUPS = (
     (
         "Author tasks",
+        "tasks",
         (
             "task",
             "resource",
             "defer",
             "run_context",
+            "RunContext",
             "RetryTask",
             "Throttled",
             "limit",
@@ -436,6 +469,7 @@ SDK_GROUPS = (
     ),
     (
         "Declare assets and roles",
+        "assets",
         (
             "asset",
             "AssetResult",
@@ -448,6 +482,7 @@ SDK_GROUPS = (
     ),
     (
         "Partition assets",
+        "partitions",
         (
             "daily",
             "hourly",
@@ -467,6 +502,7 @@ SDK_GROUPS = (
     ),
     (
         "Capture sources and load each version once",
+        "sources",
         (
             "source",
             "Source",
@@ -475,20 +511,23 @@ SDK_GROUPS = (
             "latest",
             "UNCHANGED",
             "PortMapping",
-            "stream",
-            "streams",
-            "pass_unit",
-            "set_stream_start",
         ),
     ),
     (
-        "Automate: sensors and recovery rules",
-        ("sensor", "RunRequest", "Evaluation", "recovery", "Recovery", "decisions", "Hold",
-         "REPEAT_RISK"),
+        "Process units in order",
+        "streams",
+        ("stream", "streams", "pass_unit", "set_stream_start"),
     ),
-    ("Check a plan", ("plan", "list_tasks", "limits", "environment")),
+    ("Start runs from a sensor", "sensors", ("sensor", "RunRequest", "Evaluation")),
+    (
+        "Decide recovery automatically",
+        "recovery-rules",
+        ("recovery", "Recovery", "decisions", "Hold", "REPEAT_RISK"),
+    ),
+    ("Check a plan", "plan", ("plan", "list_tasks", "limits", "environment")),
     (
         "Run and inspect",
+        "run",
         (
             "run",
             "inspect",
@@ -505,6 +544,7 @@ SDK_GROUPS = (
     ),
     (
         "Materialize assets",
+        "materialize",
         (
             "materialize",
             "inspect_materialization",
@@ -514,15 +554,18 @@ SDK_GROUPS = (
     ),
     (
         "Restore a deployment",
+        "restore",
         ("recovery_status", "recovery_copy", "recovery_validate", "recovery_activate",
          "recovery_deactivate"),
     ),
     (
         "Errors",
+        "errors",
         ("PlanRefused", "LocalCommandError", "LocalRunIncomplete", "AssetYamlError"),
     ),
     (
         "Earlier implementation: approved runs",
+        "approved-runs",
         (
             "provision_postgres",
             "submit_run",
@@ -541,7 +584,10 @@ def heading_anchor(title):
 
 
 def sdk_reference(root):
-    """Render `rflow.local` from its source, without importing or executing it."""
+    """Render `rflow.local` from its source, without importing or executing it.
+
+    One page per SDK_GROUPS group, and an index page of the groups.
+    """
     module = ast.parse(read_source(root, SDK_MODULE))
     (exports,) = [
         ast.literal_eval(node.value)
@@ -600,7 +646,8 @@ def sdk_reference(root):
                 f"cannot document rflow.local.{name}: no source declaration"
             )
         node = definitions[name]
-        parts = [f"### {name}\n"]
+        parts = [f"## {name}" + (f" {{ #{anchor(name)} }}" if anchor(name) != name.lower()
+                                 else "") + "\n"]
         if isinstance(node, ast.Assign):
             if name not in attributes:
                 raise ValueError(f"rflow.local.{name} has no docstring")
@@ -631,7 +678,7 @@ def sdk_reference(root):
                 if isinstance(
                     member, (ast.FunctionDef, ast.AsyncFunctionDef)
                 ) and not member.name.startswith("_"):
-                    parts.append(f"#### {name}.{member.name}\n")
+                    parts.append(f"### {name}.{member.name}\n")
                     parts.append(fenced(signature(member), "python"))
                     if member_doc := ast.get_docstring(member):
                         parts.append(docstring_markdown(member_doc))
@@ -639,7 +686,8 @@ def sdk_reference(root):
         parts.append(fenced(signature(node), "python"))
         parts.append(docstring_markdown(doc))
         if name in SDK_GUIDES:
-            links = ", ".join(f"[{title}]({target})" for title, target in SDK_GUIDES[name])
+            up = "../" * SDK_DIR.count("/") + "../"
+            links = ", ".join(f"[{title}]({up}{target})" for title, target in SDK_GUIDES[name])
             parts.append(f"Guide: {links}.\n")
         return "\n".join(parts)
 
@@ -649,46 +697,69 @@ def sdk_reference(root):
             return attributes.get(name)
         return ast.get_docstring(node) if node is not None else None
 
-    grouped = {name for _, names in SDK_GROUPS for name in names}
-    if unknown := sorted(grouped - set(exports)):
-        raise ValueError(
-            f"SDK_GROUPS names what rflow.local does not export: {unknown}"
-        )
-    groups = [(title, [name for name in names]) for title, names in SDK_GROUPS]
-    if rest := [name for name in exports if name not in grouped]:
-        raise ValueError(f"name the SDK_GROUPS group of each rflow.local export: {rest}")
-    if others:
-        groups.append(("Other public definitions", others))
+    lowered = [name.lower() for _, _, names in SDK_GROUPS for name in names]
 
-    def table(names):
-        return "| Name | Summary |\n| --- | --- |\n" + "".join(
-            f"| [{code(name)}](#{name.lower()}) | {summary_line(doc_of(name))} |\n"
+    def anchor(name):
+        """The heading id of an entry: its lower-case name, and for a class
+        whose name differs from a function's only in case, with `-class`."""
+        clash = lowered.count(name.lower()) > 1 and name[:1].isupper()
+        return name.lower() + ("-class" if clash else "")
+
+    grouped = [name for _, _, names in SDK_GROUPS for name in names]
+    if twice := sorted({name for name in grouped if grouped.count(name) > 1}):
+        raise ValueError(f"SDK_GROUPS lists names in more than one group: {twice}")
+    if unknown := sorted(set(grouped) - set(exports) - set(others)):
+        raise ValueError(
+            f"SDK_GROUPS names what rflow.local does not define publicly: {unknown}"
+        )
+    if rest := [name for name in [*exports, *others] if name not in grouped]:
+        raise ValueError(f"name the SDK_GROUPS group of each public rflow.local name: {rest}")
+    pages = {}
+    for title, slug, names in SDK_GROUPS:
+        table = "| Name | Summary |\n| --- | --- |\n" + "".join(
+            f"| [{code(name)}](#{anchor(name)}) | {summary_line(doc_of(name))} |\n"
             for name in names
         )
-
-    parts = [
+        parts = [
+            f"# {title}\n",
+            GENERATED_NOTICE.format(source=f"`{SDK_MODULE}`"),
+            f"Import these names from `rflow.local`, for example "
+            f"`from rflow.local import {names[0]}`.",
+        ]
+        if hidden := [name for name in names if name not in exports]:
+            parts[-1] += (
+                " " + ", ".join(map(code, hidden))
+                + (" is" if len(hidden) == 1 else " are")
+                + " importable but not in `__all__`, so `from rflow.local import *` "
+                "leaves it out."
+            )
+        parts[-1] += "\n"
+        parts.append(table)
+        parts.extend(entry(name) for name in names)
+        pages[f"{SDK_DIR}/{slug}.md"] = "\n".join(parts)
+    index = [
         "# Python SDK reference\n",
         GENERATED_NOTICE.format(source=f"`{SDK_MODULE}`"),
         "Workflows import from `rflow.local`, for example "
-        "`from rflow.local import task`. This page lists the names in "
-        "`rflow.local.__all__` by purpose, then the module's other public "
-        "definitions. It is generated from the module source; Python keeps "
-        "each docstring, so `help(rflow.local.task)` shows the same text. "
-        "A workflow file may also import `run`, `resume` or any other name here "
-        "and call it under `if __name__ == \"__main__\":`, so that `python "
-        "orders.py` runs it; see [`run`](#run).\n",
-        "".join(f"- [{title}](#{heading_anchor(title)})\n" for title, _ in groups),
+        "`from rflow.local import task`. Each page below lists the names for one "
+        "purpose, with their signatures and docstrings. The pages are generated "
+        "from the module source; Python keeps each docstring, so "
+        "`help(rflow.local.task)` shows the same text. A workflow file may also "
+        "import `run`, `resume` or any other name and call it under "
+        "`if __name__ == \"__main__\":`, so that `python orders.py` runs it; see "
+        "[`run`](run.md#run).\n",
+        "| Page | Names |\n| --- | --- |\n" + "".join(
+            f"| [{title}]({slug}.md) | "
+            + ", ".join(f"[{code(name)}]({slug}.md#{anchor(name)})" for name in names)
+            + " |\n"
+            for title, slug, names in SDK_GROUPS
+        ),
     ]
-    for title, names in groups:
-        parts.append(f"## {title}\n")
-        if title == "Other public definitions":
-            parts.append(
-                "These names are importable from `rflow.local` but are not in "
-                "its `__all__`.\n"
-            )
-        parts.append(table(names))
-        parts.extend(entry(name) for name in names)
-    return "\n".join(parts)
+    pages[f"{SDK_DIR}/index.md"] = "\n".join(index)
+    nav = [("Overview", f"{SDK_DIR}/index.md")] + [
+        (title, f"{SDK_DIR}/{slug}.md") for title, slug, _ in SDK_GROUPS
+    ]
+    return pages, nav
 
 
 CLI_CAPTURE = r"""
@@ -1268,6 +1339,189 @@ def runtime_errors_reference(root):
     return "\n".join(parts)
 
 
+# Task and run states: the state vocabularies of the store schema, with
+# the meaning of each state from STATES. The code is the inventory: a state
+# added to or removed from a vocabulary fails `check-generated` until
+# STATES describes exactly the stored spellings.
+STATES = "docs/reference/states.toml"
+
+
+def prose(text):
+    """Hand-written Markdown from a reference TOML, safe inside a table cell."""
+    return text.strip().replace("|", "\\|")
+
+
+
+STATES_SOURCE = "crates/flow-store-api/src/rows.rs"
+VOCABULARY = re.compile(
+    r"^vocabulary! \{\n(?:\s*///[^\n]*\n)*\s*(\w+) \{\n((?:\s*\w+ => \"[a-z_]+\",\n)+)\s*\}\n\}",
+    re.MULTILINE,
+)
+
+
+def state_vocabularies(root):
+    """Each `vocabulary!` of the store schema: name -> stored spellings, in order."""
+    text = read_source(root, STATES_SOURCE).decode()
+    return {
+        match[1]: re.findall(r'=> "([a-z_]+)"', match[2])
+        for match in VOCABULARY.finditer(text)
+    }
+
+
+def terminal_states(root, name):
+    """The spellings `NAME::is_terminal` accepts, or None when it has none."""
+    text = read_source(root, STATES_SOURCE).decode()
+    found = re.search(
+        rf"impl {name} \{{.*?fn is_terminal\(self\) -> bool \{{\s*matches!\(\s*self,([^)]*)\)",
+        text, re.DOTALL)
+    if found is None:
+        return None
+    body = re.search(rf"{name} \{{\n((?:\s*\w+ => \"[a-z_]+\",\n)+)", text)[1]
+    spelling = dict(re.findall(r'(\w+) => "([a-z_]+)"', body))
+    return {spelling[variant] for variant in re.findall(r"Self::(\w+)", found[1])}
+
+
+def states_reference(root):
+    """Render each described state vocabulary, checked against the schema."""
+    catalog = tomllib.loads(read_source(root, STATES).decode())
+    vocabularies = state_vocabularies(root)
+    parts = [
+        "# Task and run states\n",
+        GENERATED_NOTICE.format(source=f"`{STATES}`, checked against the store schema"),
+        "These are the states that `rflow inspect`, `rflow runs list` and the "
+        "Python SDK report, spelled as they are stored. The same states apply on "
+        "SQLite and PostgreSQL.\n",
+    ]
+    if set(catalog) != {"vocabulary"}:
+        raise ValueError(f"{STATES}: expected [[vocabulary]] tables only")
+    for entry in catalog["vocabulary"]:
+        name = entry.get("name")
+        if not {"name", "title", "intro", "states"} <= set(entry) <= {
+                "name", "title", "intro", "states", "column"}:
+            raise ValueError(f"{STATES}: vocabulary {name} needs name, title, intro and states, "
+                             "and may set column")
+        column = entry.get("column", "State")
+        if name not in vocabularies:
+            raise ValueError(f"{STATES}: {STATES_SOURCE} has no vocabulary {name}")
+        states = entry["states"]
+        stored = vocabularies[name]
+        if missing := [state for state in stored if state not in states]:
+            raise ValueError(f"{STATES}: describe the {name} states {missing}")
+        if stale := sorted(states.keys() - set(stored)):
+            raise ValueError(f"{STATES}: {name} has no states {stale}; remove them")
+        if empty := [state for state, meaning in states.items()
+                     if not isinstance(meaning, str) or not meaning.strip()]:
+            raise ValueError(f"{STATES}: {name} states without a meaning: {empty}")
+        terminal = terminal_states(root, name)
+        parts.append(f"## {entry['title']}\n")
+        parts.append(prose(entry["intro"].strip()) + "\n")
+        if terminal is None:
+            parts.append(f"| {column} | Meaning |\n| --- | --- |\n" + "".join(
+                f"| {code(state)} | {prose(states[state].strip())} |\n"
+                for state in stored))
+        else:
+            parts.append(f"| {column} | Final | Meaning |\n| --- | --- | --- |\n" + "".join(
+                f"| {code(state)} | {'yes' if state in terminal else 'no'} | "
+                f"{prose(states[state].strip())} |\n"
+                for state in stored))
+    return "\n".join(parts)
+
+
+# Environment variables: every `RUSTFLOW_*` name that the shipped sources
+# read, with its meaning from ENVIRONMENT. A name only a test or a fault
+# injection reads is declared there as `internal`, with the reason, and is
+# not listed on the page; names that start with `RUSTFLOW_TEST_` are tests'
+# own.
+ENVIRONMENT = "docs/reference/environment.toml"
+ENVIRONMENT_SOURCES = ("python/rflow", "crates")
+ENVIRONMENT_NAME = re.compile(r"(?<![\w])RUSTFLOW_[A-Z0-9_]*[A-Z0-9]")
+# Files that are not shipped behaviour: tests, benches and test support.
+ENVIRONMENT_SKIPPED = re.compile(
+    r"(?:^|/)(?:tests?|benches|examples|conformance|testkit)(?:/|$)"
+    r"|(?:^|/|_)tests?(?:_\w+)?\.rs$|/\w*_tests?\.py$"
+)
+
+
+def environment_sources(root):
+    """The shipped Python and Rust sources the environment scan reads, relative to root."""
+    for base in ENVIRONMENT_SOURCES:
+        for path in sorted((root / base).rglob("*")):
+            relative = str(path.relative_to(root))
+            if path.suffix not in {".py", ".rs"} or not path.is_file():
+                continue
+            if not ENVIRONMENT_SKIPPED.search(relative.removeprefix(base)):
+                yield relative
+
+
+def environment_sites(root):
+    """Each `RUSTFLOW_*` name of the shipped sources, with its `file:line` sites."""
+    sites = {}
+    for relative in environment_sources(root):
+        text = (root / relative).read_text(encoding="utf-8")
+        if relative.endswith(".rs"):
+            text = without_tests(text)
+        for match in ENVIRONMENT_NAME.finditer(text):
+            if match[0].startswith("RUSTFLOW_TEST_"):
+                continue
+            line = text.count("\n", 0, match.start()) + 1
+            sites.setdefault(match[0], []).append(f"{relative}:{line}")
+    return sites
+
+
+def environment_reference(root):
+    """Render the environment variables RustFlow reads, checked against the code."""
+    catalog = tomllib.loads(read_source(root, ENVIRONMENT).decode())
+    if set(catalog) != {"sections", "variables"}:
+        raise ValueError(f"{ENVIRONMENT}: expected [sections.*] and [variables.*] tables")
+    sites = environment_sites(root)
+    sections = catalog["sections"]
+    rows = {name: [] for name in sections}
+    for name, entry in catalog["variables"].items():
+        if name not in sites:
+            raise ValueError(f"{ENVIRONMENT}: no shipped source reads {name}; remove it")
+        if "internal" in entry:
+            if set(entry) != {"internal"} or not entry["internal"].strip():
+                raise ValueError(f"{ENVIRONMENT}: {name} is internal, with a reason only")
+            continue
+        if set(entry) - {"section", "meaning", "default"} or not all(
+            isinstance(entry.get(key), str) and entry[key].strip()
+            for key in ("section", "meaning")
+        ):
+            raise ValueError(f"{ENVIRONMENT}: {name} needs a section and a meaning")
+        if entry["section"] not in rows:
+            raise ValueError(f"{ENVIRONMENT}: {name} names no section {entry['section']!r}")
+        rows[entry["section"]].append((name, entry))
+    if missing := sorted(sites.keys() - catalog["variables"].keys()):
+        raise ValueError(
+            f"describe the new environment variables in {ENVIRONMENT}: "
+            + ", ".join(f"{name} ({sites[name][0]})" for name in missing)
+        )
+    if empty := [name for name, found in rows.items() if not found]:
+        raise ValueError(f"{ENVIRONMENT}: sections without variables: {empty}")
+    parts = [
+        "# Environment variables\n",
+        GENERATED_NOTICE.format(source=f"`{ENVIRONMENT}`, checked against the code"),
+        "These are the environment variables that `rflow` and the Python SDK "
+        "read. Each is optional unless a command's help says it needs it. "
+        "A task process receives the whole environment of the worker that "
+        "starts it, unfiltered, so your tasks can read their own variables.\n",
+    ]
+    for name, section in sections.items():
+        parts.append(f"## {section['title']}\n")
+        if section.get("intro"):
+            parts.append(prose(section["intro"].strip()) + "\n")
+        parts.append(
+            "| Variable | Default | Meaning |\n| --- | --- | --- |\n"
+            + "".join(
+                f'| <code id="{variable}">{variable.replace("_", "_<wbr>")}</code> | '
+                f"{prose(entry.get('default', 'unset').strip())} | "
+                f"{prose(entry['meaning'].strip())} |\n"
+                for variable, entry in sorted(rows[name])
+            )
+        )
+    return "\n".join(parts)
+
+
 # Generated reference pages, committed under docs/ and rebuilt by
 # `public_docs.py generate`. A renderer returns one page's text, or a
 # (pages, nav) pair for a directory of pages.
@@ -1293,11 +1547,13 @@ def feature_status_reference(root):
 
 
 GENERATED_PAGES = {
-    "Python SDK (rflow.local)": ("reference/python-sdk.md", sdk_reference),
-    "Command line (flow)": (CLI_DIR, cli_reference),
+    "Python SDK": (SDK_DIR, sdk_reference),
+    "Command line": (CLI_DIR, cli_reference),
     "Limits": ("reference/limits.md", limits_reference),
     "Diagnostics and refusals": ("reference/diagnostics.md", diagnostics_reference),
     "Runtime errors": ("reference/runtime-errors.md", runtime_errors_reference),
+    "Task and run states": ("reference/states.md", states_reference),
+    "Environment variables": ("reference/environment.md", environment_reference),
     "Feature status": (feature_status.PAGE, feature_status_reference),
 }
 
@@ -1360,10 +1616,44 @@ def region_bounds(text, name, page):
     return text.index(begin) + len(begin), text.index(end)
 
 
+# A status region under a public page's title: `<!-- generated: status ID -->`
+# then `<!-- end generated: status ID -->`, naming one or more feature ids of
+# `docs/reference/features.toml` separated by spaces. It stays empty while
+# each feature is plainly Available, and otherwise holds a generated "Status"
+# note, so no page types a status by hand.
+STATUS_REGION = re.compile(r"^<!-- generated: (status(?: [a-z0-9][a-z0-9-]*)+) -->$", re.MULTILINE)
+
+
+def status_regions(root):
+    """Each status region of the public pages: name -> (path, render)."""
+    regions = {}
+    context = {}
+
+    def render_status(page, ids):
+        def render(root):
+            if not context:
+                context["declarations"] = feature_status.load(root)
+                context["facts"] = feature_facts(root)
+            return feature_status.status_note(
+                ids, context["declarations"], context["facts"], page)
+        return render
+
+    for page in PUBLIC_PAGES.values():
+        # A missing page is the site build's refusal, not this one's.
+        path = root / "docs" / page
+        if not path.is_file():
+            continue
+        for name in STATUS_REGION.findall(path.read_text(encoding="utf-8")):
+            regions[(f"docs/{page}", name)] = render_status(page, name.split()[1:])
+    return regions
+
+
 def generated_regions(root):
     """Every hand-written page with its generated regions rebuilt: (page, current, rebuilt)."""
     pages = {}
-    for name, (page, render) in GENERATED_REGIONS.items():
+    items = [(name, page, render) for name, (page, render) in GENERATED_REGIONS.items()]
+    items += [(name, page, render) for (page, name), render in status_regions(root).items()]
+    for name, page, render in items:
         if page not in pages:
             text = (root / page).read_text(encoding="utf-8")
             pages[page] = (text, text)
@@ -1374,18 +1664,19 @@ def generated_regions(root):
 
 
 def generated(root):
-    """Every generated page's text by docs-relative path, and their navigation."""
+    """Every generated page's text by docs-relative path, and their navigation:
+    the nav entry of each GENERATED_PAGES page or directory, by that path."""
     pages = {}
-    nav = []
+    nav = {}
     for title, (page, render) in GENERATED_PAGES.items():
         result = render(root)
         if isinstance(result, str):
             pages[page] = result
-            nav.append((title, page))
+            nav[page] = (title, page)
         else:
             directory_pages, directory_nav = result
             pages.update(directory_pages)
-            nav.append((title, directory_nav))
+            nav[page] = (title, directory_nav)
     return pages, nav
 
 
@@ -1888,28 +2179,34 @@ def toml_nav(items, indent="  "):
 
 
 def site_nav(reference_nav):
-    """The navigation tabs: each section's titled pages, in NAV_SECTIONS order."""
+    """The navigation tabs: each section's titled pages, in NAV_SECTIONS order.
+
+    ``reference_nav`` maps each GENERATED_PAGES path to its nav entry.
+    """
     titles = {page: title for title, page in PUBLIC_PAGES.items()}
     placed = []
     for pages in NAV_SECTIONS.values():
         for page in pages:
             if isinstance(page, tuple):
                 placed.extend(page[1])
-            elif page:
+            else:
                 placed.append(page)
-    if sorted(placed) != sorted(titles):
-        raise ValueError("NAV_SECTIONS must place every public page exactly once")
+    if sorted(placed) != sorted([*titles, *reference_nav]):
+        raise ValueError(
+            "NAV_SECTIONS must place every public page and generated page exactly once")
+
+    def item(page):
+        return reference_nav[page] if page in reference_nav else (titles[page], page)
+
     nav = []
     for section, pages in NAV_SECTIONS.items():
         items = []
         for page in pages:
-            if page is GENERATED:
-                items.extend(reference_nav)
-            elif isinstance(page, tuple):
+            if isinstance(page, tuple):
                 group, members = page
-                items.append((group, [(titles[member], member) for member in members]))
+                items.append((group, [item(member) for member in members]))
             else:
-                items.append((titles[page], page))
+                items.append(item(page))
         # Home is a plain tab; every other tab keeps its name with one page.
         nav.append(items[0] if section == "Home" else (section, items))
     return nav

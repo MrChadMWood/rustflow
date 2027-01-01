@@ -5,9 +5,13 @@ This page explains the words the rest of the documentation uses. The
 
 The other pages of this section go deeper:
 [How a run executes](execution.md),
+[Tasks, assets and partitions](tasks-and-assets.md),
+[Plans, revisions and runs](plans-and-runs.md),
+[The deployment model](deployment-model.md),
 [SQLite and PostgreSQL](stores.md),
 [What RustFlow guarantees](guarantees.md),
 [Loss, holds and recovery](recovery.md),
+[Security and trust boundaries](security.md),
 [Trade-offs and when not to use RustFlow](trade-offs.md) and
 [Performance](performance.md).
 

@@ -1,4 +1,6 @@
 # Retry failed tasks
+<!-- generated: status retry -->
+<!-- end generated: status retry -->
 
 A task can ask RustFlow to try it again by raising `RetryTask`, when it hits a
 condition that is safe to retry, such as a source that is not ready yet. The

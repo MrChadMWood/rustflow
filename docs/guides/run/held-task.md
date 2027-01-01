@@ -1,4 +1,15 @@
 # Resolve a held task
+<!-- generated: status holds once -->
+
+!!! info "Status"
+
+    **Held tasks and loss policy:** available; a plan that combines it with certain other features or options is refused before anything runs: [`LOSS_POLICY_REQUEST_SCOPE`](../../reference/diagnostics.md#LOSS_POLICY_REQUEST_SCOPE), [`LOSS_POLICY_ROUTE`](../../reference/diagnostics.md#LOSS_POLICY_ROUTE).
+
+    **Effects that must happen once:** available; a plan that combines it with certain other features or options is refused before anything runs: [`ONCE_REQUEST_SCOPE`](../../reference/diagnostics.md#ONCE_REQUEST_SCOPE), [`ONCE_ROUTE`](../../reference/diagnostics.md#ONCE_ROUTE), [`ONCE_WITH_FACET`](../../reference/diagnostics.md#ONCE_WITH_FACET).
+
+    [Feature status](../../reference/feature-status.md) lists every feature.
+
+<!-- end generated: status holds once -->
 
 When the runner disappears while a task is running, RustFlow cannot tell
 whether the task's side effects happened, so it marks the task `held` instead

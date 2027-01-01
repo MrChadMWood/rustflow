@@ -1,4 +1,6 @@
 # Lay out a project
+<!-- generated: status projects triggers limits -->
+<!-- end generated: status projects triggers limits -->
 
 A project keeps your flows, their settings and the places they run in one
 directory, usually one repository. Use one as soon as a flow should run on a

@@ -18,22 +18,32 @@ def first_heading(page):
 
 
 class Navigation(unittest.TestCase):
+    def reference(self):
+        return {page: (title, page) for title, (page, _) in public_docs.GENERATED_PAGES.items()}
+
     def test_sections_place_every_public_page_once(self):
-        reference = [("Generated", "reference/limits.md")]
-        nav = public_docs.site_nav(reference)
+        nav = public_docs.site_nav(self.reference())
         self.assertEqual(
             [entry[0] for entry in nav],
             ["Home", "Learn", "Guides", "Concepts", "Reference", "About"],
         )
         self.assertEqual(nav[0], ("Home", "index.md"))
-        self.assertEqual(dict(nav)["Reference"][0], reference[0])
+        self.assertEqual(dict(nav)["Reference"][0], ("Command line", "reference/cli"))
 
     def test_unplaced_public_page_is_refused(self):
         sections = dict(public_docs.NAV_SECTIONS)
         sections["About"] = sections["About"][1:]
         with unittest.mock.patch.object(public_docs, "NAV_SECTIONS", sections):
             with self.assertRaisesRegex(ValueError, "exactly once"):
-                public_docs.site_nav([])
+                public_docs.site_nav(self.reference())
+
+    def test_unplaced_generated_page_is_refused(self):
+        sections = dict(public_docs.NAV_SECTIONS)
+        sections["Reference"] = [entry for entry in sections["Reference"]
+                                 if entry != "reference/feature-status.md"]
+        with unittest.mock.patch.object(public_docs, "NAV_SECTIONS", sections):
+            with self.assertRaisesRegex(ValueError, "exactly once"):
+                public_docs.site_nav(self.reference())
 
     def test_navigation_title_is_the_page_heading(self):
         for title, page in public_docs.PUBLIC_PAGES.items():
@@ -56,6 +66,9 @@ class Navigation(unittest.TestCase):
         for page in public_docs.section_pages("Guides"):
             with self.subTest(page=page):
                 text = (public_docs.ROOT / "docs" / page).read_text(encoding="utf-8")
+                # A generated status region under the title is not the opening.
+                text = re.sub(r"<!-- generated: (status[^>]*) -->\n.*?"
+                              r"<!-- end generated: \1 -->\n", "", text, flags=re.DOTALL)
                 opening = text.split("\n\n")[1]
                 self.assertRegex(opening, r"^[A-Z`]")
                 self.assertLessEqual(len(re.findall(r"[.!?](?:\s|$)", opening)), 3)

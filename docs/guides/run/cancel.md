@@ -1,4 +1,6 @@
 # Cancel work
+<!-- generated: status cancel -->
+<!-- end generated: status cancel -->
 
 `rflow cancel` stops RustFlow from starting a task, or every task in a run, and
 from accepting a late result. The `rflow run` that is running a cancelled
