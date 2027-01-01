@@ -23,7 +23,10 @@ use crate::{
 use flow_model::identity::blob_digest;
 use serde_json::{Value, json};
 
-const SOURCE_BYTES: usize = 256 * 1024;
+/// Bytes of one project YAML file: the project file, a `config-paths`
+/// fragment or a `targets-file`. The SDK and the native reader apply this
+/// one bound (`project_yaml_bytes` in the native limits table).
+pub const PROJECT_YAML_BYTES: usize = 256 * 1024;
 const DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 fn line_of(node: &Node, fallback: usize) -> usize {
@@ -72,15 +75,18 @@ pub fn read_project_yaml(source: &str) -> Result<String, Failure> {
         diagnostic: document::error_report(&error, DIAGNOSTIC_BYTES).ok(),
     };
     let parser = Limits {
-        bytes: SOURCE_BYTES,
+        bytes: PROJECT_YAML_BYTES,
         depth: 32,
-        events: 64 * 1024,
+        // Every event takes at least one source byte, so a file within
+        // the byte bound stays within the event bound.
+        events: PROJECT_YAML_BYTES,
         key_bytes: 1024,
-        scalar_bytes: SOURCE_BYTES,
+        scalar_bytes: PROJECT_YAML_BYTES,
         work: 4 * 1024 * 1024,
     };
+    // Nodes, like events, are bounded by the source bytes.
     let (root, _, _) =
-        document::construct_admitted(source, parser, 4096, 32 * 1024 * 1024, 64 * 1024)
+        document::construct_admitted(source, parser, 4096, 32 * 1024 * 1024, PROJECT_YAML_BYTES)
             .map_err(failure)?;
     Ok(json!({
         "version": 1,
@@ -121,6 +127,36 @@ mod tests {
         for source in ["a: 1\na: 2\n", "a: &x 1\nb: *x\n", "a: !!str 1\n", "- 1\n"] {
             assert!(read_project_yaml(source).is_err(), "{source}");
         }
+    }
+
+    /// `name: x\nflows: [a, a, ...]` padded with a comment to `size` bytes.
+    fn dense(size: usize) -> String {
+        let mut source = String::from("name: x\nflows: [a");
+        while source.len() + 3 + 2 <= size {
+            source.push_str(", a");
+        }
+        source.push_str("]\n");
+        while source.len() < size {
+            source.push_str(if size - source.len() >= 3 {
+                "#\n"
+            } else {
+                "\n"
+            });
+        }
+        source.truncate(size);
+        source
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_bound_reads_and_one_byte_more_is_refused() {
+        let source = dense(PROJECT_YAML_BYTES);
+        assert_eq!(source.len(), PROJECT_YAML_BYTES);
+        read(&source);
+        let over = format!("{source}\n");
+        assert_eq!(
+            read_project_yaml(&over).map(|_| ()).map_err(|f| f.code),
+            Err("RESOURCE_LIMIT")
+        );
     }
 
     #[test]

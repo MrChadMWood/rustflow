@@ -2617,6 +2617,7 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
         ("plan_source_bytes", MAX_PLAN_SOURCE_BYTES),
         ("plan_tasks_ceiling", MAX_PLAN_TASKS),
         ("plan_tasks_default", DEFAULT_PLAN_TASKS),
+        ("project_yaml_bytes", flow_frontends::PROJECT_YAML_BYTES),
         ("recorded_assets", MAX_RECORDED_ASSETS),
         ("request_bytes", super::MAX_RUN_BYTES),
         ("route_task_inputs", ROUTE_TASK_INPUTS),

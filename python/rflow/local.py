@@ -138,6 +138,7 @@ _LIMITS = {
     "plan_source_bytes": 8388608,
     "plan_tasks_ceiling": 100000,
     "plan_tasks_default": 100000,
+    "project_yaml_bytes": 262144,
     "recorded_assets": 16,
     "request_bytes": 67108864,
     "route_task_inputs": 64,

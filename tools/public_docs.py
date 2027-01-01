@@ -183,6 +183,9 @@ LIMIT_MEANINGS = {
     "plan_tasks_ceiling": "Highest task limit a deployment may configure for one plan.",
     "plan_tasks_default": "Task limit of one plan when the deployment does "
     "not configure one.",
+    "project_yaml_bytes": "Bytes of one project YAML file: `rflow_project.yml`, "
+    "a `config-paths` fragment or the `targets-file`. A larger file is refused "
+    "with `PROJECT_YAML_TOO_LARGE`.",
     "recorded_assets": "Assets one task records (its declared assets).",
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",

@@ -49,7 +49,9 @@ SCHEMA = "rflow.project/1"
 PLAN_SCHEMA = "rflow.project-plan/1"
 FLOWS_SCHEMA = "rflow.project-flows/1"
 PROJECT_FILE = "rflow_project.yml"
-_YAML_LIMIT = 256 * 1024
+# Bytes of one project YAML file, from the native limits table; the native
+# reader refuses a larger file with the same code.
+_YAML_LIMIT = local._LIMITS["project_yaml_bytes"]
 _FLOW_LIMIT = 4096
 _ROLES = ("tasks", "automation", "retention", "history", "lineage", "catalog", "maintenance", "all")
 # Maintenance kinds a `maintenance:KIND` role may name (`flow_store_api::MaintenanceKind`).
@@ -425,18 +427,34 @@ def _convert(tree, file):
     return _Node(tag, value, file, line)
 
 
+def _too_large(shown, size):
+    """The refusal of a project YAML file of ``size`` bytes, over the bound."""
+    hint = ("move sections or entries into fragment files in a `config-paths` directory"
+            if shown == PROJECT_FILE else "split it into smaller files")
+    return ProjectError(
+        f"{shown}: PROJECT_YAML_TOO_LARGE: the file is {size} bytes, over the limit of "
+        f"{_YAML_LIMIT} bytes ({_YAML_LIMIT // 1024} KiB) for one project YAML file; "
+        f"{hint}, each within the same limit"
+    )
+
+
 def _read_yaml(root, path):
     """The located tree of one YAML file; ``path`` is relative to ``root``."""
     shown = path.as_posix()
     try:
-        raw = local._read_regular_file(root / path, _YAML_LIMIT, shown)
+        # Refuse pipes, devices, etc. without blocking on their open or read.
+        with os.fdopen(os.open(root / path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ProjectError(f"{shown} must be a regular file")
+            raw = stream.read(_YAML_LIMIT + 1)
+        if len(raw) > _YAML_LIMIT:
+            raise _too_large(shown, max(info.st_size, len(raw)))
         raw.decode("utf-8")
     except UnicodeError:
         raise ProjectError(f"{shown}: YAML must be UTF-8") from None
     except OSError:
         raise ProjectError(f"{shown}: cannot read the file") from None
-    except ValueError as exc:
-        raise ProjectError(str(exc)) from None
     if not raw.strip():
         raise ProjectError(f"{shown}:1: the file is empty")
     result = local._native((["project-yaml"], raw), capture=True, diagnostic=True)
@@ -451,6 +469,8 @@ def _read_yaml(root, path):
         line = f":{int(match[2])}" if match[2] else ""
         first = f" (first at line {int(match[4])})" if match[4] else ""
         code = match[1].decode()
+        if code == "PROJECT_YAML_TOO_LARGE":
+            raise _too_large(shown, len(raw))
         hint = ""
         if code == "YAML_AMBIGUOUS_SCALAR" and match[2]:
             hint = _ambiguous_hint(raw, int(match[2]), int(match[3]))

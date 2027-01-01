@@ -17,7 +17,7 @@ mod structure_yaml;
 pub mod typed_scalar;
 pub mod yaml;
 pub use ordinary_yaml::{validate_named_yaml, validate_ordinary_yaml};
-pub use project_yaml::read_project_yaml;
+pub use project_yaml::{PROJECT_YAML_BYTES, read_project_yaml};
 pub use structure_yaml::validate_assets_yaml;
 pub use yaml::{Backend, Limits, Location, Rejection, Report, inspect};
 pub(crate) use yaml::{fail, inspect_capture};

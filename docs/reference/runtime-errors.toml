@@ -579,6 +579,11 @@ section = "projects"
 when = "The project, or the desired state planned from it, is not valid or is too large to plan."
 next = "Fix the project file as the message says and plan again."
 
+[codes.PROJECT_YAML_TOO_LARGE]
+section = "projects"
+when = "A project YAML file (`rflow_project.yml`, a `config-paths` fragment or the `targets-file`) is larger than `project_yaml_bytes` in `rflow limits native`, 256 KiB. The message names the file, its size and the limit."
+next = "Move sections or entries of the project file into fragment files in a `config-paths` directory, or split the named file, so that each file is within the limit."
+
 [codes.PROJECT_NOT_APPLIED]
 section = "projects"
 when = "`rflow run --target` or another project command found that the project file differs from what was applied to the target."
