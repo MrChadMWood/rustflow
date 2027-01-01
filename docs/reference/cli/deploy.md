@@ -403,8 +403,9 @@ worker options:
                         never run these tasks or groups
   --artifact-root DIR, --object-store CONFIG
                         the artifact stores this worker reads and writes
-                        large values to; the orphan sweep (artifacts.sweep)
-                        runs only on a worker with one
+                        large values to (on --target T, default: the
+                        target's artifacts); the orphan sweep
+                        (artifacts.sweep) runs only on a worker with one
   --no-maintenance      claim no maintenance job (by default an idle worker
                         takes one due job before it exits; the jobs that
                         delete, such as removing worker registrations
@@ -423,10 +424,11 @@ worker options:
                         (`rflow project apply`): its roles, bounds, pools,
                         queues, capabilities, allow and exclude lists, slots
                         and idle exit; flags may only narrow it
-  --once                do the work available now and exit; with none, exit
-                        without registering (what `rflow run --target` runs);
-                        with --idle-exit, wait up to that long for work, such
-                        as a schedule's next tick, before exiting
+  --once                do the work available now and exit as soon as the
+                        store shows nothing this worker may run; with none,
+                        exit without registering (what `rflow run --target`
+                        runs); with --idle-exit, wait up to that long for
+                        work, such as a schedule's next tick, before exiting
   Options followed by ... repeat. Roles and bounds are stored in the
   worker's capability; flags may only narrow the worker's profile, never
   widen it. Roles route work; they are not isolation.
@@ -505,9 +507,11 @@ A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
 With on-limit: wait (the default) a new run is created and none of its tasks
 starts until fewer than N earlier runs of the flow are active; the command
-then waits like any worker, until its idle exit (1 s for --once, or
---idle-exit) or --max-wall. With on-limit: skip a new run at the limit is not
-started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
+then waits like any worker: --once exits as soon as nothing it may run is
+claimable, --idle-exit waits up to that long, --max-wall bounds either; a
+later invocation or a resident worker starts the waiting run once it may.
+With on-limit: skip a new run at the limit is not started: the command
+prints RUN_LIMIT_REACHED, writes nothing and exits 3.
 Held, deferred and waiting runs count as active.
 
 Before it writes anything, rflow run --target plans the project against the

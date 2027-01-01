@@ -537,8 +537,9 @@ With on-limit: wait (the default) a new run is created and none of its tasks
 starts until fewer than N earlier runs of the flow are active; the command
 then waits like any worker: --once exits as soon as nothing it may run is
 claimable, --idle-exit waits up to that long, --max-wall bounds either; a
-later invocation or a resident worker starts the waiting run once it may. With on-limit: skip a new run at the limit is not
-started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
+later invocation or a resident worker starts the waiting run once it may.
+With on-limit: skip a new run at the limit is not started: the command
+prints RUN_LIMIT_REACHED, writes nothing and exits 3.
 Held, deferred and waiting runs count as active.
 
 Before it writes anything, rflow run --target plans the project against the
