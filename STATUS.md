@@ -1,8 +1,7 @@
 # Development status
 
-Revision 3.2 of the 29 November 2026 architecture review is the adopted target
-for the initial beta. Exact-source Alpha Preview validation is complete for its
-tested artifact boundary. Initial-beta qualification remains `NOT_RUN`.
+RustFlow is in Alpha Preview. The [initial-release scope](docs/architecture/initial-release.md)
+defines the initial beta; the beta release gate has not yet passed.
 
 The [installed preview](docs/runbooks/local-preview.md) runs Python DAGs on the
 execution engine: one SQLite file or PostgreSQL schema holds any number of runs,
@@ -15,32 +14,21 @@ the engine does not run yet keeps an earlier route, whose
 [local PostgreSQL](docs/runbooks/postgres-preview.md) mode uses a dedicated
 database and Unix socket.
 
-Use [current implementation](docs/reference/current-implementation.md) for source
-entry points, [implementation priorities](docs/development/implementation-priorities.md)
-for the delivery sequence, and the [acceptance catalog](contracts/acceptance.json)
-for adopted exits.
+[Current implementation](docs/reference/current-implementation.md) maps the
+source entry points. The [acceptance catalog](contracts/acceptance.json) lists
+each beta acceptance case and the command that proves it;
+`python3 -B tools/project.py route-report` lists what each case still uses of
+the earlier route.
 
-Acceptance status uses strict PASS, defined in the
-[contract overview](contracts/work-items-and-acceptance.md#meaning-of-pass-and-of-a-subset-result).
-Each case's status is recorded in [contracts/acceptance.json](contracts/acceptance.json).
-A case whose narrower binding passed stays `NOT_RUN` and records that result
-separately as `subset_result`, which lists its unmet clauses.
-`python3 -B tools/project.py check-contracts` derives the current counts
-(`status_counts`, where PASS is split by binding route into `PASS_ENGINE`,
-`PASS_OLD_ROUTE` and `PASS_MIXED_ROUTE`, and `NOT_RUN_WITH_SUBSET_PASS` is a
-`NOT_RUN` case with a subset result); `route-report` lists what each old-route
-or mixed case uses of the old route. This page does not restate them. The open work includes:
+Not yet done for the beta:
 
 - running the features the earlier route still handles on the execution engine
-  (capture and confirmed consumption, and the old command
-  forms: mapped windows and pinned `provision-postgres` runs), then deleting
-  that route;
-- replacing native, sidecar and source-built binding steps with installed product
-  routes;
-- passing the maintained gate on a current integrated cut.
+  (capture and confirmed consumption, and the old command forms: mapped windows
+  and pinned `provision-postgres` runs), then deleting that route;
+- replacing native, sidecar and source-built acceptance steps with installed
+  product commands;
+- passing the release gate on the release commit.
 
-The previous LF task/qualification system is retired as release authority. Exact
-old-reader compatibility, migration horizons, B01/B02-style campaigns and
-candidate-machine admission are not inherited release prerequisites. Normal
-licensing, security, accurate support statements and validation of what is
-actually shipped still apply, without restoring the old approval bureaucracy.
+Exact old-reader compatibility, migration horizons and candidate-machine
+admission are not release prerequisites. Licensing, security, accurate support
+statements and validation of what is actually shipped still apply.

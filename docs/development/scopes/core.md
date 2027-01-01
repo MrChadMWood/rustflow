@@ -135,7 +135,7 @@ producer (`20`). The consumer selects `up.other` by the relation's exact
 invocation (not `up.result`) and passes it as `down(payload)` through the
 ordinary worker exchange (`42`). This tests an in-memory named selection, not
 named acceptance or a workspace-admitted consumer. For the native named
-consumer, use the M4-02 `named_dependency_exact_argument_and_metadata_only_resume`
+consumer, use the `named_dependency_exact_argument_and_metadata_only_resume`
 case: bind `consumer.payload` to `producer.right` from the relation's invocation,
 then load that slot from its exact accepted receipt under the retained named
 contract. Neither the producer's ordinary return nor a sibling slot qualifies.
@@ -934,7 +934,7 @@ The engine's ordered tasks (`@task(order=...)`, guard 9) carry the
 cross-run prior-day policy and its repair; see the
 `engine_ordered_days` installed journey.
 
-### Sparse accepted-capture ordering (R32-M4-04)
+### Sparse accepted-capture ordering
 
 `flow_core::capture_order::plan` expands an `ExactCaptureRequest` into
 predecessor checks over whole nonempty capture batches. It reuses the native

@@ -40,6 +40,6 @@ interruption rolls back and leaves the connection usable.
 collected a fresh OSV query on 2026-10-20 for all 42 exact upstream versions:
 zero findings/errors. `tools/dependencies.py check` passes current extracted
 sources, archives, feature graph and policy. Earlier inventories and evidence
-remain unchanged. This is implementing-agent feature review; source-bound native
+remain unchanged. This is a self-review, not independent release review; source-bound native
 qualification, independent product review and release/legal clearance are
 separate obligations.

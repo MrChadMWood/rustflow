@@ -802,7 +802,7 @@ source checkout. Use one isolated offline build lane and a short private
 `TMPDIR`:
 
 ```sh
-scratch=$(mktemp -d /tmp/opencode/rf-timer-load.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-timer-load.XXXXXX)
 export CARGO_TARGET_DIR="$scratch/target" TMPDIR="$scratch/tmp"
 mkdir "$TMPDIR"
 cargo build --offline --locked -j1 -p flow-runtime --example sensor_fresh_writer \

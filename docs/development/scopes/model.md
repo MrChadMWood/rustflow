@@ -12,7 +12,7 @@ schema, data and storage versions. Model task groups as selectors/composition ov
 tasks, never as new execution units or worker asset scopes. Preserve empty, absent,
 unknown, failed and successful meanings. Revise old wire shapes as needed for the
 initial release; update real producers/consumers/tests together. No old-reader
-compatibility or frozen-golden requirement overrides the adopted semantics.
+compatibility or frozen-golden requirement overrides the current semantics.
 
 ### Bounded stock keyed child plan (R32-S18)
 

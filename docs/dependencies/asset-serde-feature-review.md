@@ -8,8 +8,8 @@
 # Typed asset serde feature delta — internal candidate
 
 LF-DX006 enables `serde/derive` in `crates/flow-model/Cargo.toml` for the
-closed, typed asset/reference records. This is implementing-agent input review,
-not independent product review or release/legal clearance.
+closed, typed asset/reference records. This is a self-review of the input,
+not independent release review or legal clearance.
 
 Compared with qualified G1 checkpoint
 `584a12b11331baabfb9f8e54b4acdeef06676220`, Cargo.lock adds only serde's

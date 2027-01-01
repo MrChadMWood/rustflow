@@ -1,10 +1,9 @@
 # Contributing to RustFlow
 
-Read [the adopted scope](docs/architecture/initial-release.md),
+Read [the initial-release scope](docs/architecture/initial-release.md),
 [current implementation](docs/reference/current-implementation.md), and
-[the development workflow](docs/development/WORKFLOW.md). The attached r3.2 review
-replaces the old development requirements. Follow current R32 tasks; do not
-resume LF tasks solely because an old ledger or retained branch names them.
+[the development workflow](docs/development/WORKFLOW.md). The initial-release
+scope replaces the earlier development requirements.
 
 New behavior goes on the execution-engine path (`flow-engine`, `flow-store-api`
 with the `v2` backends, `flow-artifacts`, `flow-runtime` `exec` and the `engine*`
@@ -17,15 +16,13 @@ From the product root:
 
 ```sh
 python3 -B tools/project.py check-contracts
-python3 -B tools/project.py task R32-M4-03 --tests
 ```
 
-These commands inspect the current task and acceptance catalogs. They do not run
-product tests or mark work complete.
+This validates the acceptance catalog. It does not run product tests.
 
 Use the source toolchain in `rust-toolchain.toml` and provision locked dependencies
 normally. Run focused tests for changed behavior, then the affected integration
-tests. At a coherent integration boundary use:
+tests. Before integrating a larger change use:
 
 ```sh
 cargo fmt --all -- --check
@@ -33,9 +30,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --all-targets --locked
 ```
 
-Add `--offline` when inputs are already provisioned. Missing inputs are a reported
+Add `--offline` when inputs are already provisioned. Report missing inputs as a
 validation limit. Do not substitute the old candidate environment, an expected
-refusal or a different workload for a required positive r3.2 behavior.
+refusal or a different workload for a required positive behavior.
 
 `python3 -B tools/project.py test-tools --list` lists current implementation
 regression checks; enumeration is not execution. Run exact selected methods with
@@ -45,15 +42,13 @@ change that removes the old restriction while retaining useful safety oracles.
 Old-reader and archive-replay selections are historical diagnostics, never a
 mandatory initial-release gate. See [build and test](docs/development/build-and-test.md).
 
-When changing current catalogs, run `check-contracts`. When changing public
+When changing the acceptance catalog, run `check-contracts`. When changing public
 documentation, run the bounded source/link checks and the
 strict site build when its optional dependencies are available; see
-[public docs](docs/development/public-docs.md). Basic Memory is an optional search
-aid; reopen canonical documents before relying on a search hit.
+[public docs](docs/development/public-docs.md).
 
-Review important persistence, concurrency, recovery and security changes
-independently. Synchronize owning docs and tests with the implementation, record
-the source/command/result and material limitations, and integrate on the actual
-recipient. Ordinary edits do not require a new qualification framework or bespoke
-proof artifact. A complete task means its stated behavior and acceptance cases
-have been demonstrated, not that a document or test selector exists.
+Have important persistence, concurrency, recovery and security changes reviewed
+independently. Update owning docs and tests with the implementation. Ordinary
+edits do not require a new qualification framework or bespoke proof artifact.
+A feature is complete when its stated behavior and acceptance cases have been
+demonstrated, not when a document or test selector exists.

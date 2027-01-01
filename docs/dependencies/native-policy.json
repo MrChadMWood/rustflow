@@ -1,7 +1,7 @@
 {
   "scope": "Internal candidate builds only; no distribution or runtime qualification",
   "authorization": "docs/decisions/dependency-preparation.md",
-  "reviewer": "OpenCode implementation agent; self-review",
+  "reviewer": "self-review, not independent release review",
   "licenses": ["MIT", "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT/Apache-2.0", "(MIT OR Apache-2.0) AND Unicode-3.0", "Unlicense OR MIT", "Zlib OR Apache-2.0 OR MIT", "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"],
   "build_scripts": {
     "libc@0.2.190": {"build.rs": "feede9bdbbcf70c6409faef8fb2f2c065e942107eb6596677bb36dce6c5075fb"},

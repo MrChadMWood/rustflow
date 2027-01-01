@@ -1,17 +1,16 @@
 # RustFlow web app: design and scope
 
-**Status:** adopted, 18 December 2026. Decisions D1–D10 (§14) are adopted
-as recommended. The beta app is implemented in [`web/app`](../../web/app) over
+**Status:** accepted, 18 December 2026, with decisions D1–D10 (§14). The beta app is implemented in [`web/app`](../../web/app) over
 the `rustflow.read/2` contract described in
 [`docs/formats/read-model-v2.md`](../formats/read-model-v2.md); this page
-remains the design rationale and the view specification. Product authority
-remains the [adopted initial-release scope](../architecture/initial-release.md)
+remains the design rationale and the view specification. Product requirements
+remain the [initial-release scope](../architecture/initial-release.md)
 and the r3.2 plan (§9 catalog and lineage, §11 static hosting, §14 H). Where
 the app needs data RustFlow does not record or export today, it renders an
 explicit "not recorded", "not exported" or "not evaluated" state, and the gap
-register (§9) names the owner.
+register (§9) names the feature that supplies it.
 
-**Settled by the user (not open questions):**
+**Fixed requirements (not open questions):**
 
 1. The web app is static. It works only from a published export on a plain
    static server with every RustFlow process stopped. There is no live,
@@ -21,8 +20,8 @@ register (§9) names the owner.
    front end reads through one swappable data-access layer. A later move to a
    live app must not require reshaping exported data.
 
-The first decision narrows R32-M5-04's "optional authenticated live read
-source" to *deferred*. The second keeps that option cheap (see
+The first requirement defers the plan's "optional authenticated live read
+source". The second keeps that option cheap (see
 [Live-migration path](#7-live-migration-path)).
 
 A clickable prototype lives in [`web-app-prototype/`](web-app-prototype/index.html).
@@ -50,7 +49,7 @@ current RustFlow cannot supply.
 12. [Technical approach](#12-technical-approach)
 13. [Phased roadmap](#13-phased-roadmap)
 14. [Open decisions](#14-open-decisions)
-15. [Alignment notes for the multi-run export](#15-alignment-notes-for-the-multi-run-export-branch)
+15. [Alignment notes for the multi-run export](#15-alignment-notes-for-the-multi-run-export)
 16. [Reference patterns](#16-reference-patterns)
 
 ---
@@ -339,8 +338,7 @@ workers can run this task and why or why not (WP06 explanation, G7).
 
 ### 5.8 Cluster ★ and worker detail ★
 
-The user asked to see the cluster node by node and which tasks were performed
-by which nodes.
+The page shows the cluster node by node and which tasks each node performed.
 
 - **Header tiles:** workers admitting work, total declared slots and running
   at cut (G4), waiting for capacity and blocked by holds, and workers needing
@@ -373,7 +371,7 @@ by which nodes.
   memory (G5) are within scope; host metrics belong to the user's monitoring
   stack (§14 D6).
 - Later: worker incarnation history (restarts), lease renewals and
-  expirations, a domain ownership view for M6-01 owned domains, and queue age
+  expirations, a domain ownership view for owned task domains, and queue age
   per pool or route.
 
 ### 5.9 Automation (schedules, sensors, backfills) ★ (basic)
@@ -535,7 +533,7 @@ not the rollup, decides whether an attempt failed.
   - Old runs and attempts are immutable, so a typical hourly republish
     rewrites only the newest collection pages, the touched resources and the
     rollups.
-  - Compaction folds deltas into a new base. Retention follows M5-03
+  - Compaction folds deltas into a new base. Retention follows the history retention policy
     reachability; pinned generations keep their files.
 - **Cut.** One consistent read per native source: SQLite read transaction,
   PostgreSQL `REPEATABLE READ`. Archived history before the hot/archive
@@ -592,7 +590,7 @@ generation pinning) lives inside `StaticSource`, as it does in today's
 
 ## 7. Live-migration path
 
-The live mode is deferred (user decision). This path keeps it cheap later:
+The live mode is deferred (requirement 1 above). This path keeps it cheap later:
 
 1. The exporter becomes a function `project(read_tx) -> resources + derived`.
    The same projector code, run per request against a read-only connection,
@@ -650,22 +648,22 @@ available.
 read from `native_task.sql`, the PostgreSQL `task_v1.sql`, the `catalog`
 command modules and `web/catalog/README.md`.
 
-| ID | Item | Today | Needed for | Proposed owner |
+| ID | Item | Today | Needed for | Supplied by |
 | --- | --- | --- | --- | --- |
-| G1 | **Attempt lifecycle instants**: `ready_at`, `claimed_at`, `started_at`, `finished_at` (and `accepted_at` on acceptance) | **Not recorded.** `attempt.deadline` is overwritten by renewal; only retry, deferral, cancellation and some cutoff clocks exist. | Durations, queue wait, timelines, throughput, utilization, freshness | R32-M1-01/M1-02 (native transitions record instants in the same transaction), surfaced by R32-M2-02 |
-| G2 | Worker per attempt in the export | Recorded (`attempt.worker` → `worker.incarnation`, `logical_id`; receipt fence), **not exported** | Who ran what, worker history | R32-M5-02/M5-04 projection |
-| G3 | Run entity and status rollup | **No run table.** A run is a column on invocations; `trigger_logical_run` exists for triggers. | Run list, run status, trigger and actor | R32-M2-02 (definition of run status from invocation states) + M5-02 |
-| G4 | Worker host identity, declared capacity/slots, heartbeat history or last-seen | **Not recorded.** `worker.runtime` holds the launcher observation (python, system, machine); `workers=N` is not stored. | Cluster cards, utilization, stale detection | R32-M1-04 (registration records host label and slots; a renewal records last_seen) |
-| G5 | Per-attempt resource usage (CPU time, peak RSS) | **Not recorded** | Resource columns, p95 memory by task | R32-M2-02, optional and cheap (`getrusage` of the child at completion). Mark as optional. |
-| G6 | Failure class and bounded message | **Not recorded** on the native route (stderr is discarded; reports omit exception text) | Error display, retry analysis | R32-M2-02 (bounded, secret-scrubbed class + message in the outcome; not logs) |
-| G7 | Placement explanation at cut | Computable (`explain_retained_placement`, policy snapshots), **not exported** | "Why is this waiting", eligibility tab | R32-M1-04 + M5-04 projection |
-| G8 | Materialization metadata (rows, bytes, user metadata) | Bundle holds IDs and artifact refs; user metadata support is limited | Asset history columns | R32-M4-02 |
-| G9 | Trigger evaluations, next due, backfill campaign progress in the export | Recorded (`trigger_evaluation`, `daily_campaign*`), **not exported** | Automation page | R32-M4-05 + M5-04 |
-| G10 | Non-accepted states (ready, claimed, held, cancelled) in the export | Recorded, **exported only for selected points** | Running/queued/blocked display | R32-M5-02 |
-| G11 | Check results per partition, schema observations | Partly recorded (bundles, `source_capture.schema`); exported only for the exact-check selector | Checks and Schema tabs | R32-M4-02/M4-03 + M5-02 |
+| G1 | **Attempt lifecycle instants**: `ready_at`, `claimed_at`, `started_at`, `finished_at` (and `accepted_at` on acceptance) | **Not recorded.** `attempt.deadline` is overwritten by renewal; only retry, deferral, cancellation and some cutoff clocks exist. | Durations, queue wait, timelines, throughput, utilization, freshness | native transitions (record instants in the same transaction), surfaced by the task lifecycle |
+| G2 | Worker per attempt in the export | Recorded (`attempt.worker` → `worker.incarnation`, `logical_id`; receipt fence), **not exported** | Who ran what, worker history | catalog and static-export projection |
+| G3 | Run entity and status rollup | **No run table.** A run is a column on invocations; `trigger_logical_run` exists for triggers. | Run list, run status, trigger and actor | task lifecycle (definition of run status from invocation states) + catalog |
+| G4 | Worker host identity, declared capacity/slots, heartbeat history or last-seen | **Not recorded.** `worker.runtime` holds the launcher observation (python, system, machine); `workers=N` is not stored. | Cluster cards, utilization, stale detection | worker registration (records host label and slots; a renewal records last_seen) |
+| G5 | Per-attempt resource usage (CPU time, peak RSS) | **Not recorded** | Resource columns, p95 memory by task | task lifecycle, optional and cheap (`getrusage` of the child at completion). Mark as optional. |
+| G6 | Failure class and bounded message | **Not recorded** on the native route (stderr is discarded; reports omit exception text) | Error display, retry analysis | task lifecycle (bounded, secret-scrubbed class + message in the outcome; not logs) |
+| G7 | Placement explanation at cut | Computable (`explain_retained_placement`, policy snapshots), **not exported** | "Why is this waiting", eligibility tab | worker placement + static-export projection |
+| G8 | Materialization metadata (rows, bytes, user metadata) | Bundle holds IDs and artifact refs; user metadata support is limited | Asset history columns | asset outcomes |
+| G9 | Trigger evaluations, next due, backfill campaign progress in the export | Recorded (`trigger_evaluation`, `daily_campaign*`), **not exported** | Automation page | automation + static export |
+| G10 | Non-accepted states (ready, claimed, held, cancelled) in the export | Recorded, **exported only for selected points** | Running/queued/blocked display | catalog |
+| G11 | Check results per partition, schema observations | Partly recorded (bundles, `source_capture.schema`); exported only for the exact-check selector | Checks and Schema tabs | asset outcomes/capture + catalog |
 | G12 | Logs | Not stored natively | Attempt logs | Out of beta scope (§14 D5) |
 
-**Workspace export status (R32 projector).** The workspace exporters now
+**Workspace export status.** The workspace exporters now
 close G2 (worker ref on every attempt and a `workers` collection), G3 (run
 resources with status, trigger and revisions), G10 (every retained
 invocation and attempt in the run window) and the export half of G9
@@ -874,7 +872,7 @@ installed exports.
 - Partition-mapping edges and impact mode.
 - Critical path in timelines and a run comparison view.
 - Resource metrics (G5) and p95 memory per task.
-- Domain ownership view (M6-01).
+- Domain ownership view for owned task domains.
 - Saved views.
 - Column lineage from OpenLineage facets.
 - Optional Parquet history reader for very old runs.
@@ -888,12 +886,12 @@ outside the current scope.
 
 ## 14. Decisions
 
-All ten are adopted as recommended (18 December 2026). The static-only
+All ten were decided on 18 December 2026. The static-only
 decision was settled earlier and is not listed.
 
-| # | Decision | Options | Adopted |
+| # | Decision | Options | Chosen |
 | --- | --- | --- | --- |
-| D1 | Record attempt lifecycle instants (G1) in the native transitions for the beta | yes / defer | **Yes.** Without it there is no timeline, duration, utilization or freshness, which is most of the user's vision. Cost: a few integer columns written in transitions that already happen. |
+| D1 | Record attempt lifecycle instants (G1) in the native transitions for the beta | yes / defer | **Yes.** Without it there is no timeline, duration, utilization or freshness, which is most of the intended views. Cost: a few integer columns written in transitions that already happen. |
 | D2 | Frontend stack | vanilla JS / Preact+TS / Svelte | **Preact + TypeScript + Vite**, vendored and bundled into the wheel. Keep the current `source.js` verification logic, ported. |
 | D3 | Graph layout engine | dagre / ELK / Rust-side layout | **dagre (tight-tree) in a Worker**, ELK lazily only if group nodes need it. |
 | D4 | Rewrite `web/catalog` or evolve it | rewrite / evolve | **Rewrite the UI, keep the boundary.** Port `source.js`'s verification into `StaticSource`. Retire selector-specific renderers as their evidence becomes resources. Existing browser journeys become E2E tests against the new UI. |
@@ -904,10 +902,9 @@ decision was settled earlier and is not listed.
 | D9 | Export default window | everything / rolling N days + archive | **Rolling 14 days of runs and attempts** by default (configurable). All assets, partitions summaries and holds are always included. Older runs come from archived pages. |
 | D10 | Asset health definition | worst-of / configurable | **Worst-of** (open hold > failed partition > failing error-severity check > running > warn check > healthy), documented, with the contributing reason always shown. |
 
-## 15. Alignment notes for the multi-run export branch
+## 15. Alignment notes for the multi-run export
 
-`work/r32-multi-run-catalog` (at `890ded8`) already moves the right way. It
-adds per-detail `schema`, `type`, `id`, `links`, typed `receipt` objects and
+The multi-run workspace export already moves the right way. It adds per-detail `schema`, `type`, `id`, `links`, typed `receipt` objects and
 a `read_model` tag on the root, and it keeps the cut-per-source honesty.
 These structural changes bring it in line with §6 and avoid later rework:
 

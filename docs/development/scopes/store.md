@@ -42,7 +42,7 @@ After a staging error it leaves the original attempt unsettled, as described
 in the local preview runbook. Exact backup repair applies only to an accepted
 batch.
 
-### Classified staging retry of a standalone batch (R32-M4-02)
+### Classified staging retry of a standalone batch
 
 A standalone all-required batch of two to four outputs may pin
 one fixed-delay retry at create-only submission. On SQLite the policy is the
@@ -160,7 +160,7 @@ ordinary preview format is unchanged. This older code does not include
 selected rerun, inactive restore or PostgreSQL.
 
 ```sh
-CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/keyed-child-store.XXXXXX)" \
+CARGO_TARGET_DIR="$(mktemp -d "${TMPDIR:-/tmp}"/keyed-child-store.XXXXXX)" \
   CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
   cargo test --offline --locked -j2 -p flow-store --lib keyed_children
 ```
@@ -259,9 +259,9 @@ the same workspace commits an ordinary native invocation, attempt and
 acceptance without waiting and without changing the campaign.
 
 ```sh
-TMPDIR=/tmp/opencode python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --out result.json
+python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --out result.json
 # The scale tier's run (selector daily_backfill_large_resume_4096):
-TMPDIR=/tmp/opencode python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --days 4096
+python3.14 -B tests/installed/daily_backfill_large_resume.py "$wheel" --days 4096
 ```
 
 The 704-day run takes about 3.5 minutes and the 4,096-day run about 25
@@ -317,7 +317,7 @@ The journey retains each node's commands, the blocked sessions observed at
 each gate, the isolation report and the server log.
 
 ```sh
-TMPDIR=/tmp/opencode python3.14 -E -s -B tests/installed/automation_independent_hosts.py \
+python3.14 -E -s -B tests/installed/automation_independent_hosts.py \
   "$wheel" --image postgres:16.4 --out "$evidence_dir"
 ```
 
@@ -347,7 +347,7 @@ ownership of the target scope (one campaign per scope and one bound
 destination scope), not by the hold. Neither journey covers independent hosts
 or physical stop of a lost process.
 
-### Stock named-slot selection (R32-M3-02)
+### Stock named-slot selection
 
 `prepare_stock_named_rerun_source` verifies the exact authored stock JSON v1
 fanout and a single consumer's accepted `input_read` outcome in one read-only
@@ -371,7 +371,7 @@ authorize an in-place retry or change the stock named claim contract. Mixed
 codecs, source edits and shared storage are outside it. Named graphs refuse
 generic activation and retrofitting.
 
-### Private SQLite exact upstream lineage (R32-M5-02)
+### Private SQLite exact upstream lineage
 
 In an explicitly opted-in native `rflow` build, `asset exact-upstream` reads
 upstream from an **asset coordinate ID and acceptance event ID** in an existing,
@@ -541,7 +541,7 @@ the reader runs no workflow or user code.
 
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/r32-exact-upstream.XXXXXX)"
+export CARGO_TARGET_DIR="$(mktemp -d "${TMPDIR:-/tmp}"/r32-exact-upstream.XXXXXX)"
 cargo build --offline --locked -j1 -p flow-cli --bin rflow
 cp "$CARGO_TARGET_DIR/debug/rflow" "$CARGO_TARGET_DIR/flow-default"
 cargo build --offline --locked -j1 -p flow-cli --bin rflow \
@@ -714,7 +714,7 @@ or asset acceptance.
 ### Ordered capture history reads
 
 `SqliteTaskStore::read_capture_order` feeds the
-[sparse-order planner](core.md#sparse-accepted-capture-ordering-r32-m4-04)
+[sparse-order planner](core.md#sparse-accepted-capture-ordering)
 from a single passive native snapshot. The trusted caller supplies the
 authorized workspace, source, exact source cut, and consumption scope
 independently of the exact proposal. From revision zero, the reader checks
@@ -1282,7 +1282,7 @@ There is no system trust store. Deployment profiles,
 `rflow worker`, roles and permissions are in the
 [shared deployments runbook](../../runbooks/shared-deployments.md). The earlier
 operator-only TLS startup adapter, DB-host registration and the
-`flow-shared-worker` binary were removed with the stage 4 delete list; the
+`flow-shared-worker` binary have been removed; the
 engine's leases use the database clock only.
 
 ### SQLite writers take turns

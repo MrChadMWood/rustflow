@@ -9,7 +9,7 @@
 
 Scope: LF-T006 internal Linux user/PID-namespace experiments. No distribution,
 public support or general sandbox claim. Existing dependency-preparation
-authorization applies; reviewer is the OpenCode implementation agent.
+authorization applies. This is a self-review, not independent release review.
 
 Selected installed helper: `/usr/bin/unshare`, util-linux 2.42.2, byte identity
 already retained by the successful namespace probe. Gentoo's installed package

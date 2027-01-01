@@ -127,7 +127,7 @@ commands, and checks refusal before claim when PostgreSQL cannot admit all
 required connections:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/postgres_preview.py \
+python3 -B tests/installed/postgres_preview.py \
   /absolute/path/to/exact-source-preview.whl --renewal --image postgres:16.4
 ```
 

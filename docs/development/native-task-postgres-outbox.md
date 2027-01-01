@@ -86,7 +86,7 @@ schema, and the rollback case adds a fault trigger). With cached
 ```bash
 (
   set -euo pipefail
-  r=$(mktemp -d /tmp/opencode/rf-pg-ack.XXXXXX)
+  r=$(mktemp -d "${TMPDIR:-/tmp}"/rf-pg-ack.XXXXXX)
   mkdir "$r/socket"
   chmod 1777 "$r/socket"  # The mode-0700 parent keeps the host-side socket private.
   cid=

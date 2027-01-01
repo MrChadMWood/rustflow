@@ -1,4 +1,4 @@
-# Shared ordinary deployment and provider supervision (R32-M2-01)
+# Shared ordinary deployment and provider supervision
 
 ## First installed shared deployment
 
@@ -6,7 +6,7 @@ A shared deployment is now the engine's own: `rflow deploy init`, `rflow worker`
 and the deployment policy, documented in the
 [shared deployments runbook](../runbooks/shared-deployments.md). The earlier
 operator-preselected `flow-shared-worker`, DB-host registration, launch
-assignment and publication-port fixtures were removed in stage 4.
+assignment and publication-port fixtures have been removed.
 
 ## Opt-in provider deadline supervision (development seam)
 
@@ -271,7 +271,7 @@ stalls past the fixed cutoff. Neither enters PUT or refunds the unconfirmed
 local child slot. The fixture reaps the launcher and checks listener teardown;
 a separate-session descendant holds the reply pipe until PID namespace exit.
 These are local cleanup checks, not proof that arbitrary effects stopped. No
-SQL, live storage, deployment installation, or R32-M2-01 qualification is
+SQL, live storage, deployment installation, or shared-environment support is
 implied.
 
 ### Offline ordinary bridge fixture
@@ -330,8 +330,8 @@ trusted `/proc`, and an already provisioned Botocore 1.44.10 package directory
 directory once and starts the provider with an empty environment. Use a helper
 interpreter which exposes `os.memfd_create`, `os.pidfd_open`, `os.P_PIDFD`,
 `signal.pidfd_send_signal`, and the `fcntl` memfd seal constants. The helper
-interpreter is independent of the task interpreter. CPython 3.14.7 passed the
-coordinator's 41 Python regressions and this fixture's local run. The cached
+interpreter is independent of the task interpreter. CPython 3.14.7 passes the
+fixture's Python regressions and its local run. The cached
 CPython 3.13.15 exposes pidfd/memfd creation but lacks `F_GET_SEALS`,
 `F_ADD_SEALS`, and the required `F_SEAL_*` constants. There is no compatibility
 workaround or change to the Python 3.11+ task support direction.
@@ -409,8 +409,8 @@ All five cases passed locally with Rust 1.98.1, CPython 3.14.7, Botocore
 1.44.10, and PostgreSQL 16.4. Only the SQL side uses a real service. The
 provider trace is evidence of the request, bytes and supervision, not of live
 S3 durability. This is not installed activation, trusted deployment
-provisioning, scheduler recovery, TLS, cross-host qualification, or a full
-M2-01/M2-02 exit.
+provisioning, scheduler recovery, TLS, cross-host qualification, or complete
+shared-environment and task/DAG support.
 
 ### Deployment-owned ordinary attempt with PostgreSQL acceptance (opt-in)
 
@@ -457,8 +457,8 @@ Both cases passed on Linux 6.18.48 with Rust 1.98.1, CPython 3.14.7 and
 Botocore 1.44.10. The order and count of provider operations are checked in
 both cases. Only PostgreSQL is a real service; offline Botocore does not prove
 S3 durability or cross-host access. This is not a public or installed path, a
-remote TLS bridge, bounded PostgreSQL renewal/control, replacement, or a full
-M2-01/M2-02 exit.
+remote TLS bridge, bounded PostgreSQL renewal/control, replacement, or complete
+shared-environment and task/DAG support.
 
 #### Lost native claim acknowledgment (opt-in)
 

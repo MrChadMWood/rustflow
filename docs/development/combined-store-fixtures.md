@@ -1,22 +1,23 @@
-# Exact combined-store fixture handoff
+# Combined-store fixtures
 
-The default execution source is `3c6414e22c025fe962902f0eeb6c51c85258d71b`.
-For standalone completion replay the driver also accepts the exact qualified
-baseline `6224365950a578ebe33fd5dbca5c40cca2c9da52` by explicit selection.
+`tools/combined_store_fixture.py` runs the combined-store PostgreSQL fixtures
+against a separate execution checkout. Its default execution source is
+`3c6414e22c025fe962902f0eeb6c51c85258d71b`. For standalone completion replay it
+also accepts `6224365950a578ebe33fd5dbca5c40cca2c9da52` by explicit selection.
 Run it against a **new clean execution checkout** at the selected commit, not
-the tooling successor, original frozen checkout, or an active fixture. A clean
-`HEAD` is a source check, not proof of exclusive custody; the coordinator must
-allocate the checkout and resources.
+the checkout that holds the driver or one an active fixture uses. A clean
+`HEAD` is a source check; it does not show that nothing else uses the checkout,
+its Docker daemon or its scratch space.
 
 ```sh
-# From the tooling successor, with EXECUTION_CHECKOUT set by the coordinator:
+# From the checkout that holds the driver, with EXECUTION_CHECKOUT the execution checkout:
 for case in format cutoff named ordered completion-replay; do
   python3 -I -B tools/combined_store_fixture.py "$case" "$EXECUTION_CHECKOUT"
 done
-# Only after allocation approval, run one at a time:
+# --run-authorized starts the local services; run one case at a time:
 env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/combined_store_fixture.py \
   format "$EXECUTION_CHECKOUT" --run-authorized
-# Repeat with cutoff, named, ordered, and completion-replay, each in a new allocation.
+# Repeat with cutoff, named, ordered, and completion-replay, each in a new scratch directory.
 ```
 
 Plan mode checks source and prints the exact offline prebuild and libtest
@@ -26,7 +27,7 @@ Docker socket and uses `--pull=never`. It compiles the selected target offline
 before starting a service, selects the exact test executable from Cargo's JSON
 output, and runs it directly, without rebuilding or invoking a Cargo target
 runner while services are live. It rechecks source and puts target, temporary files,
-container IDs, and any inboxes under a fresh private `/tmp/opencode/rf-combined-*`
+container IDs, and any inboxes under a fresh private `rf-combined-*` scratch
 directory. Keep the toolchain and its existing stock Cargo inputs available;
 do not point Cargo configuration at a prior target, custom runner, or registry
 requiring network. The build and the test run to exit; neither has a time budget.
@@ -47,56 +48,47 @@ test's fixed credentials, not production credentials. No old binaries or roles
 are provisioned. `curl` with AWS SigV4 is required only for ordered; no `mc`,
 Botocore, wheel, or external storage is required for these checks.
 
-### Standalone completion replay on the qualified source
+### Standalone completion replay
 
-From the fixture tooling checkout, with `EXECUTION_CHECKOUT` pointing to a
+From the checkout that holds the driver, with `EXECUTION_CHECKOUT` pointing to a
 fresh detached checkout at the full SHA below:
 
 ```sh
 REPLAY_SOURCE=6224365950a578ebe33fd5dbca5c40cca2c9da52
 python3 -I -B tools/combined_store_fixture.py completion-replay \
   "$EXECUTION_CHECKOUT" --source "$REPLAY_SOURCE"
-# Coordinator only, after a matching plan and allocation approval:
+# Starts the local services, after a matching plan:
 env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/combined_store_fixture.py \
   completion-replay "$EXECUTION_CHECKOUT" --source "$REPLAY_SOURCE" --run-authorized
 ```
 
-`dcf1034c` and `289c6242` supply the standalone authenticated TCP fixture
-and offline prebuild, respectively. The replay test's source and address
-contract are unchanged from the pilot cut to `62243659`. The maintained
-gate already supplies a separate TCP completion fixture (`d680f63b`) and a
-dedicated combined-format database (`fdf78b6e`) on that baseline. This
-standalone check neither replaces those corrections nor runs their gate.
-Do not reuse the socket-only server or pass a DSN for the completion input.
+The release gate supplies its own TCP completion fixture and a dedicated
+combined-format database; this standalone check does not replace them. Do not
+reuse the socket-only server or pass a DSN for the completion input.
 
-Read-only local inventory for this preparation found Linux/amd64 image IDs:
+The cases need local Docker with the `postgres:16.4` and
+`minio/minio:RELEASE.2024-08-17T01-24-54Z` images already cached, loopback
+publication for ordered and completion replay, and private scratch and build
+resources. The prebuild checks that the offline Rust dependencies are
+complete. If an image is missing, cache it first; the driver never pulls and
+must not be pointed at an active server.
 
-- `postgres:16.4`: `sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412`
-- `minio/minio:RELEASE.2024-08-17T01-24-54Z`: `sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1`
-
-Still required: coordinator authorization and capacity for local Docker,
-loopback publication for ordered and completion replay, private scratch and
-build resources. Offline Rust dependency completeness is checked by the future
-prebuild, not assumed here. If an image is missing, supply the approved cached
-image; do not pull automatically or substitute an active server.
-
-Retain the printed root, image IDs, test output and cleanup result. Confirm
+Keep the printed root, image IDs, test output and cleanup result. Confirm
 removal of the exact containers and ordered network on
-`unix:///var/run/docker.sock` before releasing the allocation. The driver only
+`unix:///var/run/docker.sock` before reusing the Docker resources. The driver only
 removes resources by full IDs captured in the private allocation, never by
 guessing from a name or accepting an ID prefix. An earlier setup, test, or
 interruption failure remains primary if a removal fails; follow-up errors
 are printed too. A failed removal after a successful test still fails the run.
 If Docker times out before returning a usable ID, or cleanup is interrupted,
-the coordinator must inspect the generated `rf-combined-*` names and retained
-ID files on that same daemon and confirm ownership before manual removal.
-Do not reuse the allocation or infer retirement from a closed socket.
-The driver does not run installed or maintained gates.
+inspect the generated `rf-combined-*` names and retained ID files on that same
+daemon and confirm ownership before manual removal. Do not reuse the scratch
+directory or infer retirement from a closed socket. The driver does not run
+installed journeys or the release gate.
 
-For later coordinator reconciliation (with `ALLOCATION` set to the printed
-directory), list exact identities on the same daemon. Match the recorded IDs
-and generated names before releasing the allocation; a daemon error is not
-evidence of absence.
+To check for leftovers later (with `ALLOCATION` set to the printed directory),
+list exact identities on the same daemon. Match the recorded IDs and generated
+names before removing anything; a daemon error does not show absence.
 
 ```sh
 name=${ALLOCATION##*/}
@@ -106,11 +98,11 @@ docker --host=unix:///var/run/docker.sock network ls --no-trunc \
   --format '{{.ID}} {{.Name}}' --filter "name=^${name}-objects$"
 ```
 
-Source review of all four socket cases confirmed that format and cutoff use
+In the four socket cases, format and cutoff use
 the fresh default database, named expects the socket directory and creates its
 own databases, and ordered alone needs the MinIO endpoint and inbox directory.
 All four share the exact cut's socket-only PostgreSQL helper and its
 captured-container cleanup. Ordered attempts MinIO container and network
 cleanup independently. On SIGINT or SIGTERM the driver kills an in-flight
 build or test process group and unwinds fixture cleanup. SIGKILL cannot do so;
-captured IDs and the printed allocation are still needed for reconciliation.
+captured IDs and the printed directory are still needed for cleanup.

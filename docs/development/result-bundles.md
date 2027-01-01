@@ -1,4 +1,4 @@
-# Proposed result bundles (R32-M1-03 slice)
+# Proposed result bundles
 
 `flow_model::result_bundle::ResultBundle` prepares a bounded, immutable
 proposal for one terminal native attempt. It is not a receipt, a task fence,
@@ -38,7 +38,7 @@ values, credentials, raw errors, paths, or signed URLs. No authentication
 material belongs in artifacts or identity fields either; shape checks are
 not secret screening. Proposals are not accepted by serializing or hashing them.
 
-## Required named ordinary returns (R32-M4-02 native embedding)
+## Required named ordinary returns (native embedding)
 
 `NamedReturnContract` pins one definition revision and exact task path, and
 retains 1–64 required ordinary output names with a separate `ObjectCodec` for
@@ -214,7 +214,7 @@ does not establish current reachability. Inactive restore
 validates retained bundle metadata but does not copy or verify the object bytes.
 
 This is a store API for prebound ordinary tasks, not an automatic worker path
-or an R32-M1-03 exit. The pinned output contract is not
+or complete artifact support. The pinned output contract is not
 interpreted here. Do not use this API for semantic publication, resource
 admission or external-effect guarantees. S3 acceptance, required coverage,
 retention and collection coordination remain separate work.
@@ -332,7 +332,7 @@ repo="$(pwd -P)"
 commit="$(git rev-parse HEAD)"
 py="$HOME/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13"
 printf '%s  %s\n' 8a9082ea4d03f7bed8b8802934fb4f7c13ebcc182cf8e939946f52058968175f "$py" | sha256sum -c -
-scratch="$(mktemp -d /tmp/opencode/r32-p07-wheel.XXXXXX)"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}"/r32-p07-wheel.XXXXXX)"
 export TMPDIR="$scratch"
 cp tools/tests/installed_semantic_yield.py crates/flow-cli/tests/fixtures/semantic_yield.py "$scratch/"
 for mode in private stock; do
@@ -354,7 +354,7 @@ For deeper source-level controls, run from the repository root with an offline d
 private directory on a CAS-supported local filesystem:
 
 ```sh
-scratch=$(mktemp -d /tmp/opencode/r32-p07.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/r32-p07.XXXXXX)
 python3 -m venv --without-pip "$scratch/python"
 "$scratch/python/bin/python" -I -B -c \
   'import pathlib, sys, sysconfig; pathlib.Path(sysconfig.get_path("purelib"), "rustflow-src.pth").write_text("import sys; sys.dont_write_bytecode = True\n" + sys.argv[1] + "\n")' \

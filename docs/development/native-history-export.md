@@ -146,7 +146,7 @@ is only prepared content, not evidence of publication or a reader
 registration. The reader must pin the exact bytes of a root it actually
 observed, or obtain publication evidence from an authoritative writer.
 
-## Local root registration contract (R32-M5-03 / M5-04)
+## Local root registration contract
 
 Use one trusted publisher/recovery owner for a provisioned pairing of a native
 coordination namespace, an archive root and a dedicated static destination.
@@ -1186,7 +1186,7 @@ for export ACK and successor publication. Wrong locator, byte-identical inode
 substitutes, wrong serving head and missing or contradictory records refuse.
 Both activation journeys check passive retention and the still-open old root
 descriptor. These tests do not prove a production rebind, physical power loss,
-HTTP deployment, reclamation or the full R32-M5-03/M5-04 exits.
+HTTP deployment, reclamation or complete history export and static snapshots.
 
 ```sh
 cargo test --offline --locked -j2 -p flow-store --lib native_history::tests::

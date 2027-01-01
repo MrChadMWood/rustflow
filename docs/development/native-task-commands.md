@@ -1,4 +1,4 @@
-# Native task commands — M1 coordination boundary
+# Native task commands: the coordination boundary
 
 `flow_model::native_task::TaskCommands` is the SQLite/PostgreSQL command seam.
 One coordination database represents one deployment namespace. A deployment
@@ -152,7 +152,7 @@ on stdin, the command line, or through an environment variable.
 
 ```sh
 # One private scratch/target, using already-provisioned locked dependencies.
-scratch=$(mktemp -d /tmp/opencode/r32-outcome-hook.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/r32-outcome-hook.XXXXXX)
 export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 cargo build --offline --locked -j1 -p flow-runtime --example outcome_hook

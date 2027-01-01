@@ -1,43 +1,40 @@
-# Adopted initial-release scope
+# Initial-release scope
 
-**Authority: user adoption of RustFlow Plan Review r3.2, 29 November 2026.**
-This replaces conflicting and additive earlier project requirements. It is a
-scope correction before the first release, not a compatibility or migration
-program. M0's documentation/authority correction is completed by this update;
-normal implementation resumes with the M1 foundation.
+This page defines the scope of RustFlow's first release. Its design is
+revision 3.2 of the RustFlow plan. The scope precedes the first release: it is
+not a compatibility or migration program, and it replaces earlier, conflicting
+or additive project requirements.
 
-The **initial release** in the adopted scope is the **initial beta**. The
-Alpha Preview is the current development stage; alpha validation does not
-qualify the beta scope.
+The **initial release** is the **initial beta**. The Alpha Preview is the
+current development stage; alpha validation does not qualify the beta scope.
 
-## Authority and reading order
+## Reading order
 
-1. The user's current instructions, including no backward compatibility or
-   migration documentation for the initial release.
-2. This adoption and the current r3.2 [plan](r3.2/REVISED-PLAN.md),
+1. This page, including: no backward compatibility or migration documentation
+   is required for the initial release.
+2. The revision 3.2 [plan](r3.2/REVISED-PLAN.md),
    [protocols](r3.2/PROTOCOLS.md), [worked case](r3.2/WORKFLOW-CASE-STUDY.md), and
    [worker policy](r3.2/WORKER-PLACEMENT.md).
 3. [Semantic detail](r3.2/SEMANTIC-DETAILS.md) and
-   [OpenLineage detail](r3.2/OPENLINEAGE-TRANSFORMS.md), read under their current
+   [OpenLineage detail](r3.2/OPENLINEAGE-TRANSFORMS.md), read under their
    revision notes and the four documents above. The 142-row concept inventory is
    a semantic coverage map, not a requirement to clone every framework API.
-4. Current ADRs and development catalogs implement that scope. They may choose
+4. The ADRs and the acceptance catalog implement that scope. They may choose
    engineering details but cannot silently add or remove product requirements.
 
-The source packet is unchanged, including its manifest and historical material.
-“Proposed” in that packet no longer means adoption is pending. Statements about
-the reviewed implementation remain statements about that snapshot. Research,
-source evidence, old packet revisions and acceptance scenarios are not runtime
-test results. The original section heading “migration sequence” now names the
-development sequence; it does not impose upgrade support.
+Statements in the specification about the implementation describe the source
+as it was when they were written. Research, source evidence and acceptance
+scenarios are not runtime test results. The specification's section heading
+"migration sequence" names the development sequence; it does not impose
+upgrade support.
 
-The initial-release instruction explicitly removes the format-migration-horizon
-clause from plan §14 journey I and any inherited old-reader or backward-format
-qualification. **Inactive restore, reference integrity, new deployment
-incarnations and preservation of fencing/admission history remain required.**
-No migration guide, historical-reader program, compatibility shim or preservation
-of superseded APIs is required. A version marker and clear refusal of unsupported
-data remain useful correctness boundaries, not a promise of upgrade support.
+The initial release removes the format-migration-horizon clause from plan §14
+journey I and any old-reader or backward-format qualification. **Inactive
+restore, reference integrity, new deployment incarnations and preservation of
+fencing/admission history remain required.** No migration guide,
+historical-reader program, compatibility shim or preservation of superseded
+APIs is required. A version marker and clear refusal of unsupported data remain
+useful correctness boundaries, not a promise of upgrade support.
 
 ## Product scope
 
@@ -59,9 +56,10 @@ data remain useful correctness boundaries, not a promise of upgrade support.
   S3-only coordination and internal Iceberg are outside this target.
 - Workers declare compatible tasks and capabilities. Named task groups are
   first-class selectors with versioned expansion, exclusions and conflict rules.
-  Basic group eligibility is M1/M2. Soft affinity and optional stable task-domain
-  ownership preserve hard eligibility and task authority; ownership optimization
-  is M6. There is no worker-to-asset routing or worker asset-ownership layer.
+  Basic group eligibility is required. Soft affinity and optional stable
+  task-domain ownership are optimizations that preserve hard eligibility and
+  task authority. There is no worker-to-asset routing or worker asset-ownership
+  layer.
 - Ordinary supported environments, packaging, CLI/SDK commands, durable retries,
   scoped resume/reconcile/cancel, selection, checkpoints and remote reattachment
   are required. Stronger reproducibility is optional. No custom interpreter,
@@ -128,11 +126,9 @@ record separately the versions and isolation actually qualified.
 
 Python and YAML lower codec choices to the same model. Named outputs, resource
 and asset I/O use that model without treating an ordinary object as asset
-coverage. R32-M2-02 owns ordinary handoff, independently of the full asset
-milestone. R32-M2-01 owns environments and shared access, R32-M3-02 exact reuse,
-R32-M4-02 named outputs/resources/asset I/O, and R32-M6-02 integrated release
-evidence. Existing native artifact qualification is foundational, not installed
-object-passing evidence.
+coverage. Ordinary object handoff does not depend on the full asset feature
+set. Native artifact tests are a foundation; they do not show installed object
+passing.
 
 ## Removed and changed scope
 
@@ -142,10 +138,10 @@ requirements for exact interpreter trees, exact btrfs/host admission, a singleto
 run writer, universal separate publication, private-only lineage, loopback-only
 inspection, backward readers and migrations. The old universal numeric resource
 profiles are not new performance targets. Preserve useful boundedness tests and
-measure the actual r3.2 workloads with equal durability.
+measure the specification's workloads with equal durability.
 
-Existing candidate mechanisms may remain in source until their owning R32 task
-replaces them. This is implementation debt, not an exception to the target.
+Existing candidate mechanisms may remain in source until the feature that
+replaces them lands. This is implementation debt, not an exception to the target.
 Retain meaningful tests for immutability, atomicity, malformed inputs, secrets,
 deadlines, reachability, stale claims and external uncertainty. Change tests whose
 expected refusal merely enforces a withdrawn restriction as that behavior changes.
@@ -153,10 +149,9 @@ Historical PASS/DONE results are not inherited product completion.
 
 ## Portable microbatch processing and reproducible failure testing (2 December 2026)
 
-This clarification is additive to the authorized 1 December 2026 Python-object
-requirement and its existing owners and delivery order. It describes required
-initial-release behavior, not implemented support or a test result. Keep the
-imported r3.2 packet unchanged.
+This section adds to [Python object passing](#initial-release-python-object-passing).
+It describes required initial-release behavior, not implemented support or a
+test result.
 
 Support ordinary, unmodified dependencies and external systems, retaining the
 Python 3.11+ and PostgreSQL 16+ support direction. Separate required correctness
@@ -228,21 +223,7 @@ SQLite/PostgreSQL barrier-controlled races and installed Python/process/storage
 journeys. Simulated time or adapters do not qualify real backend behavior or
 performance. No general simulator is a prerequisite for useful current work.
 
-Preserve the object owners: M2-02 ordinary returns/arguments, M2-01 packaging,
-environments and reachable storage, M3-02 retained reuse, M4-02 resources/named
-outputs/asset I/O, and M6-02 integrated evidence. Build on the qualified local SQLite structured/custom handoff. Keep installed
-shared object handoff, durable reuse and the common contract the next substantial
-object outcome; finish remaining compositions through their owners without
-waiting for all M4 work. M3-03 owns continuation/cancellation/deadline
-recovery, M4-03 capture/consumption, M4-04 ordered admission and M4-05 automation;
-native owners participate where their command semantics change. Keep demonstrated
-G2/M1-03 credit unless a concrete regression appears. Extend existing exits and
-acceptance cases, preserve the live ledger and frozen verification cuts, and add
-no milestone, approval program or implementation/test-pass credit from this text.
-
 ## Project configuration, data lifecycle and worker roles (24 December 2026)
-
-User decision, adopting `evidence/development/r32-project-config-research/REPORT.md`.
 
 A RustFlow project is a directory with one project file that names where flows
 and configuration live. `project plan` computes the difference between the
@@ -273,16 +254,13 @@ any worker whose role allows it, in bounded batches. It is not a second
 scheduler and needs no resident process. Maintenance a user writes remains an
 ordinary task. Workers hold every role by default.
 
-User decision of 25 December 2026: a run never applies the project file on its
+Decided 25 December 2026: a run never applies the project file on its
 own, on any backend. A run on a target that has not applied the project as it
 is fails and names the apply to perform first; an opt-in flag on the run
 applies it as part of the run, with every check of an apply, and never prunes
 or takes ownership.
 
 ## Distributions and the opt-in web UI (25 December 2026)
-
-User decision, adopting section 7 of
-`evidence/development/r32-packaging-research/REPORT.md` with the names below.
 
 The distribution, command and import package are all `rflow`: one
 `py3-none-<platform>` wheel per platform holds the SDK, the CLI and the one
@@ -312,20 +290,95 @@ Acceptance cases:
   run; a changed web file is
   refused by the engine.
 
+## Core semantics
+
+Tasks are the sole execution unit. Assets/partitions identify logical data, and
+ordinary functions can consume or produce none, one or many. A non-subsettable
+MultiAsset remains one invocation, while task-group members remain
+independently executable tasks. Authoring conveniences, YAML and maintained
+tool packages lower to or invoke this same model.
+
+Execution success, explicit completed-empty coverage, accepted materialization,
+logical data-version change and confirmed consumption are separate facts. A
+task-success gate cannot invent a required input; an empty current poll cannot
+erase older backlog. Exact source/landing/target schemas bind to observations
+and versions, not a mutable latest-schema label.
+
+Trigger cursor, accepted source capture and confirmed target consumption have
+separate identities and commit boundaries. Consumers select exact accepted
+unconsumed versions at a recorded cut; a no-op merge can consume them without
+changing target data. Stable consumer/input admission survives regrouping. SQL
+text, match influences and optional branch metadata are evidence, not proof of
+arbitrary MERGE correctness or permission for DDL.
+
+Ordering names its stream/group, versioned dimension, predecessor, initial
+boundary, evidence and acceptance unit. Pending/held work waits; a definitively
+unsatisfied condition follows configured wait/skip/fail-before-execution. A
+concurrency limit or one worker is not a chronological guarantee. Strict
+per-unit acceptance cannot be satisfied by an unexecuted predecessor inside a
+batch.
+
+Worker compatibility, hard routes, soft preference and optional owned admission
+are separate. Group membership is versioned and checked at claim. Hard
+restrictions never widen through fallback. Impossible configurations differ
+from temporarily absent eligible workers. Backend registration and outbound
+connections suffice; peer RPC, a broker and a permanent RustFlow leader are
+unnecessary. A task domain owns **new admissions**; individual task claims
+continue to own completion. Moving a group cannot invalidate a still-current
+result, authorize a duplicate attempt, reset a retry budget or clear an
+ordering/recovery hold.
+
+Native accepted outcomes are fenced and immutable under the declared backend
+durability. Leases do not stop paused code, and a control transaction does not
+atomically commit S3 or an unrelated destination. Destination lookup,
+idempotency, fencing or explicit unresolved holds govern external effects.
+Manual once-only admission persists independently of the lease and of
+run/attempt IDs.
+
+## Storage and inspection
+
+Use indexed SQLite/PostgreSQL rows for claims, retries, current state,
+ordering/holds, progress and current catalog queries. Use immutable local/S3
+artifacts in useful native formats. Export scan-oriented history in typed,
+bounded Parquet batches with small manifests; keep old-run point reads
+efficient. Parquet is not the coordination database and S3 is not a control
+backend. Iceberg is outside internal persistence scope, while ordinary tasks
+can operate on user Iceberg assets.
+
+Export reserves exact outbox membership, writes files, publishes an accepted
+manifest and acknowledges those same rows. Sequence allocation is not commit
+order. Compaction retains event identities, batch evidence and pinned roots.
+Static snapshots combine native state and accepted archive references from one
+database cut, pin one generation and show freshness and coverage. Imported
+lineage stays attributed evidence unless an explicit readiness policy gives a
+trusted source a bounded use.
+
+## Choices left to implementation
+
+The public SDK/configuration spelling, supported platform/backend versions,
+OpenLineage schema/facet range, retention periods and workload-derived
+batching/index limits are pinned by the features that own them. Example
+command/configuration shapes, PostgreSQL documentation URLs and experimental
+file sizes are not product guarantees.
+
+Measure complete access paths and equal-durability workloads, including
+short/long tasks, hot routes, heterogeneous capabilities, churn, backend delay,
+cold/warm reads, late data and recovery. Report useful work, tail latency,
+backend overhead and costs. Neither H-Store nor HRW supplies evidence of
+RustFlow throughput.
+
 ## Development control
 
-The maintained `contracts/work-items.json` and `contracts/acceptance.json` name
-the current deliverables and cases. No old catalog is an inherited live contract.
-The catalogs are self-contained and do not track assignments or progress.
+`contracts/acceptance.json` names the acceptance cases and the command that
+proves each one. It does not track assignments or progress, and no older
+catalog adds cases to it.
 
-Old decision trees, diaries and source-specific procedures are non-authoritative
-reference material. Exact original documents/catalogs are retained in
-`docs/history/pre-r3.2-reference.zip`. Some original pages are kept byte-for-byte
-because schema provenance or embedded fixtures hash them; their role is recorded
-in `docs/authority-map.json`. Their old normative wording cannot restore a retired
-requirement. Public docs/search use an explicit current allowlist.
+Old decision trees, diaries and source-specific procedures are
+non-authoritative reference material. Exact original documents/catalogs are
+retained in `docs/history/pre-r3.2-reference.zip`. Some original pages are kept
+byte-for-byte because schema provenance or embedded fixtures hash them; their
+role is recorded in `docs/authority-map.json`. Their old normative wording
+cannot restore a retired requirement. Public docs use an explicit allowlist.
 
-At each implementation boundary, demonstrate the relevant user journey and
-failure cases, update the owning docs/tests, and report actual source and limits.
-No new approval ceremony, repeated restructuring phase or evidence bureaucracy is
-introduced. M1–M6 are dependency milestones, not a requirement to serialize all work.
+For each change, demonstrate the relevant user journey and failure cases,
+update the owning docs and tests, and report the actual source and limits.

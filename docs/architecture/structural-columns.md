@@ -3,14 +3,12 @@
 Structural columns let an asset declare **roles**: open, author-chosen names
 that map to exact column names. A task parameter bound to the asset receives
 an `AssetView` of those roles and may state which roles it uses for what. This
-page records the adopted first two phases: declare, check and deliver roles,
-and reuse one function for several tasks (`task.bind`). The user guide is
+page records the first two phases: declare, check and deliver roles, and
+reuse one function for several tasks (`task.bind`). The user guide is
 [Declare asset roles](../runbooks/asset-roles.md).
 
-The design review and its YAML addendum are kept with the development
-evidence (`evidence/development/r32-structural-columns/`). Phase 3 of that
-review (declared column lineage, OpenLineage export, schema checks) is not
-part of these phases; the YAML addendum removed its cases SC09 to SC11.
+A third phase (declared column lineage, OpenLineage export, schema checks) is
+not part of these phases, and the case numbers SC09 to SC11 are not used.
 
 ## Model
 
@@ -54,14 +52,14 @@ digest and are not delivered in the view. The catalog and lineage export them
 as declared ([read model](../formats/read-model-v2.md#declared-asset-fields)).
 
 A declaration may also name the asset's physical dataset, `dataset:
-{namespace, name}` (decision D8; [Name the physical
+{namespace, name}` ([Name the physical
 dataset](../runbooks/asset-roles.md#name-the-physical-dataset)): the
 OpenLineage identity of the bucket and key, table or path the task writes,
 which the task code does not otherwise state. It is stored like the
 descriptive fields, so declaring or changing it is a new plan revision without
 changing any task's definition digest. Lineage then names the asset by it,
-with the asset key kept as a `symlinks` identifier, as the review's mapping
-of native logical assets to physical OpenLineage identities asks
+with the asset key kept as a `symlinks` identifier, as the specification's
+mapping of native logical assets to physical OpenLineage identities asks
 (`r3.2/OPENLINEAGE-TRANSFORMS.md`, `r3.2/REVISED-PLAN.md` on namespaced
 identity and explicit aliases). Two assets of one plan cannot name the same
 dataset (`INVALID_ASSET_METADATA`), so lineage never merges two assets into

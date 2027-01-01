@@ -1,14 +1,12 @@
 # RustFlow product instructions
 
-The adopted initial-release target is [the current scope](docs/architecture/initial-release.md),
-which adopts revision 3.2 of the 29 November 2026 review. Read it before choosing
-work, then [CONTRIBUTING.md](CONTRIBUTING.md) and the relevant boundary note.
-The review is a replacement scope. Old LF tasks, qualification programs, candidate
-restrictions and decision trees do not add requirements to it.
+The initial-release target is [the initial-release scope](docs/architecture/initial-release.md).
+Read it before changing behavior, then [CONTRIBUTING.md](CONTRIBUTING.md) and the
+relevant boundary note. Earlier task catalogs, qualification programs,
+candidate restrictions and decision trees do not add requirements to it.
 
-`contracts/work-items.json` owns the current development deliverables;
-`contracts/acceptance.json` maps their acceptance cases. Use an isolated checkout
-for concurrent changes; preserve the user's work, index and running jobs.
+`contracts/acceptance.json` lists the acceptance cases and the command that
+proves each one.
 
 Tasks execute; assets and partitions describe data. Keep one native transition
 implementation with concurrent per-task claims, SQLite locally and PostgreSQL
@@ -64,10 +62,9 @@ Moving a facet means lowering it onto the kernel and deleting its entry.
 | Tests and contributor tools | [Verification](docs/development/scopes/verification.md) |
 
 Keep documentation and affected tests with the implementation that changes their
-behavior. Use [the development workflow](docs/development/WORKFLOW.md) for assignment,
-review and integration. Search current sources first. `docs/history/`, the review's
-`historical-review/`, and superseded decision/diary pages are evidence, not startup
-instructions. Retained candidate references describe the old implementation;
-they cannot override the adopted target. Do not activate a retained private branch
-or integrate an old worker result without checking its actual current content.
-Local changes do not authorize remote publication or charges.
+behavior. [The development workflow](docs/development/WORKFLOW.md) describes how
+to validate and integrate a change. Search current sources first. `docs/history/`,
+the specification's `historical-review/`, and superseded decision/diary pages are
+background, not current instructions. Retained candidate references describe the
+old implementation; they cannot override the initial-release scope. Local changes
+do not authorize remote publication or charges.

@@ -1,4 +1,4 @@
-# R32-M2-01: attempt descriptors in the ordinary worker exchange
+# Attempt descriptors in the ordinary worker exchange
 
 The ordinary Linux runner passes attempt-owned stage descriptors on its existing
 worker exchange. Installed callers still use direct same-UID launch; the
@@ -40,7 +40,7 @@ packages and startup hooks are reached only after exclusion. This is a launcher
 primitive for `child::exchange`, not a new runner or a fallback dispatcher.
 
 For distinct task UIDs, the bootstrap is the trusted PID 1 of the
-[mapped-role fixture](ordinary-python-environment.md#r32-m2-01-provisioned-linux-callertask-role-probe),
+[mapped-role fixture](ordinary-python-environment.md#provisioned-linux-callertask-role-probe),
 which sets `no_new_privs` and supplies `user`, `group` and empty `extra_groups`
 to `subprocess` before exec. The same-UID control pair alone proves **no** new
 authority boundary. FDs can still reach the trusted launcher and any earlier
@@ -301,7 +301,7 @@ native completion delegation is compiled; no new live SQL fixture was run.
 ## Local evidence
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tools/probe_attempt_descriptor_primitives.py
+python3 -B tools/probe_attempt_descriptor_primitives.py
 ```
 
 On Linux 6.18.48, CPython 3.14.7 and rustc 1.98.1, a disposable Rust program
@@ -313,9 +313,9 @@ map, and successful freeze against an open writer after unmapping. This is
 primitive evidence only, not execution through the installed runner or codec.
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tools/probe_exec_allowlist.py \
+python3 -B tools/probe_exec_allowlist.py \
   --trusted-python /usr/bin/python3.14 --task-uid 100000 --task-gid 100000
-TMPDIR=/tmp/opencode python3 -B tools/probe_provider_role_launch.py \
+python3 -B tools/probe_provider_role_launch.py \
   --task-uid 100000 --task-gid 100000
 ```
 
@@ -352,7 +352,7 @@ util-linux, CPython and Rust versions:
 ```sh
 CARGO_TARGET_DIR="$PWD/target/m201-trusted" cargo test --offline --locked -p flow-cli --bin flow-local
 # Substitute the flow_local-* unit-test executable printed by Cargo.
-TMPDIR=/tmp/opencode python3 -B tools/probe_ordinary_trusted_exchange.py \
+python3 -B tools/probe_ordinary_trusted_exchange.py \
   --test-binary target/m201-trusted/debug/deps/flow_local-3c4f41ec69c4cde1 \
   --trusted-python /usr/bin/python3.14 --unshare /usr/bin/unshare \
   --task-uid 100000 --task-gid 100000

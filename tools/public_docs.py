@@ -1,8 +1,7 @@
-"""Build the explicitly maintained public docs and optional local retrieval."""
+"""Build and check the explicitly maintained public docs."""
 
 import argparse
 import ast
-import hashlib
 import inspect
 import json
 import os
@@ -72,7 +71,6 @@ PUBLIC_ASSETS = (
     "screenshots/catalog-asset-roles.png",
     "stylesheets/extra.css",
 )
-MEMORY_PROJECT = "rustflow-public-docs"
 # Top-level navigation tabs and the public pages under each, in order. Every
 # public page appears in exactly one section; GENERATED marks where the
 # generated reference pages go.
@@ -138,13 +136,6 @@ def read_source(root, relative):
 
 def public_sources(root):
     return {page: read_source(root, f"docs/{page}") for page in PUBLIC_PAGES.values()}
-
-
-def source_hashes(sources):
-    return {
-        f"docs/{page}": hashlib.sha256(data).hexdigest()
-        for page, data in sources.items()
-    }
 
 
 def fenced(text, language=""):
@@ -1330,11 +1321,6 @@ TERM_EXEMPT_PAGES = {}
 TERM_ALLOWED_LINES = (
     (
         "development/build-and-test.md",
-        "tools/project.py task R32-",
-        "the contributor command that lists a work item's tests takes its ID",
-    ),
-    (
-        "development/build-and-test.md",
         "`ordinary-sensor-cursor-reset`",
         "the interpreter matrix names every installed journey by its exact selector",
     ),
@@ -1580,8 +1566,8 @@ class Page(HTMLParser):
 def check_public_source_references(sources):
     """Check links against the admitted Markdown pages and site assets.
 
-    External citations are not fetched; raw HTML is checked in rendered output
-    for publishing, and is not an active page or asset in the retrieval index.
+    External citations are not fetched; raw HTML is checked in the rendered
+    site output.
     """
     targets = sources.keys() | set(PUBLIC_ASSETS)
     inline = re.compile(r"!?\[[^\n\]]*\]\(\s*<?([^\s>)]+)")
@@ -1807,92 +1793,12 @@ def build_site(root, run):
     return run / "public-site"
 
 
-def memory_command(run, args, *, stdout=None):
-    # Do not inherit user projects, credentials, provider configuration or .env.
-    env = {
-        key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL") if key in os.environ
-    }
-    env.update(
-        HOME=str(run),
-        XDG_CACHE_HOME=str(run / "cache"),
-        BASIC_MEMORY_CONFIG_DIR=str(run / "state"),
-        LITELLM_LOCAL_MODEL_COST_MAP="True",
-        HF_HUB_OFFLINE="1",
-    )
-    external("bm", args, cwd=run, env=env, stdout=stdout)
-
-
-def build_memory(root, run):
-    sources = site_sources(root)
-    check_public_source_references(sources)
-    hashes = source_hashes(sources)
-    for page, data in sources.items():
-        canonical = f"docs/{page}"
-        target = run / "corpus" / canonical
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(
-            data
-            + (
-                f"\n\nDerived retrieval copy. Canonical source: `{canonical}`. "
-                f"SHA-256: `{hashes[canonical]}`.\n"
-            ).encode()
-        )
-    state = run / "state"
-    state.mkdir(mode=0o700)
-    config = {
-        "projects": {MEMORY_PROJECT: {"path": str(run / "corpus"), "mode": "local"}},
-        "default_project": MEMORY_PROJECT,
-        "default_search_type": "text",
-        "index_changes": False,
-        "auto_update": False,
-        "logfire_enabled": False,
-        "logfire_send_to_logfire": False,
-        "cloud_promo_opt_out": True,
-    }
-    (state / "config.json").write_text(json.dumps(config) + "\n", encoding="utf-8")
-    memory_command(
-        run,
-        ["reindex", "--full", "--search", "--project", MEMORY_PROJECT],
-        stdout=sys.stderr,
-    )
-    (run / "sources.json").write_text(
-        json.dumps(hashes, indent=2) + "\n", encoding="utf-8"
-    )
-    return run
-
-
-def search_memory(root, run, query):
-    if not (run / "sources.json").is_file() or not (run / "state/memory.db").is_file():
-        raise ValueError(
-            "missing Basic Memory index; rebuild it or use filesystem search"
-        )
-    if json.loads((run / "sources.json").read_text()) != source_hashes(
-        site_sources(root)
-    ):
-        raise ValueError(
-            "stale Basic Memory index; rebuild it or use filesystem search"
-        )
-    memory_command(
-        run,
-        [
-            "tool",
-            "search-notes",
-            "--local",
-            "--project",
-            MEMORY_PROJECT,
-            "--json",
-            "--",
-            query,
-        ],
-    )
-
-
 def output_path(path):
     path = path.resolve()
     if path.is_relative_to(ROOT):
-        raise ValueError("output and index paths must be outside the product checkout")
+        raise ValueError("output paths must be outside the product checkout")
     if not path.is_relative_to(OUTPUT_ROOT):
-        raise ValueError(f"output and index paths must be under {OUTPUT_ROOT}")
+        raise ValueError(f"output paths must be under {OUTPUT_ROOT}")
     return path
 
 
@@ -1922,11 +1828,6 @@ def main():
         "check-generated",
         help="fail if a committed generated reference page differs from its source",
     )
-    memory = commands.add_parser("memory-build")
-    memory.add_argument("--output", type=Path, required=True)
-    search = commands.add_parser("memory-search")
-    search.add_argument("--index", type=Path, required=True)
-    search.add_argument("query")
     args = parser.parse_args()
     try:
         if args.command == "generate":
@@ -1937,16 +1838,11 @@ def main():
             check_terms(ROOT)
         elif args.command == "check-literals":
             check_literals(ROOT)
-        elif args.command == "memory-search":
-            search_memory(ROOT, output_path(args.index), args.query)
         else:
             output = output_path(args.output)
             output.mkdir(parents=True, exist_ok=True)
             run = Path(mkdtemp(prefix=f"{args.command}-", dir=output))
-            if args.command == "build":
-                print(build_site(ROOT, run))
-            else:
-                print(build_memory(ROOT, run))
+            print(build_site(ROOT, run))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"public docs: {error}\n")
 
