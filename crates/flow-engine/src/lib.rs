@@ -1218,7 +1218,7 @@ impl<S: Store> Engine<S> {
                     Some(scope) => partition::merge_scopes(&writes, vec![scope.clone()]),
                     None => writes,
                 };
-                // A consumer task's target write scope (CAP-04): every
+                // A consumer task's target write scope: every
                 // writer of the target it records is serialized on it,
                 // whatever versions each was given.
                 let targets = consumers::target_scopes(plan, &task.task);
@@ -1908,7 +1908,7 @@ impl<S: Store> Engine<S> {
                 sources::accept(&mut tx, &ctx, envelope.capture.as_ref(), &mut mutations)?;
                 let mut reconciled = None;
                 // An evaluator's success applies its evaluation in the same
-                // transaction (AU-05); every other outcome adds nothing.
+                // transaction; every other outcome adds nothing.
                 if envelope.status == Status::Succeeded
                     && let Some(run) = &ctx.run
                 {
@@ -1918,7 +1918,7 @@ impl<S: Store> Engine<S> {
                         envelope.evaluation.as_ref(),
                         ctx.now_ms,
                     )?);
-                    // AU-11 recovery evaluators: begin
+                    // Recovery evaluators: begin
                     // A recovery evaluator's action goes through
                     // `decide_resolve` here, after the evaluator's own
                     // invocation, attempt and automation row are locked.
@@ -1931,7 +1931,7 @@ impl<S: Store> Engine<S> {
                     )?;
                     mutations.extend(accepted.mutations);
                     reconciled = accepted.reconciled;
-                    // AU-11 recovery evaluators: end
+                    // Recovery evaluators: end
                 }
                 // What a consumer port was given ends with the outcome;
                 // a consumption an evaluator reconciled ends its hold's.
@@ -2344,9 +2344,9 @@ impl<S: Store> Engine<S> {
         if let Resolve::ReconcileCompletion(envelope) = &request.action {
             require(envelope.is_well_formed(&self.limits))?;
         }
-        // AU-11 recovery evaluators: begin
+        // Recovery evaluators: begin
         automation::recovery::refuse_evaluator_actor(&request.actor)?;
-        // AU-11 recovery evaluators: end
+        // Recovery evaluators: end
         let mut tx = self.store.begin(Intent::Write)?;
         let settle = tx.load_settle_context(&request.id)?;
         Self::active(&self.deployment, &settle.deployment)?;
@@ -3102,7 +3102,7 @@ pub(crate) fn refuse_evaluator(plan: &PlanSpec) -> Result<()> {
                 "a {} evaluator plan runs only as its automation's evaluation \
                  (rflow {} evaluate NAME --dry-run runs the body without recording anything)",
                 evaluator.as_str(),
-                // AU-11.
+                // Recovery evaluators.
                 match evaluator {
                     Evaluator::Sensor => "sensors",
                     Evaluator::Recovery => "recovery",

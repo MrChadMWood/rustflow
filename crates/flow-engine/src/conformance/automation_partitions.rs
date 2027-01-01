@@ -1,5 +1,5 @@
-//! Automation hooks of partitions (R32-M4-01 sections 6.1 and 6.4, PT-08
-//! parts a and c) on every backend.
+//! Automation hooks of partitions (tick partitions and dynamic
+//! membership) on every backend.
 //!
 //! Schedules: each due tick maps through the schedule's `partitions:` rule
 //! to the selection its run carries (`context.partitions`) and pins at

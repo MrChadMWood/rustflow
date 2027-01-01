@@ -30,7 +30,7 @@ const CHAIN: [&str; 3] = [
 ];
 
 /// Which plans the dispatcher sends where. Every engine row is an ordinary
-/// scalar DAG feature of stage 2; every legacy row names its facet.
+/// scalar DAG feature; every legacy row names its facet.
 #[test]
 fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_route() {
     let engine: &[&[&str]] = &[
@@ -62,7 +62,7 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             );
         }
     }
-    // Storage, objects, codecs and named outputs moved to the engine (stage 3).
+    // Storage, objects, codecs and named outputs moved to the engine.
     let codec = r#""output_codec":{"id":"json","version":1,"max_bytes":64}"#;
     let named = r#""named_outputs":{"l":{"id":"json","version":1,"max_bytes":64},"r":{"id":"pickle","version":1,"max_bytes":64}}"#;
     for raw in [
@@ -83,7 +83,7 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
             r#"{"name":"a","inputs":{},"loss_policy":"retry_safe","retry":{"delay_ms":10}}"#,
             r#"{"name":"b","inputs":{"x":"a"},"trigger_rule":"all_done"}"#,
         ]),
-        // Every asset declaration records on the engine (stage 6): plain,
+        // Every asset declaration records on the engine: plain,
         // with an artifact root, subsettable and yielding.
         frame(&[r#"{"name":"a","inputs":{},"assets":["s:a"]}"#]),
         r#"{"version":1,"source":"...","artifacts":true,"tasks":[{"name":"a","inputs":{},"assets":["s:a"],"record_assets":true}]}"#
@@ -276,7 +276,7 @@ fn stage_two_rows_are_lifted_only_on_the_engine_and_d6_replaces_the_no_inputs_ru
             .contains(&"TRIGGER_RULE_WITH_RETRY")
     );
 
-    // D6: a tolerant join's data input must be optional ...
+    // A tolerant join's data input must be optional ...
     let required = frame(&[
         r#"{"name":"a","inputs":{}}"#,
         r#"{"name":"j","inputs":{"x":"a"},"trigger_rule":"all_done"}"#,
@@ -1201,7 +1201,12 @@ fn an_old_format_store_is_refused_by_name_and_left_unchanged() {
     let message = failure(dispatch(args(&words, &db), frame(&CHAIN).as_bytes(), None));
     assert!(message.starts_with("ENGINE_STORE_FORMAT:"), "{message}");
     assert!(
-        message.contains("stores are never converted") && !message.contains("(D7)"),
+        message.contains("stores are never converted")
+            && !message
+                .split('(')
+                .skip(1)
+                .any(|rest| rest.starts_with('D')
+                    && rest[1..].starts_with(|c: char| c.is_ascii_digit())),
         "{message}"
     );
     assert_eq!(std::fs::read(&db).unwrap(), before);
@@ -1235,7 +1240,7 @@ fn a_linked_executor_runs_branching_tolerant_joins_retries_and_resume() {
     assert_eq!(tasks["fail_b"]["state"], "failed");
     assert_eq!(tasks["flaky_c"]["value"], 2);
     assert_eq!(tasks["flaky_c"]["retries_used"], 1);
-    // D6: the failed branch's optional input arrives as None.
+    // The failed branch's optional input arrives as None.
     assert_eq!(tasks["j"]["value"], 1 + 100 + 2);
     assert_eq!(tasks["skipped"]["state"], "upstream_failed");
     assert_eq!(tasks["tail"]["value"], 1);
@@ -1907,7 +1912,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
             &["--value", "7", "--changed-rows", "3"][..],
             "--changed-rows goes with --consumed RECEIPT",
         ),
-        // A consumption result reconciles only a consumer task (CAP-04).
+        // A consumption result reconciles only a consumer task.
         (&["--consumed", "txn-7"][..], "--consumed: "),
         (&["--value", "seven"][..], "--value must be one JSON value"),
         (
@@ -2009,7 +2014,7 @@ fn a_plan_without_structure_keeps_its_document_and_revision() {
     assert_eq!(
         lowered.plan.revision(),
         // Re-pinned when every slot moved to the default value registry's
-        // codec contract (stage 3); stores are never converted (D7).
+        // codec contract; stores are never converted.
         "sha256:3901a42a55a845248fa9a9c1076ba99e31a46ceef0797f628d9ef420860f6795",
         "the revision of a plan without structure changed"
     );
@@ -2515,7 +2520,7 @@ fn explain_lists_a_ports_first_slices_and_counts_every_state() {
     assert_eq!(shown["mapping"]["kind"], "window");
 }
 
-/// PT-06: the SDK's partition facet reaches `PlanSpec.partitions`, a run
+/// The SDK's partition facet reaches `PlanSpec.partitions`, a run
 /// names its partitions (`--partition`, `--partitions`) as part of its
 /// identity, and `--dry-run` shows the slices without writing.
 #[test]

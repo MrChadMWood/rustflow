@@ -1,4 +1,4 @@
-//! Operator actions on schedules and their display (PC-11, AU-04) on every
+//! Operator actions on schedules and their display on every
 //! backend: pause stops evaluation and resume catches up from the cursor,
 //! an operator skip is a request row the evaluator keeps, skipping a tick
 //! already decided is refused, retention keeps a skip whose tick is ahead, an operator pause of a project-managed

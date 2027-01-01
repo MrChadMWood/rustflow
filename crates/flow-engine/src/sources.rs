@@ -1,4 +1,4 @@
-//! Sources (CAP-01, `docs/architecture/capture-consumption.md` section
+//! Sources (`docs/architecture/capture-consumption.md` section
 //! 3.1): a capturing task polls a named source, and its accepted success
 //! advances the source.
 //!

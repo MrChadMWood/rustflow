@@ -1,6 +1,6 @@
 //! Bounded admission, shared by every automation that pages through an
-//! ordered membership: schedule ticks now, backfill members (AU-07) and
-//! automatic backfill policies (AU-10) later.
+//! ordered membership: schedule ticks now, backfill members and
+//! automatic backfill policies later.
 //!
 //! Members go in lazily, oldest first; bounded request rows come out. The
 //! caller computes members (a schedule from its calendar, a backfill from
@@ -130,7 +130,7 @@ impl Admitted {
 }
 
 /// The digest of a run context document: the run's `parameters` and the
-/// request's `payload_digest`. It is AU-03's [`crate::context_digest`], so
+/// request's `payload_digest`. It is the run context's [`crate::context_digest`], so
 /// a dispatched request's run replays under the same digest.
 pub use crate::context_digest;
 

@@ -1,4 +1,4 @@
-//! Declared physical datasets (decision D8): an asset whose declaration
+//! Declared physical datasets: an asset whose declaration
 //! names its physical dataset (`asset(..., dataset={"namespace": ...,
 //! "name": ...})`) is that dataset in every event of a plan revision that
 //! declares it.

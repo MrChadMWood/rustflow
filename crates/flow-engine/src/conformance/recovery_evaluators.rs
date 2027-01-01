@@ -1,4 +1,4 @@
-//! Recovery evaluators (AU-11) on every backend. An evaluator is asked once
+//! Recovery evaluators on every backend. An evaluator is asked once
 //! per open hold its selector matches; the completion that accepts its
 //! body's result records the action through `decide_resolve`, so every
 //! refusal is the one an operator gets (R32-AU11-1, R32-AU11-2); the first

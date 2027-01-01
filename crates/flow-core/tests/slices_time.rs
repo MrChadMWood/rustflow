@@ -1,4 +1,4 @@
-//! Time domains (PT-02): every grain across DST gaps and folds, the
+//! Time domains: every grain across DST gaps and folds, the
 //! half-hour shift, 23/24/25-hour days, keys in chronological byte order,
 //! and the horizon refusal. Expected instants come from Python `zoneinfo`
 //! and the retained fixtures, not from this code.

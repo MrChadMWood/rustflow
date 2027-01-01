@@ -1,4 +1,4 @@
-//! Named limits, the rate and the pause (R32-M4-02 item L3) on every
+//! Named limits, the rate and the pause on every
 //! backend, on the controlled clock: units spent at claim from the one
 //! stored time, `burst`, seeded jitter, waiters parked at their due time,
 //! and the operator's pause. Every case freezes the clock, so each time

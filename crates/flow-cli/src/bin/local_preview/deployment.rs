@@ -3,8 +3,7 @@
 //! A *backend profile* names one deployment: a SQLite file, or one schema of
 //! one PostgreSQL database reached over a Unix socket or TCP with verified
 //! TLS (`flow_store_postgres::transport`). Several deployments may share a
-//! database, one per schema (D14, option A: a coordinator default pending
-//! user confirmation). Every node that names the same profile joins the same
+//! database, one per schema. Every node that names the same profile joins the same
 //! deployment:
 //!
 //! - `deploy init` creates the deployment, in a new schema or an existing
@@ -88,7 +87,7 @@ struct ProfileFile {
     #[serde(default)]
     role_prefix: Option<String>,
     /// `rflow run --apply` creates the deployment when its schema does not
-    /// exist (decision D5). PostgreSQL only; off by default.
+    /// exist. PostgreSQL only; off by default.
     #[serde(default)]
     create_schema: bool,
 }
@@ -575,7 +574,7 @@ mod maintenance_run;
 mod partitions;
 mod sources;
 mod streams;
-// `pub(super)` for `rflow recovery evaluators` (AU-11).
+// `pub(super)` for `rflow recovery evaluators`.
 pub(super) mod project;
 
 /// Work on a deployment's engine, whichever backend its profile names.
@@ -1142,7 +1141,7 @@ fn with_flags(extra: &[&'static str]) -> Vec<&'static str> {
     PROFILE_FLAGS.iter().chain(extra).copied().collect()
 }
 
-/// `rflow triggers list|show|pause|resume` (AU-06): the project's
+/// `rflow triggers list|show|pause|resume`: the project's
 /// triggers, automations of kind `condition`.
 fn triggers(mut args: std::vec::IntoIter<OsString>) -> Result<u8> {
     use flow_engine::automation::condition::{self, Resume};
@@ -1500,7 +1499,7 @@ pub fn command(args: Vec<OsString>) -> Result<u8> {
                         let view = engine
                             .show_schedule(&name, after.as_deref(), limit.unwrap_or(20), next)
                             .map_err(project_error)?;
-                        // Its automatic backfill policy (AU-10), if any.
+                        // Its automatic backfill policy, if any.
                         let backfill = engine
                             .show_automation(&policy, None, 5)
                             .map_err(project_error)?
@@ -2471,7 +2470,7 @@ fn project_status(profile: Profile) -> Result<u8> {
 /// Lower one SDK plan frame as `rflow deploy submit` admits it.
 /// `flow-local sensors list | show NAME [--evaluation N] | pause NAME |
 /// resume NAME | reset NAME (--cursor JSON | --clear) | evaluate NAME
-/// --actor A` (AU-05).
+/// --actor A`.
 fn sensors(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let operation = args.next().and_then(|verb| verb.into_string().ok());
     let not_found = |name: &str| {
@@ -2587,7 +2586,7 @@ fn sensors(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     }
 }
 
-/// The frame's evaluator mark (`"evaluator": "sensor"`, AU-05), removed
+/// The frame's evaluator mark (`"evaluator": "sensor"`), removed
 /// from the frame the plan reader reads.
 fn split_evaluator(raw: Vec<u8>) -> Result<(Vec<u8>, Option<flow_engine::Evaluator>)> {
     let Ok(Value::Object(mut document)) = serde_json::from_slice::<Value>(&raw) else {
@@ -2621,7 +2620,7 @@ fn lower_submission(raw: Vec<u8>, postgres: bool, run: Option<&str>) -> Result<e
                 "a shared deployment runs only execution-engine plans; this plan needs {}",
                 facets
                     .iter()
-                    .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
+                    .map(|facet| facet.name)
                     .collect::<Vec<_>>()
                     .join(", ")
             ),

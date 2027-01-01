@@ -1,5 +1,5 @@
-//! Partition domains as project resources and their membership (PT-05,
-//! R32-M4-01), on every backend: a plan creates domains with a time
+//! Partition domains as project resources and their membership, on every
+//! backend: a plan creates domains with a time
 //! domain's pinned calendar, a static definition change is a new revision
 //! whose members change while the earlier revision's stay, membership is
 //! operational state that never drifts or stales a plan, a removed domain

@@ -1,4 +1,4 @@
-//! Schedule ticks (R32-M4-05, AU-02): five-field cron over a pinned offset
+//! Schedule ticks: five-field cron over a pinned offset
 //! table, and fixed `every` intervals on the UTC axis. Pure: no clock, no
 //! ambient timezone. The offset table is the one `project plan` compiled
 //! with `flow_model::calendar::PinnedCalendar`, so every evaluator on every

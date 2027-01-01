@@ -1,4 +1,4 @@
-//! Sources on every backend (CAP-01): one poll of a source at a time, the
+//! Sources on every backend: one poll of a source at a time, the
 //! revision compare at completion, empty polls, reported schemas, gaps,
 //! replays and operator resets.
 

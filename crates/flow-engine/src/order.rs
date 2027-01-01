@@ -1,5 +1,5 @@
 //! Guard 9's gate as a plan declares it, as an invocation stores it and as
-//! a claim reads it (R32-M4-04): `task` and `asset` subjects.
+//! a claim reads it: `task` and `asset` subjects.
 //!
 //! - A plan declares a task's gate in [`crate::PlanSpec::requires`]; the
 //!   [`problem`] of each is a plan diagnostic. A `task` subject is a
@@ -1164,7 +1164,7 @@ pub fn accept<T: Tx + ?Sized>(
             continue;
         }
         // An accepted empty slice is a success's evidence, not a
-        // materialization (R32-M4-01).
+        // materialization.
         let own: Vec<&MaterializationRow> = mutations
             .iter()
             .filter_map(|mutation| match mutation {
@@ -1188,7 +1188,7 @@ pub fn accept<T: Tx + ?Sized>(
             .collect();
         let mut facts = BTreeSet::from([Fact::Succeeded]);
         judge_checks(&own, &checks, &mut facts, &mut serde_json::Map::new());
-        // A poll's `covered` and `changed` (CAP-01).
+        // A poll's `covered` and `changed`.
         if let Some(poll) = crate::sources::written(mutations, &accepted.commit) {
             facts.extend(crate::sources::facts(poll));
         }

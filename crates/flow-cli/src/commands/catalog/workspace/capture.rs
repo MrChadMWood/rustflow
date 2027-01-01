@@ -1,4 +1,4 @@
-//! The capture collections of the read model (CAP-06): `sources` with
+//! The capture collections of the read model: `sources` with
 //! their `polls` relation and reported schema history, `consumers` with
 //! their `applications` relation and current counts, and `lineage_imports`
 //! with their `occurrences` and `claims` relations. A materialization lists

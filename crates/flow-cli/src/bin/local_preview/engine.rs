@@ -3,10 +3,11 @@
 //! One dispatcher decides per plan whether the old routes or the execution
 //! engine take a `run`/`resume`: [`legacy_facets`] names every facet that
 //! has not moved to the engine yet, and an empty list sends the plan to the
-//! engine. Plans with facets keep their old route unchanged (D3).
+//! engine. Plans with facets keep their old route unchanged.
 //!
 //! For engine plans this module owns plan lowering (`Plan` to
-//! `flow_engine::PlanSpec`, including D6), submission, and the run-level
+//! `flow_engine::PlanSpec`, including optional inputs of tolerant trigger
+//! rules), submission, and the run-level
 //! commands `runs list`, `inspect --run`, `explain --run`, `cancel --run` and
 //! `resume --run` over a v2 deployment on SQLite (`--db PATH`) or PostgreSQL
 //! (`--postgres`, schema [`SCHEMA`]).
@@ -41,7 +42,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// PostgreSQL schema of the local execution deployment, beside the old schema (D1).
+/// PostgreSQL schema of the local execution deployment, beside the old schema.
 pub const SCHEMA: &str = "flow_native_v2";
 /// Deployment namespace of a deployment `flow-local` initializes: the one
 /// reserved local workspace that the old routes' stores also use, so one
@@ -59,8 +60,8 @@ pub const THROTTLED_CLASS: &str = flow_engine::limits::FAILURE_THROTTLED;
 /// Most concurrent task bodies one `flow-local` process runs.
 pub const MAX_SLOTS: usize = 64;
 
-/// One facet that keeps a plan on an old route, and the migration stage
-/// that moves it to the engine.
+/// One facet that keeps a plan on an old route, and the numbered step
+/// that moves it to the engine (`stage` on the wire).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Facet {
     pub name: &'static str,
@@ -156,8 +157,8 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     // with or without an artifact root: subsettable and yielding bodies
     // and empty assets included. `rflow materialize` is a run of the plan
     // (its `--asset` selection is the run context's `select`).
-    // Resources open in the engine worker's child around the body (stage
-    // 6); hooks are the engine's `on_success`/`on_failure` rules (stage 9).
+    // Resources open in the engine worker's child around the body;
+    // hooks are the engine's `on_success`/`on_failure` rules.
     // A monthly window is an old command form ([`old_command_form`]).
     // Keyed children are an expansion of the engine ([`lower_expansion`]).
     // No facet is left: every ordinary plan runs on the engine.
@@ -346,7 +347,7 @@ const MONTHLY_WINDOW_REFUSED: &str = "ENGINE_ROUTE_UNAVAILABLE: a monthly window
      through `rflow mapped run-window` or `resume-window`; nothing was written";
 
 /// Lower a plan with no legacy facets. The wire rows already admitted it on
-/// the engine route, so D6 holds here: a tolerant rule's inputs are optional.
+/// the engine route, so a tolerant rule's data inputs are optional here.
 pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
     if plan.repair_source.is_some() {
         return Err(Error::Engine(REPAIR_SOURCE_REFUSED.to_owned()));
@@ -1173,7 +1174,7 @@ pub fn lease_ms(plan: &Plan) -> Option<u32> {
     plan.budgets.map(|budgets| budgets.lease_ms())
 }
 
-/// The boundary to the stage-2 worker loop. An implementation opens its own
+/// The boundary to the engine's worker loop. An implementation opens its own
 /// engine on `job.target` (`with_engine!`), and calls
 /// `flow_runtime::exec::{execute, resume}` with `PythonPrograms::new(python)`
 /// and `ExecOptions { slots, .. }`. It returns when the run settled or
@@ -2272,7 +2273,7 @@ fn execute(
              remove that option, or move the partitioned assets to another flow",
             facets
                 .iter()
-                .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
+                .map(|facet| facet.name)
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
@@ -2307,7 +2308,7 @@ fn execute(
              execution-engine plans",
             facets
                 .iter()
-                .map(|facet| format!("{} (stage {})", facet.name, facet.stage))
+                .map(|facet| facet.name)
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
@@ -3101,7 +3102,7 @@ fn task_json<S: Store>(
     if let Some(class) = attempt.and_then(|attempt| attempt.failure_class.as_ref()) {
         task["failure_class"] = class.clone().into();
     }
-    // The current attempt's retained, redacted failure message (D5).
+    // The current attempt's retained, redacted failure message.
     if invocation.state != InvocationState::Succeeded
         && let Some(attempt) = attempt
         && let Ok(report) = serde_json::from_slice::<Value>(&attempt.report)

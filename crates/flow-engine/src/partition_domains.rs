@@ -1,4 +1,4 @@
-//! Partition domains as deployment state (R32-M4-01, PT-05): their
+//! Partition domains as deployment state: their
 //! definition documents, membership changes and reads (`rflow partitions
 //! list|show|add|retire`). A project plans and applies the definitions
 //! (`crate::project` with its `partitions` module); membership is

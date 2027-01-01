@@ -101,8 +101,7 @@ fn installed_history_restarts_the_original_bound_batch() {
     // form that only the old route admits: a first run pinned to a
     // `provision-postgres` deployment (`--expect-incarnation`), which needs
     // the artifact root and a managed JSON object (`output_codec`) on one
-    // task. Stage 8 ports these readers
-    // to the engine.
+    // task. These readers still read the native task store.
     fs::write(
         &source,
         "from rflow.local import task\n\

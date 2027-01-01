@@ -1,18 +1,18 @@
-//! The evidence kernel (R32-M4-04, OR-02): a pure, three-valued evaluator
+//! The evidence kernel: a pure, three-valued evaluator
 //! over stored evidence, shared by triggers (`automation::condition`) and,
 //! later, the gates of claim guard 9.
 //!
 //! - **Facts** ([`Fact`]) are what an accepted success established, fixed
 //!   at acceptance: `succeeded`, `materialized`, `checked`, a source poll's
-//!   `covered` and `changed` (CAP-01), the reserved `consumed`, and the
+//!   `covered` and `changed`, the reserved `consumed`, and the
 //!   operator marks `seeded`
 //!   and `passed`. A [`Requirement`] is a fact, or `any` / `all` of facts;
 //!   a mark satisfies every requirement.
 //! - **Subjects** ([`Subjects`]) are what one cut read: per asset its
 //!   newest whole-asset materialization and, when asked, the standing of
 //!   that commit's own checks ([`AssetEvidence`]), or, for a condition
-//!   over partition slices, one candidate slice's status (PT-07's
-//!   [`crate::partition::status`]); per `deps` subject the mapped upstream
+//!   over partition slices, one candidate slice's status
+//!   ([`crate::partition::status`]); per `deps` subject the mapped upstream
 //!   slices of that candidate; for a run predicate the candidate run. The
 //!   kernel reads nothing: the caller loads the cut.
 //! - **Expressions** ([`Expr`]): leaves `{run: FLOW, is: succeeded |
@@ -20,12 +20,12 @@
 //!   materialized | checked | stale | in-progress}` and `{deps: KEY, any |
 //!   all: PREDICATE}` (the asset predicate over every upstream slice the
 //!   candidate slice of `KEY` maps to) and `{consumer: NAME, is: pending}`
-//!   (the consumer has versions it has not consumed, CAP-03), combined by
+//!   (the consumer has versions it has not consumed), combined by
 //!   `all`, `any` and `not`
 //!   (at most [`MAX_NODES`] nodes, [`MAX_DEPTH`] deep). An asset or `deps`
 //!   leaf may name its candidate slices, `partitions: latest | all |
 //!   {last: N} | {range: [A, B]} | {keys: [...]}` ([`Scope`]); the leaves
-//!   of one expression share one scope (R32-M4-01 section 6.2).
+//!   of one expression share one scope.
 //! - **Truth** ([`Truth`]) is Kleene: an absent or unjudgeable subject is
 //!   unknown, `all` is false if any part is false, `any` true if any part
 //!   is true, and otherwise unknown wins.
@@ -92,7 +92,7 @@ pub enum Fact {
     Succeeded,
     Materialized,
     Checked,
-    /// A source poll found nothing new (`Source.empty`, CAP-01).
+    /// A source poll found nothing new (`Source.empty`).
     Covered,
     /// A source poll reported a schema other than the source's last.
     Changed,
@@ -279,7 +279,7 @@ pub enum AssetIs {
     /// The fact `checked`.
     Checked,
     /// A slice's current record read an input slice that has a newer
-    /// record now (PT-07's `stale`): slices only.
+    /// record now (partition status `stale`): slices only.
     Stale,
     /// An unfinished invocation will write the slice: slices only.
     InProgress,
@@ -418,7 +418,7 @@ pub enum Expr {
         is: AssetIs,
         scope: Option<Scope>,
     },
-    /// A consumer (CAP-02) has pending versions: landed versions of its
+    /// A consumer has pending versions: landed versions of its
     /// asset it has not consumed, whatever the newest poll found.
     Consumer {
         name: String,
@@ -808,7 +808,7 @@ pub enum AssetEvidence {
     /// empty (an optional output left out): it satisfies no
     /// materialization predicate and is not missing (decision 9.3).
     Empty { version: Version, run: String },
-    /// One slice of a partitioned asset, as PT-07's status read judged it.
+    /// One slice of a partitioned asset, as the partition status read judged it.
     Slice(SliceEvidence),
 }
 
@@ -1840,7 +1840,7 @@ mod tests {
         })
     }
 
-    /// Each slice predicate over each standing (PT-07's statuses): empty is
+    /// Each slice predicate over each standing (partition statuses): empty is
     /// not missing and satisfies no materialization predicate; unknown is
     /// unknown for all but in-progress.
     #[test]

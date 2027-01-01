@@ -1,4 +1,4 @@
-//! Port mappings (PT-02): every mapping kind, slice state, diagnostic and
+//! Port mappings: every mapping kind, slice state, diagnostic and
 //! the partition cycle rules.
 
 use flow_core::{

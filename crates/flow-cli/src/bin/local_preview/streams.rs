@@ -1,5 +1,5 @@
 //! `rflow streams list|show|start|pass`: a deployment's ordered streams,
-//! their units, live occupants and operator marks (R32-M4-04). Every
+//! their units, live occupants and operator marks. Every
 //! answer is one JSON document; `--json` says so explicitly.
 //!
 //! ```text

@@ -93,8 +93,8 @@ generated copy that a flow-cli test keeps equal to that table.
 
 `docs/reference/refusals.tsv` is generated from the native table
 (`flow-local plan rules --tsv`): one row per feature-combination refusal, its
-phase, and the migration stage that removes it (or `semantic:` with the reason
-it stays).
+phase, and when it is lifted (`lifted_when`: the behaviour the execution engine
+must run first, or `semantic:` with the reason it stays).
 
 ### The execution engine
 

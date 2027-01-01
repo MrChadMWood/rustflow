@@ -584,13 +584,13 @@ pub(crate) fn render(
             }
         }
         let mut bindings = serde_json::Map::new();
-        // Ordinary input ports (R32-M4-01): `{asset: KEY, mapping?,
+        // Ordinary input ports: `{asset: KEY, mapping?,
         // missing?, from?}`, the YAML form of `ASSET.data(...)`, or a
-        // consumer port (`unconsumed: true`, CAP-02). The mapping,
+        // consumer port (`unconsumed: true`). The mapping,
         // policy and source pass through as written; the Python planner
         // lowers them with the constructors `ASSET.data()` uses.
         let mut ports = serde_json::Map::new();
-        // A source (CAP-01): `{source: NAME}`, the YAML form of a
+        // A source: `{source: NAME}`, the YAML form of a
         // `source("NAME")` default; at most one per task.
         let mut captured: Option<Value> = None;
         if let Some(inputs) = properties.get("inputs") {
@@ -655,7 +655,7 @@ pub(crate) fn render(
                         captured = Some(json!({"parameter": name, "name": source_name}));
                         continue;
                     }
-                    // A consumer port (CAP-02) is `{asset: KEY, unconsumed:
+                    // A consumer port is `{asset: KEY, unconsumed:
                     // true, limit?, versions?, order?, start?, name?,
                     // allow_empty?}`, the YAML form of `ASSET.unconsumed()`;
                     // the Python planner checks which fields go together.

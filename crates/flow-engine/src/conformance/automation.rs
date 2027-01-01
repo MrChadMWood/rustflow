@@ -158,7 +158,7 @@ fn round_trip<B: Backend>(h: &mut Harness<B>) {
     sensor.last_evaluated_at_ms = Some(4_000);
     sensor.last_result = Some(EvaluationResult::Advanced);
     let backfill = automation("orders-backfill", AutomationKind::Backfill);
-    // The recovery vocabulary (AU-11) round-trips before anything writes it.
+    // The recovery vocabulary round-trips before anything writes it.
     let mut recovery = automation("orders-recovery", AutomationKind::Recovery);
     recovery.evaluation = 3;
     recovery.last_result = Some(EvaluationResult::ResolutionRefused);

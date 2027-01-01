@@ -1,5 +1,5 @@
 //! Partition status, slice reruns and fresh-run selection on every backend
-//! (R32-M4-01, PT-07): `partition_status` reads missing, empty, current,
+//!: `partition_status` reads missing, empty, current,
 //! stale, in-progress and unknown per slice from rows alone; a rerun
 //! narrowed to one slice re-executes the tasks of that slice and binds the
 //! rest, and a slice it leaves out keeps its parent's record; a fresh run

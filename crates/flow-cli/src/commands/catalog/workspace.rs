@@ -1,4 +1,4 @@
-//! Multi-run workspace catalog (R32-M5-02 / M5-04) as the versioned
+//! Multi-run workspace catalog as the versioned
 //! `rustflow.read/2` read model: canonical paged collections, point-read
 //! resources and paged relations for deployments, runs, invocations,
 //! attempts, tasks, workers, assets, partitions, materializations,
@@ -1851,7 +1851,7 @@ fn project_into(
 }
 
 /// What the newest plan revision that declares `structures`' asset says it
-/// is and who owns it (R32-G07): `description`, the owner names as
+/// is and who owns it: `description`, the owner names as
 /// `owners`, the tags as `tags` (`key`, or `key:value`), and the full
 /// declaration as `declared`, marked `origin: "declared"`. Newest is by the
 /// latest submission (then run ID) of an invocation of that revision. When

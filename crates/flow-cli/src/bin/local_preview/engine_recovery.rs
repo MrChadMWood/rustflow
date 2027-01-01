@@ -1,6 +1,6 @@
 //! `rflow recovery list | inspect | resolve | context | evaluators` on the
 //! execution engine (`context` reads what a recovery evaluator would, and
-//! `evaluators` shows what the applied ones decided, AU-11).
+//! `evaluators` shows what the applied ones decided).
 //!
 //! Selected by `--db PATH`, `--postgres` or a shared deployment's
 //! `--backend NAME | --profile FILE`; the older positional recovery verbs of
@@ -58,11 +58,11 @@ struct Options {
     /// `reconcile-completion --value JSON`: the operator-confirmed value of
     /// the held dispatch's one `return` slot.
     value: Option<String>,
-    /// CAP-04 `reconcile-completion --consumed RECEIPT [--changed-rows N]`:
+    /// `reconcile-completion --consumed RECEIPT [--changed-rows N]`:
     /// a consumer task's consumption result, as the target recorded it.
     consumed: Option<String>,
     changed_rows: Option<i64>,
-    // AU-11: `context|evaluators --evaluator NAME [--evaluation N]`.
+    // `context|evaluators --evaluator NAME [--evaluation N]`.
     evaluator: Option<String>,
     evaluation: Option<i64>,
 }
@@ -214,12 +214,12 @@ fn resolution_json(row: &ResolutionRow) -> Value {
         "scopes": serde_json::from_str::<Value>(&row.scopes).unwrap_or(Value::Null),
         "digest": row.digest,
         "at_ms": row.at_ms,
-        // AU-11: recorded by a recovery evaluator (`evaluator:NAME`).
+        // Recorded by a recovery evaluator (`evaluator:NAME`).
         "automatic": row.actor.starts_with(flow_engine::automation::recovery::ACTOR_PREFIX),
     })
 }
 
-// AU-11 recovery evaluators.
+// Recovery evaluators.
 /// `context --run RUN --task TASK --epoch N --evaluator NAME`: the context a
 /// recovery evaluator's run would read for that hold, whether the applied
 /// evaluator selects it and what it may do. Reads only; `rflow recovery
@@ -296,7 +296,7 @@ fn evaluators<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<(Va
     }
     Ok((response, 0))
 }
-// End AU-11.
+// End recovery evaluators.
 
 /// `list [--after RUN/TASK/EPOCH] [--limit N]`: open holds, oldest key first.
 fn list<S: Store>(engine: &mut Engine<S>, options: &Options) -> Result<Value> {
@@ -748,7 +748,7 @@ fn verb_flags(verb: Option<&str>) -> Result<&'static [&'static str]> {
     Ok(match verb {
         Some("list") => &["--after", "--limit"],
         Some("inspect") => &["--run", "--task", "--epoch"],
-        // AU-11.
+        // Recovery evaluators.
         Some("context") => &["--run", "--task", "--epoch", "--evaluator"],
         Some("evaluators") => &["--evaluator", "--evaluation", "--after", "--limit"],
         Some("resolve") => &[
@@ -773,7 +773,7 @@ fn run<S: Store>(engine: &mut Engine<S>, verb: &str, options: &Options) -> Resul
     match verb {
         "list" => Ok((list(engine, options)?, 0)),
         "inspect" => inspect(engine, options),
-        // AU-11.
+        // Recovery evaluators.
         "context" => context(engine, options),
         "evaluators" => evaluators(engine, options),
         _ => Ok((resolve(engine, options)?, 0)),

@@ -1,5 +1,5 @@
-//! Triggers (AU-06 part a) on every backend: a condition over runs and
-//! unpartitioned assets, applied from the project (`triggers:`, PC-11),
+//! Triggers on every backend: a condition over runs and
+//! unpartitioned assets, applied from the project (`triggers:`),
 //! evaluated by any automation worker. "Run B after A" requests B exactly
 //! once per finished run of A across evaluators and lost commits, with the
 //! longest run id; false and unknown values carry their reasons in the
@@ -9,7 +9,7 @@
 //! (R32-S15 for runs and unpartitioned assets; R32-AU06-1..4). The
 //! evidence kernel's fact predicates `materialized` and `checked` read the
 //! newest materialization and its own commit's checks, so a pass of v1
-//! never answers for v2 (R32-M4-04 OR-02).
+//! never answers for v2.
 
 use super::*;
 use crate::automation::condition::{CONDITION_INVALID, Resume};
@@ -763,7 +763,7 @@ fn materialized_and_checked<B2: Backend>(h: &mut Harness<B2>) {
     assert_eq!(tree(&mut e, T)["all"][1]["reason"], "checks_passed");
 }
 
-/// Decision 9.3 at AU-06: the newest record of an asset being accepted
+/// Trigger conditions: the newest record of an asset being accepted
 /// evidence that it is empty makes `materialized`, `checked` and `updated`
 /// false and `missing` false too (reason `empty`), so nothing is
 /// requested; a later value makes `materialized` true again.

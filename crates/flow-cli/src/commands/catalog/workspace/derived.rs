@@ -19,7 +19,7 @@ const LINEAGE_EDGES: usize = 300;
 /// group by their automation, or this name when none started them.
 const AD_HOC_JOB: &str = "ad_hoc";
 
-/// Worst first (D10).
+/// Asset health, worst first.
 const SEVERITY: [&str; 8] = [
     "held",
     "failed",
@@ -58,7 +58,7 @@ pub(super) struct Inputs<'a, 'l> {
     pub(super) attempt_order: &'a [(Option<i64>, usize, usize)],
 }
 
-/// D10 health of one asset from its own records.
+/// The health of one asset from its own records.
 pub(super) fn asset_status(facts: &AssetFacts) -> Value {
     let data = &facts.data;
     let open_hold = facts.holds.iter().find(|(open, _)| *open);

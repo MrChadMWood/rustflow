@@ -1,4 +1,4 @@
-//! Backfills (AU-07): an operator campaign over a bounded membership,
+//! Backfills: an operator campaign over a bounded membership,
 //! admitted lazily through [`super::admit`].
 //!
 //! [`Engine::create_backfill`] writes one `automation` row of kind
@@ -150,8 +150,8 @@ pub enum Membership {
     },
     /// Explicit keys, in order.
     Keys(Vec<String>),
-    /// A span of one partition domain (R32-M4-01 section 6.3,
-    /// [`super::slices`]): `domain` may be left out when the flow's assets
+    /// A span of one partition domain
+    /// ([`super::slices`]): `domain` may be left out when the flow's assets
     /// use one; `chunk` partitions per member (default 1); `assets`
     /// (`--asset`) narrows the outputs the reprocess rule reads and the
     /// assets each member's run selects.
@@ -167,7 +167,7 @@ pub enum Membership {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartedBy {
     Operator,
-    /// An automatic backfill policy (AU-10), by name.
+    /// An automatic backfill policy, by name.
     Policy(String),
 }
 

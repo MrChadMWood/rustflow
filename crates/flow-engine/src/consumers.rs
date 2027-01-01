@@ -1,4 +1,4 @@
-//! Consumers (CAP-02 of `docs/architecture/capture-consumption.md`): a
+//! Consumers (`docs/architecture/capture-consumption.md`): a
 //! task port that reads the versions of an asset its consumer has not
 //! consumed yet, and the confirmation its success writes.
 //!
@@ -22,7 +22,7 @@
 //!   oldest pending versions `skipped` (`operator`), the only way a
 //!   pending version stops being kept.
 //!
-//! Once-only targets and holds of consumer tasks (CAP-04): `target_scopes`,
+//! Once-only targets and holds of consumer tasks: `target_scopes`,
 //! `reconciliation` and the resolution endings in `follow`.
 
 use crate::assets::TaskAssets;
@@ -213,7 +213,7 @@ pub fn validate(spec: &TaskSpec, ports: &TaskPorts, produced: &[&str]) -> Vec<Di
 }
 
 /// The consumer ports of a stored invocation, ascending by parameter.
-/// The completion a consumption result reconciles (CAP-04): the held
+/// The completion a consumption result reconciles: the held
 /// dispatch of consumer task `row`, fenced `fence`, applied what it was
 /// given and the target's own receipt (`receipt`, with `changed_rows`
 /// when known) records it. Every consumer port is confirmed whole with
@@ -288,7 +288,7 @@ pub fn reconciliation(
 }
 
 /// The target write scopes of `task` when it reads a consumer port
-/// (CAP-04): the whole of each unpartitioned asset it records, so that
+///: the whole of each unpartitioned asset it records, so that
 /// every writer of a target is serialized on it whatever versions each
 /// was given. A partitioned output's slices are derived with the
 /// recording's own scopes.
@@ -677,7 +677,7 @@ pub(crate) type Reported<'a> = (&'a InvocationId, &'a Consumption);
 /// when the body confirmed fewer; the rest `void`), a terminal outcome
 /// without success voids it, and any other transition (a retry wait, a
 /// deferral, a hold, a recovery) keeps it for the next dispatch. A hold's
-/// resolution decides for itself (CAP-04): `established_non_start` gives
+/// resolution decides for itself: `established_non_start` gives
 /// the versions back (`void`, `not_started`), `abandon` of a once-only
 /// consumer records them `skipped` (`abandoned`), and `authorise_repeat`
 /// and `release_exclusion` keep them admitted to the held invocation.
@@ -1052,7 +1052,7 @@ fn busy(name: &str, holder: &ApplicationRow) -> crate::Error {
     )
 }
 
-/// What a project plan shows of one flow's consumers and sources (CAP-03):
+/// What a project plan shows of one flow's consumers and sources:
 /// each declared consumer and source, `added` (no row yet) or `kept`,
 /// and each stored one the flow no longer declares, `removed`, with the
 /// consumer's pending count and the source's revision. A removed

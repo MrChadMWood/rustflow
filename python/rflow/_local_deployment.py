@@ -1555,7 +1555,7 @@ def _sensor_manual(options):
     return 0
 
 
-# AU-11 recovery evaluators.
+# Recovery evaluators.
 _RECOVERY_DRY_RUN = """\
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -1673,7 +1673,7 @@ def _recovery_dry_run(argv):
                       "decision": decision, "outcome": outcome},
                      indent=2, sort_keys=True))
     return 0
-# End AU-11.
+# End recovery evaluators.
 
 
 def _publish_policy(argv):
@@ -1753,7 +1753,7 @@ def main(argv):
         return _backfills_wait(argv[2:])
     if argv[:2] == ["sensors", "evaluate"]:
         return _sensor_evaluate(argv[2:])
-    if argv[:2] == ["recovery", "evaluate"]:  # AU-11.
+    if argv[:2] == ["recovery", "evaluate"]:
         return _recovery_dry_run(argv[2:])
     if argv[:2] == ["limits", "native"]:
         if len(argv) != 2:

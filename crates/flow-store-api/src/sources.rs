@@ -1,4 +1,4 @@
-//! Sources (CAP-01): their rows, loads and writes, written once for both
+//! Sources: their rows, loads and writes, written once for both
 //! SQL backends as [`crate::limits`] is.
 //!
 //! A source is a revision and an opaque cursor. A capturing task holds the

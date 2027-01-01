@@ -81,7 +81,7 @@ fn names<'a>(node: &'a Node, code: &'static str) -> Result<Vec<&'a str>, Error> 
 /// The descriptive keys of an asset entry, reported as written.
 const METADATA: [&str; 4] = ["description", "owners", "tags", "dataset"];
 
-/// The partition keys of an asset entry (R32-M4-01), reported as written:
+/// The partition keys of an asset entry, reported as written:
 /// `partitions` (a domain such as `daily` or `{static: [us, eu]}`) and the
 /// asset's extent in it.
 const PARTITIONS: [&str; 5] = ["partitions", "start", "end", "exclude", "include-open"];

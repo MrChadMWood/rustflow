@@ -1,4 +1,4 @@
-//! The `lineage.import` maintenance job and its store (CAP-05) on every
+//! The `lineage.import` maintenance job and its store on every
 //! backend: due only while an applied project declares `lineage.imports`,
 //! claimed only by a worker whose roles hold the `lineage` family, with the
 //! applied imports in the claim. On the SQL backends ([`reader_case`]) an

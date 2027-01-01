@@ -1,4 +1,4 @@
-//! Automatic backfill (AU-10): an opt-in policy that starts ordinary
+//! Automatic backfill: an opt-in policy that starts ordinary
 //! backfills over the gaps of one schedule.
 //!
 //! A flow's `backfill:` block in the project file (`flows.settings.FLOW`)
@@ -35,18 +35,18 @@
 //!    a tick skipped for another reason, so nothing but gaps can run.
 //! 5. The cursor moves past every tick examined.
 //!
-//! From there the backfill is an ordinary AU-07 campaign: lazy admission,
+//! From there the backfill is an ordinary backfill campaign: lazy admission,
 //! `max-active`, holds and once-only admission as for any run. The cursor
 //! is canonical JSON `{"through": S, "open": NAME, "started": N}`; a bare
 //! number (what apply writes) is a policy that has considered nothing.
 //!
-//! **Partition necessity (AU-12, R32-M4-01 section 6.3).** When the flow's
+//! **Partition necessity.** When the flow's
 //! current plan materializes assets of a partition domain, steps 3 to 5
 //! read partitions instead of ticks ([`partition_gaps`]): within
 //! `[lookback, latest partition the schedule's cursor has closed]` for a
 //! time domain, and every member after the cursor for a static or dynamic
 //! one, a partition is a gap when one of those outputs has no record of
-//! it (status `missing`, PT-07), no run is producing it and no request of
+//! it (status `missing`), no run is producing it and no request of
 //! the schedule that selected it failed (a failed partition is never
 //! filled by policy). The scan stops before the first partition in
 //! progress or selected by an open request of the schedule. The gaps start
@@ -297,7 +297,7 @@ pub struct Cursor {
     pub open: Option<String>,
     /// Backfills started.
     pub started: u64,
-    /// AU-12: the partition domain considered, the partition considered
+    /// The partition domain considered, the partition considered
     /// through and its position in domain order (a time window's start, a
     /// static key's index, a dynamic member's ordinal).
     pub domain: Option<String>,
@@ -564,7 +564,7 @@ pub(crate) fn evaluate<T: Tx>(
     if let Some(start) = start {
         from_s = from_s.max(start.div_euclid(1000));
     }
-    // AU-12: a flow of partitioned outputs fills partitions.
+    // A flow of partitioned outputs fills partitions.
     match necessity(tx, &definition.flow)? {
         Ok(None) => {}
         Ok(Some(necessity)) => {
@@ -745,7 +745,7 @@ pub(crate) fn evaluate<T: Tx>(
     ))
 }
 
-/// What AU-12 fills: one domain the flow's outputs use, and the outputs.
+/// What partition necessity fills: one domain the flow's outputs use, and the outputs.
 struct Necessity {
     domain: String,
     revision: i64,

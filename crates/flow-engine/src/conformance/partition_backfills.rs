@@ -1,5 +1,4 @@
-//! Partition backfills and partition necessity (R32-M4-01 section 6.3,
-//! PT-09) on every backend.
+//! Partition backfills and partition necessity on every backend.
 //!
 //! - A campaign over a dynamic domain pins the domain's revision at
 //!   creation: a key retired, discovered or reintroduced while it runs
@@ -10,8 +9,8 @@
 //!   campaign's membership cut even after a concurrent discovery, while a
 //!   fresh run sees the new members (the S12 campaign clause).
 //! - `chunk` runs consecutive windows as one member selecting a range;
-//!   `reprocess missing|stale|all` is read per partition from PT-07's
-//!   status; `--asset` narrows the outputs and the run's selection;
+//!   `reprocess missing|stale|all` is read per partition from its
+//!   partition status; `--asset` narrows the outputs and the run's selection;
 //!   coverage is reported by slice. `reprocess failed` reads earlier
 //!   campaigns' members and passes a failed partition written since by
 //!   another run.
@@ -19,7 +18,7 @@
 //!   members are multi keys, chunked first dimension, then time; it
 //!   resumes after a kill, reprocesses a failed key, never passes a held
 //!   member, and refuses a range or span a run could not select.
-//! - AU-12: the `backfill:` policy of a partitioned flow fills the
+//! - Partition necessity: the `backfill:` policy of a partitioned flow fills the
 //!   partitions its outputs are missing inside the lookback, stops at a
 //!   partition in progress, never fills one whose scheduled run failed,
 //!   and offers each partition once.
@@ -1437,7 +1436,7 @@ fn scheduled_request(at_ms: i64, selected: &str, outcome: RunOutcome) -> Mutatio
     })
 }
 
-/// AU-12: of the five days in the lookback, one has a record (a seed run),
+/// Of the five days in the lookback, one has a record (a seed run),
 /// one is missing because its scheduled run failed and one is being
 /// produced. The policy stops before the one in progress, starts one
 /// partition backfill of the two missing days before it with
@@ -1725,7 +1724,7 @@ fn policy_backfill<S: Store>(e: &mut Engine<S>) -> (fill::Cursor, String, Vec<St
     (cursor, name, keys.clone())
 }
 
-/// AU-12 over `multi(source=sources, month=months)`: the policy fills the
+/// Partition necessity over `multi(source=sources, month=months)`: the policy fills the
 /// missing cells from the lookback (October to December 2026) in
 /// dimension order, each source caught up along time, `max-members: 4`
 /// per evaluation. One cell has a record; the November run of every

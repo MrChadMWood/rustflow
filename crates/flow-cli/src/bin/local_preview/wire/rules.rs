@@ -2,16 +2,16 @@
 //!
 //! Every feature-combination refusal of an ordinary execution request is a
 //! row here: its stable diagnostic code, the phase that evaluates it, the
-//! legacy error it still maps to, the migration stage that removes it (or the
-//! semantic reason it stays), a message, a hint and a total predicate over the
-//! parsed plan and the request. `check` evaluates rows in table order, so the
-//! first diagnostic of a phase is the refusal the ordered checks it replaced
+//! legacy error it still maps to, when it is lifted (or the semantic reason
+//! it stays), a message, a hint and a total predicate over the parsed plan
+//! and the request. `check` evaluates rows in table order, so the first
+//! diagnostic of a phase is the refusal the ordered checks it replaced
 //! returned. `docs/reference/refusals.tsv` is generated from [`RULES`].
 //!
-//! Rows removed by a completed migration stage ([`COMPLETED_STAGE`]), and
-//! rows of a later stage already marked [`Removal::Lifted`], are lifted for every plan the dispatcher sends to the execution engine
-//! (`Read::engine`); they still guard the frozen old routes (D3) for plans
-//! that a legacy facet keeps there, and they leave the ledger.
+//! Rows marked [`Lift::OldRouteOnly`] are lifted for every plan the
+//! dispatcher sends to the execution engine (`Read::engine`); they still
+//! guard the frozen old routes for plans that a legacy facet keeps there,
+//! and they leave the ledger.
 //!
 //! Phases:
 //! - `Request`: the SDK request matrix (backend, storage,
@@ -63,34 +63,40 @@ pub enum Kind {
     RepairMismatch,
 }
 
-/// The migration stage (`PLAN.md`) that removes a refusal, or the semantic
-/// reason (DESIGN.md section 6, or plain input validity) that keeps it.
+/// When a refusal stops applying to plans on the execution engine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Removal {
-    Stage(u8),
-    /// A row of a later stage already lifted for every engine plan: the
-    /// engine runs the combination, and the row guards only the old routes
-    /// a legacy facet or an old command form still takes.
-    Lifted(u8),
+pub enum Lift {
+    /// Lifted for every engine plan: the engine runs the combination, and
+    /// the row guards only the old routes a legacy facet or an old command
+    /// form still takes.
+    OldRouteOnly,
+    /// Still refused on the engine until it runs the named behaviour.
+    When(&'static str),
+    /// Stays: the reason the combination cannot be run.
     Semantic(&'static str),
 }
 
-/// The last migration stage whose refusals are lifted on the execution engine.
-pub const COMPLETED_STAGE: u8 = 3;
+/// Lifted when the engine runs shared deployments.
+const SHARED_DEPLOYMENTS: &str = "the engine runs shared deployments: provisioned PostgreSQL incarnations and launch environments";
+/// Lifted when the engine runs protected work and continuation.
+const PROTECTED_WORK: &str = "the engine runs protected work: once-only scopes, loss policies, budgets, repair and linked reruns";
+/// Lifted when the engine runs assets, partitions and expansion.
+const ASSETS: &str =
+    "the engine runs assets: materialization, recorded assets, keyed children and mapped windows";
+/// A refusal of the old route itself, which the engine never returns.
+const ENGINE_ONLY: &str = "the plan runs on the execution engine, which never refuses it";
 
-impl Removal {
-    /// Whether a completed stage removed this refusal for engine plans.
+impl Lift {
+    /// Whether this refusal is lifted for engine plans.
     pub const fn lifted(self) -> bool {
-        match self {
-            Self::Stage(stage) => stage <= COMPLETED_STAGE,
-            Self::Lifted(_) => true,
-            Self::Semantic(_) => false,
-        }
+        matches!(self, Self::OldRouteOnly)
     }
 
+    /// The `lifted_when` column of the ledger.
     pub fn render(self) -> String {
         match self {
-            Self::Stage(stage) | Self::Lifted(stage) => format!("stage {stage}"),
+            Self::OldRouteOnly => "already on the execution engine".to_owned(),
+            Self::When(behaviour) => behaviour.to_owned(),
             Self::Semantic(reason) => format!("semantic: {reason}"),
         }
     }
@@ -135,8 +141,8 @@ pub struct Read {
     pub ordinary: Option<OrdinaryExecution>,
     pub allow_linked_named: bool,
     pub scheduled_root: bool,
-    /// The dispatcher sends this plan to the execution engine: rows of
-    /// completed stages are lifted and the engine's own rows apply.
+    /// The dispatcher sends this plan to the execution engine: rows that
+    /// guard only the old routes are lifted and the engine's own rows apply.
     pub engine: bool,
 }
 
@@ -187,7 +193,7 @@ pub struct Rule {
     pub code: &'static str,
     pub phase: Phase,
     pub kind: Kind,
-    pub removal: Removal,
+    pub lift: Lift,
     pub message: &'static str,
     pub hint: &'static str,
     check: fn(&Input) -> Option<Site>,
@@ -197,7 +203,7 @@ pub struct Rule {
 pub fn check(phase: Phase, input: &Input) -> Vec<Diagnostic> {
     RULES
         .iter()
-        .filter(|rule| rule.phase == phase && !(input.read.engine && rule.removal.lifted()))
+        .filter(|rule| rule.phase == phase && !(input.read.engine && rule.lift.lifted()))
         .filter_map(|rule| {
             (rule.check)(input).map(|site| Diagnostic {
                 code: rule.code,
@@ -240,21 +246,21 @@ pub fn rule(code: &str) -> Option<&'static Rule> {
 /// The generated refusal ledger (`docs/reference/refusals.tsv`).
 /// The ledger; with `all`, also the lifted rows that guard only old routes.
 pub fn ledger_with(all: bool) -> String {
-    let mut out = format!(
+    let mut out = String::from(
         "# Generated by `flow-local plan rules --tsv` from the native plan admission table.\n\
-         # One row per feature-combination refusal; `removed_by` names the PLAN.md stage\n\
-         # that removes it, or `semantic:` with the reason it stays; `hint` says what to do.\n\
-         # Rows removed by stages 0-{COMPLETED_STAGE}, and later rows already lifted on the engine,\n\
-         # are omitted: they no longer refuse a plan that runs on the execution engine\n\
-         # (`--all` lists them).\n\
-         code\tphase\tremoved_by\tmessage\thint\n",
+         # One row per feature-combination refusal; `lifted_when` names the behaviour the\n\
+         # execution engine must run before it is lifted, or `semantic:` with the reason it\n\
+         # stays; `hint` says what to do. Rows already lifted on the execution engine are\n\
+         # omitted: they no longer refuse a plan that runs there (`--all` lists them as\n\
+         # `already on the execution engine`).\n\
+         code\tphase\tlifted_when\tmessage\thint\n",
     );
-    for rule in RULES.iter().filter(|rule| all || !rule.removal.lifted()) {
+    for rule in RULES.iter().filter(|rule| all || !rule.lift.lifted()) {
         out.push_str(&format!(
             "{}\t{}\t{}\t{}\t{}\n",
             rule.code,
             rule.phase.name(),
-            rule.removal.render(),
+            rule.lift.render(),
             rule.message,
             rule.hint
         ));
@@ -628,7 +634,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECT_STORE_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "object_store requires PostgreSQL run or resume of a managed-object graph without artifact_root, config, keyed_child or expected_incarnation",
         hint: "use artifact_root for this graph, or remove config, keyed_child and expected_incarnation",
         check: |i| {
@@ -649,7 +655,7 @@ pub static RULES: &[Rule] = &[
         code: "KEYED_CHILD_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "keyed_child requires an unconfigured Python source and no expected incarnation",
         hint: "run the keyed producer from a Python source without yaml, config or expected_incarnation",
         check: |i| {
@@ -666,7 +672,7 @@ pub static RULES: &[Rule] = &[
         code: "EXPECTED_INCARNATION_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(4),
+        lift: Lift::When(SHARED_DEPLOYMENTS),
         message: "expected_incarnation requires an unconfigured PostgreSQL JSON first run with its provisioned artifact root",
         hint: "pass expected_incarnation only to the first PostgreSQL run of a provisioned deployment",
         check: |i| {
@@ -688,7 +694,7 @@ pub static RULES: &[Rule] = &[
         code: "CONFIG_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "config requires unconfigured Python SQLite run or resume with artifact_root",
         hint: "run on SQLite with artifact_root, without YAML or repair",
         check: |i| {
@@ -708,7 +714,7 @@ pub static RULES: &[Rule] = &[
         code: "YAML_WITH_REPAIR",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "YAML execution does not support repair",
         hint: "repair a Python DAG, or rerun the YAML DAG without a repair source",
         check: |i| {
@@ -720,7 +726,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "deferral requires a supported scalar run or resume",
         hint: "defer only a scalar plan, on run or resume without max_attempts",
         check: |i| {
@@ -735,7 +741,7 @@ pub static RULES: &[Rule] = &[
         code: "POSTGRES_DEFERRAL_WITH_RETRY",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "PostgreSQL checkpoint deferral does not support classified retry",
         hint: "remove retry from the plan, or defer on SQLite",
         check: |i| {
@@ -750,7 +756,7 @@ pub static RULES: &[Rule] = &[
         code: "YAML_TRIGGER_RULE_OUTSIDE_RUN",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "YAML trigger rules require rflow run or resume",
         hint: "run or resume the YAML DAG",
         check: |i| {
@@ -765,7 +771,7 @@ pub static RULES: &[Rule] = &[
         code: "YAML_RETRY_OUTSIDE_RUN",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "YAML retry policy requires rflow run or resume",
         hint: "run or resume the YAML DAG",
         check: |i| {
@@ -780,7 +786,7 @@ pub static RULES: &[Rule] = &[
         code: "NAMED_REQUEST_JSON_SLOTS",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "this named-output route requires two JSON slots",
         hint: "declare JSON named outputs",
         check: |i| {
@@ -799,7 +805,7 @@ pub static RULES: &[Rule] = &[
         code: "NAMED_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "named outputs require a supported unconfigured route with an artifact root",
         hint: "run named outputs with an artifact root and no configuration snapshot",
         check: |i| {
@@ -820,7 +826,7 @@ pub static RULES: &[Rule] = &[
         code: "YAML_STORAGE_MISMATCH",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "YAML requires --artifact-root exactly when output_codec or record_assets is declared",
         hint: "pass an artifact root exactly when the YAML DAG declares objects or recorded assets",
         check: |i| {
@@ -832,7 +838,7 @@ pub static RULES: &[Rule] = &[
         code: "RECORD_ASSETS_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "record_assets requires a fresh unconfigured run or resume with --artifact-root",
         hint: "run with a local artifact root, without keyed_child, repair, max_attempts, object store or config",
         check: |i| {
@@ -859,7 +865,7 @@ pub static RULES: &[Rule] = &[
         code: "LINKED_OBJECTS_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "linked output_codec requires built-in JSON or trusted SQLite pickle with --artifact-root, without assets; pickle does not support body repair, and PostgreSQL linked JSON supports at most one repair task",
         hint: "pass the artifact root of the original run, without asset seeds",
         check: |i| {
@@ -885,7 +891,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "output_codec requires a supported object run/resume with --artifact-root",
         hint: "pass an artifact root (or an object store on PostgreSQL)",
         check: |i| {
@@ -903,7 +909,7 @@ pub static RULES: &[Rule] = &[
         code: "MAX_ATTEMPTS_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "max_attempts requires output_codec with one worker",
         hint: "use one worker and a managed-object plan, or omit max_attempts",
         check: |i| {
@@ -915,7 +921,7 @@ pub static RULES: &[Rule] = &[
         code: "CHECKPOINT_REENTRY_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "loss_policy on a checkpoint task requires a scalar root without an artifact root",
         hint: "remove the artifact root or object store",
         // The engine sets each task's loss policy on its own.
@@ -934,7 +940,7 @@ pub static RULES: &[Rule] = &[
         code: "LOSS_POLICY_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "loss_policy requires unconfigured scalar SQLite or scalar PostgreSQL run or resume",
         hint: "remove the option that keeps this plan off the execution engine, or remove loss_policy",
         check: |i| {
@@ -958,7 +964,7 @@ pub static RULES: &[Rule] = &[
         code: "ONCE_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "once requires an unconfigured scalar SQLite or PostgreSQL run, resume or rerun, without assets, loss_policy, deadlines, control rules, checkpoints or managed outputs",
         hint: "run once-protected tasks without an artifact root",
         check: |i| {
@@ -980,7 +986,7 @@ pub static RULES: &[Rule] = &[
         code: "POSTGRES_DEADLINE_WITH_RETRY",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "PostgreSQL deadline_at_ms and retry cannot be declared on the same task",
         hint: "remove retry or deadline_at_ms from the task",
         check: |i| {
@@ -997,7 +1003,7 @@ pub static RULES: &[Rule] = &[
         code: "DEADLINE_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "deadline_at_ms requires unconfigured scalar SQLite or PostgreSQL run or resume",
         hint: "run without an artifact root, or remove deadline_at_ms",
         check: |i| {
@@ -1014,7 +1020,7 @@ pub static RULES: &[Rule] = &[
         code: "TRIGGER_RULE_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "all_done and on_success/on_failure hooks require unconfigured scalar run or resume on SQLite or dedicated-socket PostgreSQL (Python without asset declarations)",
         hint: "run without an artifact root, or remove the trigger rule",
         check: |i| {
@@ -1029,7 +1035,7 @@ pub static RULES: &[Rule] = &[
         code: "EXTENDED_RETRY_REQUEST_SCOPE",
         phase: Phase::Request,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "extended retry requires unconfigured scalar SQLite or PostgreSQL run or resume, or supported SQLite object execution",
         hint: "use one fixed-delay retry here, or run unconfigured",
         check: |i| {
@@ -1046,7 +1052,7 @@ pub static RULES: &[Rule] = &[
         code: "PLAN_LIMIT_INVALID",
         phase: Phase::Wire,
         kind: Kind::PlanLimitConfig,
-        removal: Removal::Semantic("An invalid task limit setting cannot be applied."),
+        lift: Lift::Semantic("An invalid task limit setting cannot be applied."),
         message: "RUSTFLOW_MAX_PLAN_TASKS must be a decimal integer within the hard ceiling",
         hint: "unset RUSTFLOW_MAX_PLAN_TASKS or set it from 1 to the ceiling in `rflow limits native`",
         check: |i| at(i.task_limit.is_none(), ""),
@@ -1055,7 +1061,7 @@ pub static RULES: &[Rule] = &[
         code: "PLAN_TOO_LARGE",
         phase: Phase::Wire,
         kind: Kind::PlanTooLarge,
-        removal: Removal::Semantic("Every plan stays within the configured task limit."),
+        lift: Lift::Semantic("Every plan stays within the configured task limit."),
         message: "the plan has more tasks than the configured limit",
         hint: "set RUSTFLOW_MAX_PLAN_TASKS or split the plan",
         check: |i| {
@@ -1069,7 +1075,7 @@ pub static RULES: &[Rule] = &[
         code: "PLAN_TOO_LARGE_FOR_ROUTE",
         phase: Phase::Wire,
         kind: Kind::RouteTooLarge,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "named returns, deferral, once-only, keyed, mapped, materialization, repair, asset and retry-safe plans support at most 64 tasks",
         hint: "split the plan",
         check: |i| {
@@ -1089,7 +1095,7 @@ pub static RULES: &[Rule] = &[
         code: "BUDGETS_INVALID",
         phase: Phase::Wire,
         kind: Kind::BudgetsInvalid,
-        removal: Removal::Semantic("Budgets outside their bounds cannot be enforced."),
+        lift: Lift::Semantic("Budgets outside their bounds cannot be enforced."),
         message: "budgets are outside their validated bounds",
         hint: "see `rflow limits native`",
         check: |i| {
@@ -1106,7 +1112,7 @@ pub static RULES: &[Rule] = &[
         // The old routes' bound; the engine lowers budgets for every plan
         // (`engine::lower`), so this row bounds only a plan another legacy
         // facet keeps on an old route.
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "configured budgets apply to unconfigured run and resume without deferral, named returns or materialization",
         hint: "remove the option that keeps this plan off the execution engine, or remove budgets",
         check: |i| {
@@ -1123,7 +1129,7 @@ pub static RULES: &[Rule] = &[
         code: "MAPPING_REQUIRES_SQLITE_RUN",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "monthly windows require SQLite run or resume",
         hint: "run the mapped plan on SQLite",
         check: |i| at(i.plan.monthly_window.is_some() && !sqlite(i), ""),
@@ -1136,7 +1142,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "checkpoint deferral requires run or resume (on PostgreSQL without classified retry)",
         hint: "run or resume the plan; on PostgreSQL remove retry",
         check: |i| {
@@ -1148,7 +1154,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_WITH_INPUTS_OR_OBJECTS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "a checkpoint root takes no data inputs and the plan no managed objects or artifacts",
         hint: "make the deferral root a scalar root",
         check: |i| {
@@ -1161,7 +1167,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_ROOT_AFTER",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "a checkpoint root has no control predecessors",
         hint: "remove after from the deferral root",
         check: |i| {
@@ -1173,7 +1179,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_MULTIPLE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "at most one task in a plan declares deferral",
         hint: "keep one deferral root",
         check: |i| {
@@ -1185,7 +1191,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_WITH_TRIGGER_RULE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "a deferral plan declares no trigger rules",
         hint: "remove all_done and hooks, or the deferral",
         check: |i| {
@@ -1197,7 +1203,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_WITH_REPAIR",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "a deferral plan cannot be repaired",
         hint: "rerun without a repair source",
         check: |i| {
@@ -1209,7 +1215,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_WITH_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(6),
+        lift: Lift::OldRouteOnly,
         message: "a deferral plan declares no assets",
         hint: "remove the asset declarations or the deferral",
         check: |i| {
@@ -1221,7 +1227,7 @@ pub static RULES: &[Rule] = &[
         code: "DEFERRAL_WITH_LOSS_POLICY",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Lifted(5),
+        lift: Lift::OldRouteOnly,
         message: "in a deferral plan only the deferral root may declare loss_policy, without retry or deadline",
         hint: "keep loss_policy only on the checkpoint root",
         // The engine sets each task's loss policy on its own.
@@ -1238,7 +1244,7 @@ pub static RULES: &[Rule] = &[
         code: "ONCE_OCCURRENCE_OUTSIDE_SCHEDULE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("Only a scheduled run has an occurrence period."),
+        lift: Lift::Semantic("Only a scheduled run has an occurrence period."),
         message: "only a schedule-admitted root's once partition key may reference occurrence.period",
         hint: "use a literal partition key",
         check: |i| {
@@ -1259,9 +1265,7 @@ pub static RULES: &[Rule] = &[
         code: "ONCE_SCOPES_OVERLAP",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
-            "Two overlapping once-only scopes in one plan could never both run.",
-        ),
+        lift: Lift::Semantic("Two overlapping once-only scopes in one plan could never both run."),
         message: "once scopes of different tasks in one plan must not overlap",
         hint: "give each task a distinct asset or partition",
         check: |i| {
@@ -1291,7 +1295,7 @@ pub static RULES: &[Rule] = &[
         kind: Kind::Contract,
         // Only the execution engine's claim decides ordered admission and
         // gates (guard 9); an old route would run the task ignoring them.
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "Ordered admission and evidence gates are decided only by the execution engine's claim.",
         ),
         message: "a task declares order or gate, which only the execution engine admits",
@@ -1309,7 +1313,7 @@ pub static RULES: &[Rule] = &[
         code: "ONCE_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "once requires an unconfigured scalar run, resume or linked rerun without artifacts, repair, keyed children or mappings",
         hint: "run once-protected tasks unconfigured without an artifact root",
         check: |i| {
@@ -1333,7 +1337,7 @@ pub static RULES: &[Rule] = &[
         code: "ONCE_WITH_LOSS_POLICY",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "A loss policy repeats a lost task, and a once-only task is never repeated without an operator's decision.",
         ),
         message: "a plan with once-only scopes declares no loss_policy",
@@ -1349,7 +1353,7 @@ pub static RULES: &[Rule] = &[
         code: "ONCE_WITH_FACET",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "a plan with once-only scopes declares no trigger rules, managed objects, named outputs, deadlines, deferral, extended retry, assets or asset selections",
         hint: "split the once-protected work into its own plan",
         check: |i| {
@@ -1385,7 +1389,7 @@ pub static RULES: &[Rule] = &[
         code: "KEYED_CHILD_SHAPE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a keyed child template needs exactly one root producer task and a distinct leaf with sorted, bounded identifier inputs",
         hint: "declare one producer with no inputs, resources or after, and a distinct leaf",
         check: |i| {
@@ -1410,7 +1414,7 @@ pub static RULES: &[Rule] = &[
         code: "KEYED_CHILD_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "keyed children run without mappings or repair",
         hint: "run the keyed producer with rflow run or rflow resume",
         check: |i| {
@@ -1426,7 +1430,7 @@ pub static RULES: &[Rule] = &[
         code: "KEYED_CHILD_PRODUCER",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a keyed producer has no retry and returns bounded built-in JSON",
         hint: "declare a JSON output codec within the keyed byte bound and no retry",
         check: |i| {
@@ -1447,7 +1451,7 @@ pub static RULES: &[Rule] = &[
         code: "CHECKS_WITHOUT_RECORDED_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "asset checks require record_assets, and record_assets requires declared assets",
         hint: "declare assets and record_assets together with checks",
         check: |i| {
@@ -1462,7 +1466,7 @@ pub static RULES: &[Rule] = &[
         code: "RECORDED_ASSETS_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "recorded assets require a fresh unconfigured run or resume with an artifact root and no other specialized facet",
         hint: "record assets in a plan without repair, keyed children, mappings, named outputs, deferral, trigger rules, deadlines, once or asset selections",
         check: |i| {
@@ -1496,7 +1500,7 @@ pub static RULES: &[Rule] = &[
         code: "RECORDED_ASSETS_TASK",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a recording task returns no value, declares bounded assets and checks over them, no retry or loss_policy off the execution engine, and no codec, deadline, trigger rule, semantic yield, once or named outputs; other tasks declare no assets",
         hint: "keep recorded assets on plain tasks with no data consumers",
         check: |i| {
@@ -1543,7 +1547,7 @@ pub static RULES: &[Rule] = &[
                             // The engine collects a yielding body's
                             // assets once it returns normally.
                             || (task.semantic_yield.is_some() && !engine)
-                            // A consumer task's `once: true` (CAP-04) is
+                            // A consumer task's `once: true` is
                             // the engine's: its applications are its
                             // once targets.
                             || (task.once.is_some()
@@ -1558,7 +1562,7 @@ pub static RULES: &[Rule] = &[
         code: "NAMED_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "named outputs require run or resume (or a linked target) with artifacts, without repair or single-output codecs",
         hint: "run named outputs with an artifact root",
         check: |i| {
@@ -1579,7 +1583,7 @@ pub static RULES: &[Rule] = &[
         code: "NAMED_WITH_FACET",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "a named-output plan declares no retry, deadline, loss_policy, trigger rule, deferral, after, subsettable task, assets or asset selections",
         hint: "remove the other facets from the named-output plan",
         check: |i| {
@@ -1610,7 +1614,7 @@ pub static RULES: &[Rule] = &[
         code: "NAMED_GRAPH_SHAPE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "named outputs require one producer and one or two scalar consumers each selecting one exact slot",
         hint: "declare one producer with stock named slots and one or two consumers",
         check: |i| {
@@ -1624,7 +1628,7 @@ pub static RULES: &[Rule] = &[
         code: "NAMED_CODEC_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "linked and PostgreSQL named outputs use built-in JSON slots; a linked named target has two consumers",
         hint: "declare JSON named outputs",
         check: |i| {
@@ -1643,7 +1647,7 @@ pub static RULES: &[Rule] = &[
         code: "SEMANTIC_YIELD_OUTSIDE_MATERIALIZATION",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "semantic_yield applies only to materialization",
         hint: "materialize the asset, or remove semantic_yield",
         check: |i| {
@@ -1661,7 +1665,7 @@ pub static RULES: &[Rule] = &[
         code: "PLAN_VERSION",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("Plans of another version are not understood by this release."),
+        lift: Lift::Semantic("Plans of another version are not understood by this release."),
         message: "the plan version must be 1",
         hint: "rebuild the plan with this SDK",
         check: |i| at(i.plan.version != 1, "/version"),
@@ -1670,7 +1674,7 @@ pub static RULES: &[Rule] = &[
         code: "CODEC_ORIGINS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "codec origins must pin exactly the custom codec modules this route verifies",
         hint: "rebuild the plan with the installed codec package",
         check: |i| {
@@ -1684,7 +1688,7 @@ pub static RULES: &[Rule] = &[
         code: "PLAN_SOURCE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "the plan source (and any repair source) must be nonempty bounded text without NUL",
         hint: "check the source file and the source size limit in `rflow limits native`",
         check: |i| {
@@ -1704,7 +1708,7 @@ pub static RULES: &[Rule] = &[
         code: "PLAN_EMPTY",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("A plan without tasks has nothing to run."),
+        lift: Lift::Semantic("A plan without tasks has nothing to run."),
         message: "the plan declares no tasks",
         hint: "declare at least one task",
         check: |i| at(i.plan.tasks.is_empty(), "/tasks"),
@@ -1713,7 +1717,7 @@ pub static RULES: &[Rule] = &[
         code: "TASK_PREDECESSORS_LIMIT",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "A task's predecessors and data inputs stay within the bounds of `rflow limits native`.",
         ),
         message: "a task declares more predecessors or data inputs than `task_predecessors` and `task_inputs` allow",
@@ -1724,7 +1728,7 @@ pub static RULES: &[Rule] = &[
         code: "REQUESTED_ASSET_AND_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "select one of requested_asset and requested_assets",
         hint: "select one asset selection",
         check: |i| {
@@ -1738,7 +1742,7 @@ pub static RULES: &[Rule] = &[
         code: "LOSS_POLICY_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "loss_policy requires unconfigured scalar run or resume, without artifacts, repair, trigger rules, objects or assets, and not with retry or a deadline on the same task",
         hint: "remove the option that keeps this plan off the execution engine, or remove loss_policy",
         check: |i| {
@@ -1772,7 +1776,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_WITHOUT_ARTIFACTS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "managed objects require artifact storage",
         hint: "pass an artifact root or object store",
         check: |i| at(i.plan.has_objects() && !i.plan.artifacts, ""),
@@ -1781,7 +1785,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_IN_MATERIALIZATION",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "materialization does not take managed objects",
         hint: "remove output_codec from the materialized plan",
         check: |i| {
@@ -1795,7 +1799,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_WITH_TRIGGER_RULE_OR_DEADLINE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "managed objects combine with trigger rules and deadlines only in an unconfigured object graph without hooks, assets, loss_policy, once, named outputs or deferral",
         hint: "remove the other facets, or the trigger rule and deadline",
         check: |i| {
@@ -1812,7 +1816,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_WITH_REPAIR",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "a managed-object plan is repaired only through a linked rerun",
         hint: "use rflow rerun with a repair source",
         check: |i| {
@@ -1828,7 +1832,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_WITH_UNRECORDED_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a managed-object plan declares assets only on recording tasks",
         hint: "set record_assets, or remove the asset declarations",
         check: |i| {
@@ -1844,7 +1848,7 @@ pub static RULES: &[Rule] = &[
         code: "DEADLINE_IN_MATERIALIZATION",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "materialization does not take deadlines",
         hint: "remove deadline_at_ms",
         check: |i| {
@@ -1860,7 +1864,7 @@ pub static RULES: &[Rule] = &[
         code: "DEADLINE_WITH_BYTE_ARTIFACTS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "deadlines do not combine with byte artifacts",
         hint: "remove the artifact root, or the deadline",
         check: |i| {
@@ -1874,7 +1878,7 @@ pub static RULES: &[Rule] = &[
         code: "DEADLINE_WITH_TRIGGER_RULE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "scalar plans use either deadlines or trigger rules",
         hint: "remove one of them, or use a managed-object graph",
         check: |i| {
@@ -1890,7 +1894,7 @@ pub static RULES: &[Rule] = &[
         code: "POSTGRES_DEADLINE_RETRY_TASK",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "on PostgreSQL a task declares at most one of retry and deadline_at_ms",
         hint: "remove retry or deadline_at_ms from the task",
         check: |i| {
@@ -1906,7 +1910,7 @@ pub static RULES: &[Rule] = &[
         code: "DEADLINE_WITH_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a plan with deadlines declares no assets",
         hint: "remove the asset declarations, or the deadline",
         check: |i| {
@@ -1920,7 +1924,7 @@ pub static RULES: &[Rule] = &[
         code: "ASSET_SELECTION_OUTSIDE_MATERIALIZATION",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "asset selections, empty completions and subsettable tasks require materialization",
         hint: "use rflow materialize",
         check: |i| {
@@ -1945,7 +1949,7 @@ pub static RULES: &[Rule] = &[
         code: "TASK_NAME",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "Names must be identifiers so that tasks and inputs can be referenced.",
         ),
         message: "task names, function names and input names are ASCII identifiers",
@@ -1968,9 +1972,7 @@ pub static RULES: &[Rule] = &[
         code: "RESOURCES_INVALID",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
-            "An ambiguous or oversized resource binding cannot be resolved.",
-        ),
+        lift: Lift::Semantic("An ambiguous or oversized resource binding cannot be resolved."),
         message: "a task binds at most 16 resources by distinct identifier parameter and factory names that are not data inputs",
         hint: "rename the resource parameter",
         check: |i| {
@@ -1988,7 +1990,7 @@ pub static RULES: &[Rule] = &[
         code: "HOOK_WITH_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "hooks do not combine with asset declarations",
         hint: "remove the option that keeps this plan off the execution engine, or the hook or the asset declarations",
         // The old routes' bound: on the engine a hook is an ordinary
@@ -2006,7 +2008,7 @@ pub static RULES: &[Rule] = &[
         code: "TRIGGER_RULE_WITHOUT_AFTER",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "A trigger rule decides when to run after predecessors, so a task without predecessors cannot use one.",
         ),
         message: "a trigger rule needs predecessors (after, or data inputs on the execution engine)",
@@ -2023,7 +2025,7 @@ pub static RULES: &[Rule] = &[
         code: "OPTIONAL_INPUT_UNBOUND",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("Only a parameter bound to an input can be optional."),
+        lift: Lift::Semantic("Only a parameter bound to an input can be optional."),
         message: "optional_inputs names only parameters bound by inputs",
         hint: "declare the parameter as an input, or drop it from optional_inputs",
         check: |i| {
@@ -2038,7 +2040,7 @@ pub static RULES: &[Rule] = &[
         code: "ENGINE_TRIGGER_RULE_ON_OLD_ROUTE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(9),
+        lift: Lift::When(ENGINE_ONLY),
         message: "all_success, one_success, none_failed and none_failed_min_one_success run only on the execution engine",
         hint: "use all_done or a hook, or run the plan on the execution engine (pass `--slots` or `--run-id`, and remove the features it does not run yet)",
         check: |i| {
@@ -2054,7 +2056,7 @@ pub static RULES: &[Rule] = &[
         code: "STRUCTURE_ROUTE_SCOPE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "Asset roles are delivered, and one function backs several tasks, only on the execution engine.",
         ),
         message: "asset roles, bound parameters and tasks that run another task's function run only on the execution engine",
@@ -2065,7 +2067,7 @@ pub static RULES: &[Rule] = &[
         code: "MODULE_CODE_UNSUPPORTED_HERE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(9),
+        lift: Lift::When(ENGINE_ONLY),
         message: "only plans that run on the execution engine support module-level code other than standard-library imports and function definitions, or an installed module",
         hint: "run the plan on the execution engine (pass `--slots` or `--run-id`, and remove the features it does not run yet), or keep only standard-library imports and function definitions at module scope",
         check: |i| {
@@ -2081,7 +2083,7 @@ pub static RULES: &[Rule] = &[
         code: "ENGINE_RUN_REQUIRED",
         phase: Phase::Request,
         kind: Kind::Usage,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "a deployment holds many runs; a command without --run-id names none of them",
         ),
         message: "a command without --run-id cannot choose among this deployment's runs",
@@ -2094,7 +2096,7 @@ pub static RULES: &[Rule] = &[
         code: "ENGINE_RUNS_UNFINISHED",
         phase: Phase::Request,
         kind: Kind::Usage,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "a plain run continues the one unfinished run of its plan revision; with several it cannot choose",
         ),
         message: "a command without --run-id found several unfinished runs of this plan revision",
@@ -2107,7 +2109,7 @@ pub static RULES: &[Rule] = &[
         code: "REQUIRED_INPUT_FROM_TOLERATED_FAILURE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "A predecessor that may fail leaves its input without a value, so the parameter must accept None.",
         ),
         message: "the trigger rule can run this task after a predecessor that did not succeed, so each data input must be declared optional",
@@ -2130,7 +2132,7 @@ pub static RULES: &[Rule] = &[
         code: "TRIGGER_RULE_WITH_INPUTS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "a task with a trigger rule takes no data inputs",
         hint: "use after for its predecessors",
         check: |i| {
@@ -2143,7 +2145,7 @@ pub static RULES: &[Rule] = &[
         code: "TRIGGER_RULE_WITH_RETRY",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "a task with a trigger rule declares no retry",
         hint: "remove retry from the join",
         check: |i| {
@@ -2156,7 +2158,7 @@ pub static RULES: &[Rule] = &[
         code: "TRIGGER_RULE_WITH_ASSETS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a task with a trigger rule is not materialized, declares no assets and is not subsettable",
         hint: "remove the trigger rule from the asset task",
         check: |i| {
@@ -2171,7 +2173,7 @@ pub static RULES: &[Rule] = &[
         code: "RETRY_MAX_RETRIES_RANGE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("A retry budget outside the engine's range cannot be applied."),
+        lift: Lift::Semantic("A retry budget outside the engine's range cannot be applied."),
         message: "retry max_retries is an integer from 1 to 10000",
         hint: "set max_retries from 1 to 10000",
         check: |i| {
@@ -2186,7 +2188,7 @@ pub static RULES: &[Rule] = &[
         code: "RETRY_DELAY_RANGE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("A retry delay outside the engine's range cannot be applied."),
+        lift: Lift::Semantic("A retry delay outside the engine's range cannot be applied."),
         message: "retry delay_ms is an integer from 1 to 2592000000 (30 days)",
         hint: "set delay_ms from 1 to 2592000000",
         check: |i| {
@@ -2201,7 +2203,7 @@ pub static RULES: &[Rule] = &[
         code: "RETRY_MAX_DELAY_RANGE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("A delay cap outside the engine's range cannot be applied."),
+        lift: Lift::Semantic("A delay cap outside the engine's range cannot be applied."),
         message: "retry max_delay_ms is an integer from 1 to 2592000000 (30 days)",
         hint: "set max_delay_ms from 1 to 2592000000, or omit it",
         check: |i| {
@@ -2216,7 +2218,7 @@ pub static RULES: &[Rule] = &[
         code: "RETRY_JITTER_RANGE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("Jitter outside the engine's range cannot be applied."),
+        lift: Lift::Semantic("Jitter outside the engine's range cannot be applied."),
         message: "retry jitter is a number from 0 to 1 in steps of 0.001",
         hint: "set jitter from 0 to 1, such as 0.25, or omit it",
         check: |i| {
@@ -2231,7 +2233,7 @@ pub static RULES: &[Rule] = &[
         code: "RETRY_ON_NAME",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic(
+        lift: Lift::Semantic(
             "An exception type the worker cannot match by name cannot classify a failure.",
         ),
         message: "retry on lists 1 to 32 distinct exception types, each a builtin's bare name or a qualified module.Name",
@@ -2242,12 +2244,12 @@ pub static RULES: &[Rule] = &[
             })
         },
     },
-    // The frozen routes' retry bounds (D3): lifted for every plan the engine takes.
+    // The frozen routes' retry bounds: lifted for every plan the engine takes.
     Rule {
         code: "RETRY_ROUTE_RANGE",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "retry beyond delay_ms 60000 and max_retries 3, and max_delay_ms, jitter and on, run only on the execution engine",
         hint: "narrow the retry policy, or run the plan on the execution engine (remove the features it does not run yet)",
         check: |i| {
@@ -2262,7 +2264,7 @@ pub static RULES: &[Rule] = &[
         code: "ASSETS_PER_TASK",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("A task declares at most 16 assets, each with a valid key."),
+        lift: Lift::Semantic("A task declares at most 16 assets, each with a valid key."),
         message: "a task declares at most 16 valid asset keys",
         hint: "split the task or correct the asset key",
         check: |i| {
@@ -2276,7 +2278,7 @@ pub static RULES: &[Rule] = &[
         code: "ASSET_PRODUCERS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a plan declares at most 64 assets",
         hint: "split the plan",
         check: |i| {
@@ -2295,7 +2297,7 @@ pub static RULES: &[Rule] = &[
         code: "OVERLAPPING_PRODUCERS",
         phase: Phase::Wire,
         kind: Kind::Contract,
-        removal: Removal::Semantic("Each asset has exactly one producer."),
+        lift: Lift::Semantic("Each asset has exactly one producer."),
         message: "two tasks (or one task twice) declare the same asset",
         hint: "give each asset one producer",
         check: |i| {
@@ -2310,7 +2312,7 @@ pub static RULES: &[Rule] = &[
         code: "MONTHLY_WINDOW_WORKERS",
         phase: Phase::Window,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a mapped monthly window sink runs with one worker",
         hint: "use one worker",
         check: |i| {
@@ -2325,7 +2327,7 @@ pub static RULES: &[Rule] = &[
         code: "MONTHLY_WINDOW_ARTIFACT_ROOT",
         phase: Phase::Window,
         kind: Kind::Contract,
-        removal: Removal::Stage(6),
+        lift: Lift::When(ASSETS),
         message: "a monthly window plan without a mapped sink takes no artifact root",
         hint: "remove the artifact root",
         check: |i| {
@@ -2341,7 +2343,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECT_STORE_SCOPE",
         phase: Phase::Admission,
         kind: Kind::ObjectStoreUnsupported,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "--object-store supports PostgreSQL run and resume of a managed-object graph",
         hint: "remove named outputs, deferral, keyed children, mappings, expected incarnation and owned domains",
         check: |i| {
@@ -2365,7 +2367,7 @@ pub static RULES: &[Rule] = &[
         code: "EXPECTED_INCARNATION_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(4),
+        lift: Lift::When(SHARED_DEPLOYMENTS),
         message: "--expect-incarnation applies to an unconfigured PostgreSQL managed-object run with artifacts",
         hint: "remove the expected incarnation, or run a managed-object graph on PostgreSQL with artifacts",
         check: |i| {
@@ -2380,7 +2382,7 @@ pub static RULES: &[Rule] = &[
         code: "OBJECTS_WITHOUT_STORAGE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "managed objects and named outputs require an artifact root or object store",
         hint: "pass an artifact root or object store",
         check: |i| {
@@ -2395,7 +2397,7 @@ pub static RULES: &[Rule] = &[
         code: "MAX_ATTEMPTS_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "--max-attempts 1 applies to object, named or mapped plans with one worker",
         hint: "use one worker, or omit --max-attempts",
         check: |i| {
@@ -2413,7 +2415,7 @@ pub static RULES: &[Rule] = &[
         code: "POSTGRES_OBJECTS_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "PostgreSQL managed objects use built-in JSON, trusted pickle or a pinned custom codec on run or resume; a pre-provisioned first run takes no trigger rules or deadlines",
         hint: "adjust the retry policy or remove the expected incarnation",
         check: |i| {
@@ -2433,7 +2435,7 @@ pub static RULES: &[Rule] = &[
         code: "TRIGGER_RULE_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "trigger rules run unconfigured, without byte artifacts (except an unconfigured object graph), and on PostgreSQL without assets",
         hint: "remove the artifact root",
         check: |i| {
@@ -2452,7 +2454,7 @@ pub static RULES: &[Rule] = &[
         code: "EXTENDED_RETRY_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(2),
+        lift: Lift::OldRouteOnly,
         message: "an extended scalar retry budget runs unconfigured without artifacts",
         hint: "use one fixed retry, or remove the artifact root",
         check: |i| {
@@ -2471,7 +2473,7 @@ pub static RULES: &[Rule] = &[
         code: "DEADLINE_STORAGE_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Contract,
-        removal: Removal::Stage(3),
+        lift: Lift::OldRouteOnly,
         message: "deadlines with storage require an unconfigured managed-object graph",
         hint: "remove the storage, or the deadline",
         check: |i| {
@@ -2486,7 +2488,7 @@ pub static RULES: &[Rule] = &[
         code: "ENVIRONMENT_SCOPE",
         phase: Phase::Admission,
         kind: Kind::Usage,
-        removal: Removal::Stage(4),
+        lift: Lift::When(SHARED_DEPLOYMENTS),
         message: "the launch environment report applies to unconfigured scalar, object and asset runs",
         hint: "omit --environment-json",
         check: |i| {
@@ -2501,7 +2503,7 @@ pub static RULES: &[Rule] = &[
         code: "REPAIR_ON_RUN",
         phase: Phase::Admission,
         kind: Kind::RepairMismatch,
-        removal: Removal::Stage(5),
+        lift: Lift::When(PROTECTED_WORK),
         message: "repair applies only to a linked rerun",
         hint: "use rflow rerun with a repair source",
         check: |i| {
@@ -2582,7 +2584,7 @@ pub const PLAN_ASSETS: usize = 64;
 /// Resource bindings of one task.
 pub const TASK_RESOURCES: usize = 16;
 /// Data inputs of one task on the execution engine: each is also one of its
-/// [`TASK_PREDECESSORS`] edges (W5 D2). `TASK_PREDECESSORS_LIMIT` refuses more.
+/// [`TASK_PREDECESSORS`] edges. `TASK_PREDECESSORS_LIMIT` refuses more.
 pub const TASK_INPUTS: usize = TASK_PREDECESSORS;
 /// Data inputs, and distinct predecessor tasks, of one task on an older route.
 pub const ROUTE_TASK_INPUTS: usize = MAX_PREDECESSORS;

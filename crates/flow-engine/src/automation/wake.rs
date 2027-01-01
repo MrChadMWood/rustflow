@@ -1,4 +1,4 @@
-//! The run-end wake (W6): a transaction that ends a run a backfill
+//! The run-end wake: a transaction that ends a run a backfill
 //! requested makes that backfill due now, in the same commit.
 //!
 //! A backfill waits for its members' outcomes (`order: sequential`, a full

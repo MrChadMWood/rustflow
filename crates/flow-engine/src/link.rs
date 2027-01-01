@@ -603,7 +603,7 @@ pub const NOT_SELECTED: &str = "not_selected";
 /// The run context key listing the tasks a run never executes
 /// (`run.context.exclude`, part of the run's identity): an automatic
 /// backfill's members carry the flow's tasks marked `backfill: false`
-/// (AU-10). It only removes work; nothing selects a task on its own.
+///. It only removes work; nothing selects a task on its own.
 pub const EXCLUDE: &str = "exclude";
 /// An exclusion names a task the plan does not have.
 pub const EXCLUDE_UNKNOWN_TASK: &str = "EXCLUDE_UNKNOWN_TASK";

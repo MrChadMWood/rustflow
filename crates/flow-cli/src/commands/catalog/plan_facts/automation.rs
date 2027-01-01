@@ -4,7 +4,7 @@
 //! the run's stored context through the one reading the engine gives
 //! ([`flow_engine::automation::started::StartedBy`]).
 //!
-//! Extension point (AU-05 to AU-07): the per-kind pages read only these
+//! Extension point for sensor, condition and backfill kinds: the per-kind pages read only these
 //! rows. A kind that needs more on its page (a sensor's cursor view, a
 //! backfill's member coverage beyond `request_counts`) adds it in
 //! [`automation`] under its kind's match arm.

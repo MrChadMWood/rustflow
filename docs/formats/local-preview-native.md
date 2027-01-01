@@ -221,7 +221,9 @@ readable report regardless of task outcomes, 2 if it cannot read or report.
 
 One native table decides plan admission. Each row has a stable code, a phase
 (`request`, `wire`, `mapping`, `window` or `admission`), a message, a hint and
-the migration stage that removes it; `flow-local plan rules --tsv` prints it as
+when it is lifted (`lifted_when`: the behaviour the engine must run first,
+`semantic:` with the reason it stays, or `already on the execution engine` for
+a row that no longer refuses an engine plan); `flow-local plan rules --tsv` prints it as
 `docs/reference/refusals.tsv`. Run and resume evaluate the wire, mapping, window
 and admission rows at their former places, in table order, so the first refusal
 keeps its former exit. A plan refusal that used the single contract message now
@@ -241,12 +243,12 @@ plan, wire and request limits and the effective `max_plan_tasks`.
 
 `flow-local` sends every ordinary scalar DAG to the execution engine
 (`flow-engine` over the v2 SQLite or PostgreSQL store) unless the plan has a
-facet that a later migration stage moves. `flow-local plan route --json`
+facet the engine does not run yet. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
 "facets":[{"name","stage"}],"executor_linked":BOOL}`; each facet (artifact
 root, object store, managed objects, named outputs, once, loss policy, assets, resources,
 follow-up hooks, keyed children, plan size above the engine's task limit, ...)
-once named the PLAN.md stage that moved it; none remain, so `facets` is
+once named, in `stage`, the step that moved it to the engine; none remain, so `facets` is
 empty. Keyed children are an engine expansion (store format 231, the
 `expansion` table). A monthly window plan (bound only by `rflow mapped run-window` and
 `resume-window`) is an old command form rather than a facet: `run` hands it
@@ -305,11 +307,11 @@ when all succeeded (`on_success`) or any failed or was `upstream_failed`
 (`on_failure`), and otherwise `skipped`. A data input from a predecessor that a tolerant
 trigger rule lets fail must be declared optional (`optional_inputs` in the
 frame; `x: T | None = None` in Python) and then receives None; otherwise
-`REQUIRED_INPUT_FROM_TOLERATED_FAILURE` refuses the plan (decision D6).
+`REQUIRED_INPUT_FROM_TOLERATED_FAILURE` refuses the plan.
 Retry maps to the engine's retry policy with the retryable failure class
 (`RetryTask`). A store of another format (for example one written by an
 `--artifact-root` run) refuses with `ENGINE_STORE_FORMAT` and is left
-unchanged: stores are never converted (decision D7).
+unchanged: stores are never converted.
 
 The run report's `state` is `active` or `cancelling` while work can still
 start, `blocked` when only a hold keeps it open, and once settled `cancelled`
@@ -331,8 +333,8 @@ that holds engine runs and no old schema, refuse with
 their own forms: `rerun --parent RUN`, `restore` and `recovery`.
 
 The engine path evaluates only the wire rows of the admission table; rows
-that stages 0-2 removed (trigger rule, retry and deadline scope pins) still
-guard the old facet routes (`flow-local plan rules
+lifted on the engine (`already on the execution engine`: trigger rule, retry and deadline scope
+pins among them) still guard the old facet routes (`flow-local plan rules
 --tsv --all`). Engine verbs, all with `--db PATH` or `--postgres`; `runs
 list`, `inspect`, `inspect-attempts`, `inspect-materialization`, `explain`,
 `cancel` and `cancel-run` also take `--profile FILE` or `--backend NAME`
@@ -446,7 +448,7 @@ or a missing bucket fail with `HISTORY_ARCHIVE_FAILED`.
 Then, from store format 214, `history` archives every finished run (sealed,
 every invocation terminal) whose accepted outcomes are all in acknowledged
 outcome batches: the `history.export` maintenance job runs the same export
-(project-configuration PC-07). Runs are reserved under a `history_run_batch`
+([project configuration](../architecture/project-configuration.md)). Runs are reserved under a `history_run_batch`
 (at most 256 runs and, past the first run, 4,096 rows: invocations, pinned
 input slices and per-slice records) and written as
 one file per batch:
@@ -503,7 +505,7 @@ record it read), and `records`, each materialization its acceptances wrote
 (per slice: `value` or `empty` coverage, commit, slot, order key and every
 declared check's verdict). These are in the run's digest only when present,
 so an unpartitioned run's digest is unchanged and its entry has none of them.
-A capturing run (CAP-06) adds `polls`, each poll its acceptances recorded
+A capturing run adds `polls`, each poll its acceptances recorded
 (source, revision, `batch` or `empty` coverage, commit, cursor after it,
 the reported `range`, `gap` and schema digest, `schema_changed`, landed
 count), and a consuming run `applications`, each version its consumer ports
@@ -752,7 +754,7 @@ dataset's `facets`, where its schema (a dataset facet) still validates.
 Within one deployment a materialized asset is the current one until a later
 acceptance (by acceptance time, then commit) materializes the same asset and
 partition: value retention keeps the current materialization's value with
-reason `asset` and lets a superseded one follow the value rules (PC-06).
+reason `asset` and lets a superseded one follow the value rules.
 
 ##### Acceptance cases
 
@@ -842,7 +844,7 @@ output.
 
 `rflow lineage emit --to DIR (--db PATH | --postgres)` and the maintenance
 job `lineage.emit` write the same events durably (design in
-[project-configuration.md](../architecture/project-configuration.md), PC-10).
+[project-configuration.md](../architecture/project-configuration.md)).
 Each acknowledged batch of at most 1,024 events (`--limit`) is two files
 under `DIR` (created mode `0700`; its parent must exist), files mode `0600`,
 named `NAME = RESERVED_MS-HEX`: the batch's reservation time as 16 decimal
@@ -932,7 +934,7 @@ lists the destination, as for a directory.
 `rflow lineage imports list | show NAME [--after ORDINAL] [--limit N]
 [--raw] | step` and the maintenance job `lineage.import` read the
 OpenLineage records of the applied `lineage.imports` (design in
-[capture-consumption.md](../architecture/capture-consumption.md), CAP-05;
+[capture-consumption.md](../architecture/capture-consumption.md);
 operation in the
 [runbook](../runbooks/shared-deployments.md#import-openlineage-events)).
 Each prints one JSON document:

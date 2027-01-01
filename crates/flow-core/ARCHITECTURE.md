@@ -13,7 +13,7 @@ gap's end; one in a fold fires at its first occurrence.
 
 ## Slices
 
-`src/slices/` is the partition library for R32-M4-01 (PT-02). It owns keys,
+`src/slices/` is the partition library. It owns keys,
 windows, selections and mappings. It does not own store rows, plan documents
 or admission.
 

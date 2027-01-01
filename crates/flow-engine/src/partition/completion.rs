@@ -1,4 +1,4 @@
-//! Completion with partitions (R32-M4-01, PT-04b): what an accepted
+//! Completion with partitions: what an accepted
 //! success records per slice, prepared from the run's pins.
 //!
 //! The completion transaction, after the invocation's own locks:

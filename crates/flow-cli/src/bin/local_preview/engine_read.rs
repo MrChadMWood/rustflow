@@ -571,7 +571,7 @@ fn inspect(s: &Snapshot, backend: &str) -> Result<Value, Error> {
                         "size":o.size,"digest":o.digest})).collect::<Vec<_>>()})),
                 "attempts":s.attempts_of(&i.id.run, &i.id.task).iter().map(|a| {
                     let report: Value = serde_json::from_slice(&a.report).unwrap_or(Value::Null);
-                    // The generation settings the attempt ran under (PC-09).
+                    // The generation settings the attempt ran under.
                     let generate = flow_engine::generation::GenerationSettings::of_record(
                         &a.placement,
                     )

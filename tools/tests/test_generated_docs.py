@@ -181,8 +181,8 @@ class RuntimeErrors(unittest.TestCase):
             (root / relative).write_text(text)
         (root / "docs/reference").mkdir(parents=True)
         (root / public_docs.REFUSALS).write_text(
-            "# ledger\ncode\tphase\tremoved_by\tmessage\thint\n"
-            "PLAN_RULE\twire\tstage 9\ta plan rule\tremove it\n"
+            "# ledger\ncode\tphase\tlifted_when\tmessage\thint\n"
+            "PLAN_RULE\twire\tthe engine runs it\ta plan rule\tremove it\n"
         )
         entries = "".join(
             f'[codes.{code}]\nsection = "{"late" if code == "STORE_LOCKED" else "early"}"\n'

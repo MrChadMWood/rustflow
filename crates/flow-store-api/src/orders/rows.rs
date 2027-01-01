@@ -2,7 +2,8 @@
 //! operator marks, which units an invocation occupies, and guard 9's
 //! retained decisions.
 //!
-//! The model is `evidence/development/r32-ordering-design` section 3. Unit
+//! The engine's ordering model is in `crates/flow-engine/ARCHITECTURE.md`
+//! (guard 9). Unit
 //! rows store facts, never verdicts: the successor's gate interprets them.
 
 use crate::rows::vocabulary;

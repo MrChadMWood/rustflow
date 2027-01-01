@@ -1,4 +1,4 @@
-//! Partitioned assets in the run events (R32-M4-01, PT-10): the selection a
+//! Partitioned assets in the run events: the selection a
 //! RustFlow run pinned (`rflow_partitions` on its DAG run), the input
 //! slices an invocation pinned (one input dataset per asset, with
 //! `rflow_slices` at level `pinned`) and the records an accepted success

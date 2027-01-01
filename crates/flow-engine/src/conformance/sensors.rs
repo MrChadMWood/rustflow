@@ -1,4 +1,4 @@
-//! Sensors (AU-05) on every backend: an evaluation is one run of the
+//! Sensors on every backend: an evaluation is one run of the
 //! sensor's evaluator flow, started by exactly one of two evaluators; the
 //! completion that accepts the body's result compares the cursor revision
 //! and applies its requests and cursor in the same transaction (R32-S13
@@ -8,7 +8,7 @@
 //! acknowledgement of the completion applies the evaluation once, and a
 //! failed evaluator run keeps the cursor (the sensor half of R32-E). The
 //! due probe is kind-aware: no row of another kind or state starves a
-//! sensor (AU-02's probe).
+//! sensor.
 
 use super::runs::FLOW;
 use super::*;
@@ -618,7 +618,7 @@ fn probe_by_kind<B: Backend>(h: &mut Harness<B>) {
     let (mut e, _) = start(h);
     let due = row_of(&mut e).due_at_ms.unwrap();
     // Rows that sort first by due time but are paused or retired must not
-    // hide the due sensor. (AU-11: every kind is evaluated now, so the
+    // hide the due sensor. (Every kind is evaluated now, so the
     // retired recovery row stands in for the former unevaluated kind.)
     let mut tx = e.store_mut().begin(Intent::Write).unwrap();
     let mut rows = Vec::new();

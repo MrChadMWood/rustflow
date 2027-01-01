@@ -1,5 +1,5 @@
-//! The capture records of a reader snapshot (CAP-06 of
-//! `docs/architecture/capture-consumption.md`): sources with their polls,
+//! The capture records of a reader snapshot
+//! (`docs/architecture/capture-consumption.md`): sources with their polls,
 //! consumers with their applications and current counts, and the imported
 //! OpenLineage occurrences with their imports.
 //!

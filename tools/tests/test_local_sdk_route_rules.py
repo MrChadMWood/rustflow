@@ -4,14 +4,14 @@ Plan admission is one native table (`flow-local plan check --json`, ledger
 `docs/reference/refusals.tsv`). This structural test parses (never imports)
 every module of `python/rflow` and lists each `raise` whose message names a
 backend, a storage kind or a route. The execution request builders must have
-none. Every other site is a ratchet entry with the migration stage
-(evidence/development/r32-execution-design/PLAN.md) that removes it: a new
-site, or a count above its entry, fails; a count below its entry fails too, so
-the allowance falls with the code.
+none. Every other site is a ratchet entry with the behaviour whose move to
+the execution engine removes it: a new site, or a count above its entry,
+fails; a count below its entry fails too, so the allowance falls with the
+code.
 
-Message resolution follows `count_sdk_rules.py` from the execution design:
-literals, f-string literal parts, concatenation, `%`/`.format` left operands,
-both arms of a conditional and module-level string constants.
+Messages resolve from literals, f-string literal parts, concatenation,
+`%`/`.format` left operands, both arms of a conditional and module-level
+string constants.
 """
 
 import ast
@@ -37,28 +37,28 @@ REQUEST_BUILDERS = {
     ("local.py", "_resume_linked_request"),
 }
 
-# (module, enclosing function) -> (route-naming raises, removing stage).
+# (module, enclosing function) -> (route-naming raises, the behaviour that removes them).
 ALLOWED = {
-    ("_local_cli.py", "_configured_execution"): (1, "stage 3: typed configuration on every route"),
-    ("_local_cli.py", "_main"): (6, "stage 7: landing and civil publication options"),
-    ("_local_worker.py", "_request_message"): (4, "stage 6: worker materialization protocol"),
-    ("local.py", "_reject_objects"): (1, "stage 3: object routes"),
-    ("local.py", "_reject_subsettable"): (1, "stage 6: selected materialization"),
-    ("local.py", "_reject_all_done"): (1, "stage 2: trigger rules"),
-    ("local.py", "_reject_extended_retry"): (1, "stage 2: retry policy"),
-    ("local.py", "_check_once_plan"): (1, "stage 5: once scopes"),
-    ("local.py", "_reject_once"): (1, "stage 5: once scopes"),
-    ("local.py", "_reject_loss_policy"): (1, "stage 5: loss policy"),
-    ("local.py", "_reject_deadlines"): (1, "stage 2: deadlines"),
-    ("local.py", "_check_restricted_execution_tasks"): (1, "stage 2: deadlines with retry"),
-    ("local.py", "_check_linked_object_tasks"): (1, "stage 5: linked object reruns"),
-    ("local.py", "_rerun_request"): (2, "stage 5: linked reruns"),
-    ("local.py", "_materialization_report"): (2, "stage 6: materialization reports"),
-    ("local.py", "_mixed_producer"): (1, "stage 6: materialization"),
-    ("local.py", "_materialization_graph"): (11, "stage 6: materialization graph shapes"),
-    ("local.py", "restore_materialization_artifact"): (2, "stage 6: materialization restore"),
-    ("local.py", "_recovery"): (2, "stage 5: restore and recovery"),
-    ("local.py", "provision_postgres"): (1, "stage 4: shared deployments"),
+    ("_local_cli.py", "_configured_execution"): (1, "typed configuration on every route"),
+    ("_local_cli.py", "_main"): (6, "landing and civil publication options"),
+    ("_local_worker.py", "_request_message"): (4, "worker materialization protocol"),
+    ("local.py", "_reject_objects"): (1, "object routes"),
+    ("local.py", "_reject_subsettable"): (1, "selected materialization"),
+    ("local.py", "_reject_all_done"): (1, "trigger rules"),
+    ("local.py", "_reject_extended_retry"): (1, "retry policy"),
+    ("local.py", "_check_once_plan"): (1, "once scopes"),
+    ("local.py", "_reject_once"): (1, "once scopes"),
+    ("local.py", "_reject_loss_policy"): (1, "loss policy"),
+    ("local.py", "_reject_deadlines"): (1, "deadlines"),
+    ("local.py", "_check_restricted_execution_tasks"): (1, "deadlines with retry"),
+    ("local.py", "_check_linked_object_tasks"): (1, "linked object reruns"),
+    ("local.py", "_rerun_request"): (2, "linked reruns"),
+    ("local.py", "_materialization_report"): (2, "materialization reports"),
+    ("local.py", "_mixed_producer"): (1, "materialization"),
+    ("local.py", "_materialization_graph"): (11, "materialization graph shapes"),
+    ("local.py", "restore_materialization_artifact"): (2, "materialization restore"),
+    ("local.py", "_recovery"): (2, "restore and recovery"),
+    ("local.py", "provision_postgres"): (1, "shared deployments"),
     # Not route admission: the project file's syntax of an s3:// lineage or
     # history destination or lineage import, read offline by `rflow project
     # show`, which opens no backend and has no native admission table to

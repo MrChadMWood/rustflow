@@ -1,5 +1,5 @@
-//! Condition evaluation (AU-06 part a): a trigger of the project file
-//! (`triggers:`, PC-11) is an automation row of kind `condition` whose
+//! Condition evaluation: a trigger of the project file
+//! (`triggers:`) is an automation row of kind `condition` whose
 //! `when` is a small expression over stored evidence, evaluated without
 //! user code.
 //!
@@ -10,7 +10,7 @@
 //! - Predicates: `{run: FLOW, is: succeeded | failed | finished}`,
 //!   `{asset: KEY, is: missing | updated | materialized | checked | stale |
 //!   in-progress}`, `{deps: KEY, any | all: PREDICATE}` and `{consumer:
-//!   NAME, is: pending}` (CAP-03: the consumer has versions it has not
+//!   NAME, is: pending}` (the consumer has versions it has not
 //!   consumed, so a load starts for a backlog even when the newest poll was
 //!   empty; its evidence is the generation, the pending count and the
 //!   oldest pending version). `checked` reads
@@ -42,7 +42,7 @@
 //!   and reason. A row is recorded only when the result or the explanation
 //!   changes, so polling an unchanged state adds no rows.
 //!
-//! Part b, predicates over partition slices (R32-M4-01 section 6.2): a
+//! Part b, predicates over partition slices: a
 //! trigger without a run predicate whose subjects are bound to a partition
 //! domain is evaluated per candidate slice ([`super::slice_condition`]
 //! reads them). Each true candidate requests one run whose
@@ -545,7 +545,7 @@ struct SliceStep {
     suppressed: bool,
 }
 
-/// Evaluate `expr` per candidate slice of `read` (AU-06 part b): its
+/// Evaluate `expr` per candidate slice of `read`: its
 /// members in candidate order, and the explanation.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_slices<T: Tx>(

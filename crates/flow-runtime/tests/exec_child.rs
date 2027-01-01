@@ -497,7 +497,7 @@ fn python_tasks_run_through_the_same_child_path() {
     };
     assert_eq!(value("one"), "41");
     assert_eq!(value("two"), "42");
-    // The tolerant join read None for the failed predecessor (D6).
+    // The tolerant join read None for the failed predecessor.
     assert_eq!(value("join"), "true");
     // `RetryTask` is the retryable class and used the retry budget.
     let flaky = of("flaky");

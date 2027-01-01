@@ -1,4 +1,4 @@
-//! Consumer ports in the attempt events (CAP-06): the versions a consumer
+//! Consumer ports in the attempt events: the versions a consumer
 //! generation was given at an invocation's first admission, one input
 //! dataset per consumed asset with `rflow_consumed`: each version's
 //! materialization, commit and where it stands for the consumer (admitted,

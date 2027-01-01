@@ -299,7 +299,7 @@ const SECRET_KEYS: [&str; 14] = [
 ];
 const AUTH_SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
 
-/// The bounded failure-message rule for D5 (no logs, no tracebacks).
+/// The bounded failure-message rule (no logs, no tracebacks).
 ///
 /// 1. The class is kept only as a dotted identifier of at most 128 bytes
 ///    with no credential-shaped run (see step 3), otherwise `Error`. The message is cut to `MAX_FAILURE_INPUT_BYTES`.

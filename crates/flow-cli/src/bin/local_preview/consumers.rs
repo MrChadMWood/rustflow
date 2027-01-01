@@ -1,5 +1,5 @@
 //! `rflow consumers list|show|pending|reprocess|skip`: a deployment's
-//! consumers (CAP-02), the versions of their assets they have consumed and
+//! consumers, the versions of their assets they have consumed and
 //! not yet consumed. Every answer is one JSON document; `--json` says so
 //! explicitly.
 //!

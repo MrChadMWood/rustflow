@@ -1,4 +1,4 @@
-//! Named limits (`limits:` of a project, R32-M4-02 item L2) on every
+//! Named limits (`limits:` of a project) on every
 //! backend: definitions as project resources, slots taken at claim by
 //! guard 7, waiters parked and woken in park order, and the reservation
 //! rules of every way a dispatch ends.

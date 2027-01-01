@@ -1464,7 +1464,7 @@ pub trait Tx {
         task: Option<&str>,
     ) -> StoreResult<Vec<crate::orders::OrderDecisionRow>>;
 
-    // Sources (CAP-01). A source row is written only under its scope
+    // Sources. A source row is written only under its scope
     // anchor (lock 8 of `(source, NAME)`, taken by `load_scopes`); on
     // PostgreSQL `load_source` with `lock` also locks the row.
 

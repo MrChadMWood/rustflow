@@ -394,20 +394,20 @@ pub struct Evaluation {
     /// More is ready: evaluate again at once instead of after `every`.
     pub more: bool,
     /// Keys of dynamic partition domains the sensor found, by domain
-    /// (PT-08): members from the transaction that accepts the evaluation.
+    ///: members from the transaction that accepts the evaluation.
     pub discoveries: BTreeMap<String, Vec<String>>,
     /// Members of dynamic domains the sensor retires, by domain, each named
     /// explicitly: a key the sensor no longer lists is not retired.
     pub retirements: BTreeMap<String, Vec<String>>,
-    // AU-11 recovery evaluators: begin
-    /// A recovery evaluator's decision on its one hold (AU-11); `None` for
+    // Recovery evaluators: begin
+    /// A recovery evaluator's decision on its one hold; `None` for
     /// a sensor, and for a recovery evaluator that returned nothing (no
     /// action).
     pub recovery: Option<RecoveryDecision>,
-    // AU-11 recovery evaluators: end
+    // Recovery evaluators: end
 }
 
-// AU-11 recovery evaluators: begin
+// Recovery evaluators: begin
 /// Longest reason or evidence text a recovery decision carries, in bytes.
 pub const RECOVERY_TEXT_BYTES: usize = 2048;
 
@@ -424,7 +424,7 @@ pub struct RecoveryDecision {
     pub evidence: Option<String>,
     /// `authorise_repeat`'s acknowledgement, as an operator gives it.
     pub risk: Option<String>,
-    /// `reconcile_completion`'s consumption result (CAP-04): the target's
+    /// `reconcile_completion`'s consumption result: the target's
     /// own receipt of the held operation, which the evaluator looked up.
     pub receipt: Option<String>,
     /// The rows the reconciled operation changed, when the target knows.
@@ -464,7 +464,7 @@ impl RecoveryDecision {
         }
     }
 }
-// AU-11 recovery evaluators: end
+// Recovery evaluators: end
 
 /// One requested run: flow `flow` keyed `key` with `params`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

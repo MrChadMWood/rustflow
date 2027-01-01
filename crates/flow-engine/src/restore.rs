@@ -389,7 +389,7 @@ fn retained_away<T: Tx + ?Sized>(tx: &mut T, commit: &str) -> StoreResult<bool> 
         && !tx.load_tombstones(None, None, 1)?.is_empty())
 }
 
-/// Capture's references (CAP-06): every source's newest poll is its
+/// Capture's references: every source's newest poll is its
 /// revision, and each poll's commit names an attempt or its run's
 /// tombstone; every application names a stored materialization (or one
 /// retention removed with its run), a generation its consumer reached, and
@@ -649,7 +649,7 @@ fn check<T: Tx + ?Sized>(
     Ok(())
 }
 
-/// An output value retention let go (PC-06): its head and acceptance stay
+/// An output value retention let go: its head and acceptance stay
 /// and its bytes are gone on purpose. The schema ties the expiry to the
 /// output's open `expired` input record, so the copy keeps it expired,
 /// never missing or damaged; consumers wait on that record as on the

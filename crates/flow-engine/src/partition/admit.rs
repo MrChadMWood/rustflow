@@ -1,4 +1,4 @@
-//! Guard 8's asset inputs on the claim path (R32-M4-01, PT-04a).
+//! Guard 8's asset inputs on the claim path.
 //!
 //! An invocation whose partition document has input ports reads each
 //! port's slices at its run's pins ([`super::task_slices`]). Its first
