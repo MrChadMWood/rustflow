@@ -119,6 +119,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             store_decided_exit,
         ),
         (
+            "a_worker_about_to_exit_evaluates_the_triggers_its_finished_tasks_may_have_made_true",
+            trigger_before_exit,
+        ),
+        (
             "each_completion_commits_with_the_claims_it_makes_possible",
             grouped_commits,
         ),
@@ -2296,6 +2300,107 @@ fn sensor_pass<D: Deployment>(h: &Harness<D>) {
         (Some(r#""a.csv""#), 1)
     );
     assert_eq!(row.evaluation, 1);
+}
+
+/// `idle_exit: Some(ZERO)`: a worker that finished tasks evaluates every
+/// active trigger before it exits, whatever its `every`, so "run B after
+/// A" with `every: 1h` runs B in the same invocation that ran A. A worker
+/// that finished nothing does not wake them.
+fn trigger_before_exit<D: Deployment>(h: &Harness<D>) {
+    use flow_engine::eligibility::PolicySpec;
+    use flow_engine::project::{CalendarSource, Desired, DesiredAutomation, DesiredFlow, Value};
+    use flow_store_api::{AutomationKind, Intent, Tx};
+    use serde_json::{Value as Json, json};
+
+    let value = |path: &str, value: Json| Value {
+        path: path.into(),
+        value,
+        origin: "explicit".into(),
+        source: "rflow_project.yml:9".into(),
+    };
+    let flow = |name: &str| DesiredFlow {
+        name: name.into(),
+        plan: plan(vec![task("a")]),
+        values: vec![value("file", json!(format!("flows/{name}.py")))],
+    };
+    let mut engine = h.engine();
+    let desired = Desired {
+        project: "sales".into(),
+        target: "prod".into(),
+        namespace: "deployment".into(),
+        flows: vec![flow("etl.extract"), flow("etl.load")],
+        policy: PolicySpec::parse(b"{}").unwrap(),
+        policy_values: Vec::new(),
+        resources: Vec::new(),
+        warnings: Vec::new(),
+        on_missing: Default::default(),
+        take_ownership: false,
+        automations: vec![DesiredAutomation {
+            kind: AutomationKind::Condition,
+            name: "after-extract".into(),
+            flow: "etl.load".into(),
+            values: vec![
+                value("flow", json!("etl.load")),
+                value("when", json!({"run": "etl.extract", "is": "succeeded"})),
+                value("every", json!("1h")),
+            ],
+            calendar: CalendarSource {
+                zone: "UTC".into(),
+                tzif: None,
+                start_utc: 0,
+                end_utc: 1,
+            },
+        }],
+        automation_on_missing: flow_engine::project::OnMissing::Retire,
+        partitions: Default::default(),
+    };
+    let planned = engine.plan_project(&desired).unwrap();
+    engine.apply_project(&planned.document, None, None).unwrap();
+    let quick = program(|_, _| Outcome::value(b"1".to_vec()));
+    let options = ExecOptions {
+        idle_exit: Some(Duration::ZERO),
+        ..options(1)
+    };
+    // Nothing to run: the trigger's first evaluation finds no run of A,
+    // and the next is an hour away.
+    let (exit, report) = serve_with_exit(&mut engine, &quick, &options).unwrap();
+    assert_eq!((exit, report.claimed), (Exit::Idle, 0), "{report:?}");
+    let due = |engine: &mut E<D>| {
+        let mut tx = engine.store_mut().begin(Intent::Read).unwrap();
+        tx.load_automation("after-extract")
+            .unwrap()
+            .unwrap()
+            .due_at_ms
+    };
+    let before = due(&mut engine);
+    let now = engine.now_ms().unwrap();
+    assert!(before.is_some_and(|due| due > now + 60_000), "{before:?}");
+    // With nothing finished, an exit leaves the trigger's due time alone.
+    let (_, report) = serve_with_exit(&mut engine, &quick, &options).unwrap();
+    assert_eq!(
+        (report.claimed, report.automation_passes),
+        (0, 0),
+        "{report:?}"
+    );
+    assert_eq!(due(&mut engine), before);
+    // A run of A: the same invocation evaluates the trigger once A is
+    // done, and runs the B it requests.
+    engine.submit_flow("etl.extract", &request("a1")).unwrap();
+    let (exit, report) = serve_with_exit(&mut engine, &quick, &options).unwrap();
+    assert_eq!(exit, Exit::Idle);
+    assert_eq!(
+        (
+            report.succeeded,
+            report.automation_requested,
+            report.automation_dispatched
+        ),
+        (2, 1, 1),
+        "{report:?}"
+    );
+    let status = run_status(&mut engine, "after-extract:a1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.state, RunState::Succeeded, "{status:?}");
 }
 
 /// `idle_exit: Some(ZERO)` (`rflow worker --once`): the worker exits as

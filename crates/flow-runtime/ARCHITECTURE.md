@@ -103,7 +103,10 @@ pub enum ExecError { Options(&'static str), RunNotFound(String), RunNotSealed(St
   `deadline` or `idle_exit`. An idle exit also needs the store to show nothing the
   worker may do: after a due automation's pass, one control step and then one claim,
   each with a definite answer (a busy store, an unknown commit or a claim scan that passed
-  a task another transaction was deciding is looked at again).
+  a task another transaction was deciding is looked at again). A worker that finished
+  tasks since its last such look first makes every active trigger due
+  (`Engine::wake_triggers`), so that pass evaluates what their runs may have made true,
+  whatever the trigger's `every`.
   `idle_exit: Some(ZERO)` (`rflow worker --once`) exits on that look alone.
 - The registered `capability` is parsed as a `WorkerProfile` (an unreadable one is
   `ExecError::Options`). A worker without the `tasks` role claims no task. Its `bounds`

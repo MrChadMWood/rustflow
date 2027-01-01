@@ -332,8 +332,9 @@ triggers:
 
 Plan and apply it like a flow; the plan shows `create condition
 after-extract`. Workers evaluate it (every 30 s by default, `every:`
-changes that), including the one `rflow run --target prod extract` starts,
-so that job also starts and runs `load` as run `after-extract:RUN`, where
+changes that), and a worker that finished tasks evaluates every trigger
+once more before it exits, so the job `rflow run --target prod extract`
+starts also starts and runs `load` as run `after-extract:RUN`, where
 `RUN` is the run of `extract`. A failed run of `extract` starts nothing,
 and a run is never started twice for one upstream run, even when a worker
 dies. The task bodies of `load` read why they run with

@@ -48,7 +48,9 @@ pub struct ExecOptions {
     /// [`serve`] only: return [`Exit::Idle`] after this long without work.
     /// However long, the exit also needs the store to show nothing this
     /// worker may do now: a control step, then a claim that finds nothing,
-    /// each with a definite answer, after a due automation's pass. With
+    /// each with a definite answer, after a due automation's pass (a
+    /// worker that finished tasks since its last such look first makes
+    /// every active trigger due, so that pass evaluates them). With
     /// [`Duration::ZERO`] that look decides the exit alone (`rflow worker
     /// --once`).
     pub idle_exit: Option<Duration>,
