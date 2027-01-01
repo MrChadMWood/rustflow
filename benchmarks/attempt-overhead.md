@@ -52,7 +52,11 @@ child, which inherits the variable:
   `dispatch`, `slot` (on the slot thread, input fetch to placed outputs),
   `exchange`, `child` (spawn to reaped, with `run`, `task` and `epoch`),
   `finish`, `complete` (the completion transaction), `renew`, `control`,
-  `status` and `heartbeat`.
+  `status`, `heartbeat` and `group` (the durable commit of a commit group).
+  On a store that groups commits (SQLite), `claim` and `complete` are
+  savepoints of the group and the commit is the `group` phase's; the table's
+  `commit group per attempt` row gives its commits and wall time per
+  attempt.
 - the child (`rflow._local_worker._trace`): `{"p", "pid", "t", "c"}`, the
   phase's instant on the same clock and the process's CPU time so far:
   `py_ready` (interpreter started and `rflow` loaded), `py_identity` (run,
@@ -80,3 +84,60 @@ serial attempt and 80% of its CPU; a claim and a completion are each under
 from a completion to the dependant's claim. `rflow run --target` then
 exited after a one-second idle wait; it now exits as soon as the store shows
 nothing it may run.
+
+## Commit groups on SQLite
+
+On SQLite every claim and every completion used to be its own durable commit
+(about 6 ms each on the measured disk, btrfs on dm-crypt), and the worker's
+single coordinator thread made them one after another. A worker now settles
+the bodies that finished in one loop pass and makes the claims after them in
+one commit group: one `BEGIN IMMEDIATE`, each command a savepoint of it, one
+COMMIT (`crates/flow-runtime/ARCHITECTURE.md`, "Commit groups"). PostgreSQL
+does not group; its numbers show the lazy `rflow` exports and the noise.
+
+Two passes of `chain`, `chain_limit`, `fan` and `fan_limit` on each backend,
+alternating the wheel before the change (`807b1d733`) and after it, Python
+3.14, SQLite files on disk, `--quiet-load 8`. The 1-minute load was 4.8 to
+7.6 at the start of every repetition (other builds shared the host); every
+repetition was under the threshold, so none was discarded. Both wheels
+predate the exit on stored state, so each run's wall time includes the
+one-second idle tail for both. Median / p90 in ms, the range over the two
+passes:
+
+| SQLite on disk | before | after |
+| --- | --- | --- |
+| chain: durable commits per attempt | 2 (claim, completion) | 1 (completion with the dependant's claim), plus 0.69 empty groups that wrote nothing |
+| chain: commit wall per attempt | 11.6 to 11.9 (claim 5.6 to 6.0, completion 5.9 to 6.0) | 5.9 to 6.2 |
+| chain: claim to completed | 50.2 to 51.8 / 59 to 62 | 41.9 to 47.0 / 48 to 65 |
+| chain: run wall per attempt | 84.5 to 85.8 | 77.3 to 83.4 |
+| fan 8: commit groups per attempt | - | 0.83 to 0.88 (3.9 to 4.5 ms per attempt) |
+| fan 8: wait for the coordinator | 12.6 to 13.8 / 29 to 32 | 2.0 to 3.5 / 7.4 to 8.5 |
+| fan 8: claim to completed | 71.4 to 78.3 / 95 to 97 | 55.7 to 57.6 / 75 |
+| fan 8: run wall per attempt | 21.5 to 21.6 | 16.2 to 16.4 |
+| fan_limit 8: run wall per attempt | 22.2 to 24.9 | 16.4 |
+| PostgreSQL, fan 8: run wall per attempt | 15.1 to 15.4 | 14.5 to 15.1 |
+| PostgreSQL, chain: run wall per attempt | 74.3 to 75.5 | 70.1 to 72.7 |
+
+A chain keeps one durable commit per attempt: a completion must be durable
+before its dependant runs, and that commit now carries the dependant's
+claim. The chain's child start varied by several ms between passes, so its
+whole-run gain is less certain than the commit count; the fan's is not.
+
+### Lazy `rflow` exports
+
+`rflow/__init__` loads each public name from its module on first use
+(`__getattr__`), so a process importing `rflow` for one part of it no
+longer loads `rflow._inbox_resolution` and `rflow._protected_recovery`.
+Fresh interpreters, 60 alternating starts each, the wheel's package:
+
+| Start | before | after |
+| --- | --- | --- |
+| `import rflow` | 28.8 / 37.1 | 12.3 / 18.1 |
+| `import rflow._engine_worker` (a task's child) | 44.3 / 60.5 | 46.4 / 52.4 |
+
+The task's child gains little: it now skips only the two modules' own
+import time, about 1.4 ms by `-X importtime` (0.69 and 0.69 ms self),
+because `rflow.local`, which the child needs, imports the same standard
+library modules (`dataclasses`, `subprocess`, `typing`) that made up most
+of their cumulative 15 ms. The start-to-start spread on the shared host is
+larger than that saving.
