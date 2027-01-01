@@ -28,8 +28,8 @@ comment before the block, and always with a reason:
 
 Pages that share a directory in `PAGES` are one walk: the tutorial's steps
 run in order in one project, as its reader builds it. With `--postgres` the
-lane starts a disposable PostgreSQL server, runs only the walks that have a
-page marked `postgres`, and points the documented address (`POSTGRES_URL`)
+lane starts a disposable PostgreSQL server for each walk that has a page
+marked `postgres`, runs only those walks, and points the documented address (`POSTGRES_URL`)
 at that server; without it, those pages are left out. A page marked `s3`
 runs in that lane too, with a disposable MinIO server: the lane creates the
 documented bucket (`S3_BUCKET`) and points the documented endpoint and
@@ -434,19 +434,16 @@ def main():
             root = Path(temporary).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             env = {"PATH": os.defpath, "HOME": str(root), "TMPDIR": str(root), "LANG": "C.UTF-8"}
-            url, server, bucket, s3 = None, nullcontext(), nullcontext(), None
+            bucket, s3, docker = nullcontext(), None, None
             if args.postgres:
                 from postgres_preview import Journey
                 docker = shutil.which("docker")
                 require(docker is not None, "the PostgreSQL server needs Docker")
-                journey = Journey(root, docker)
-                server = journey.server(args.image)
-                url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/postgres"
                 if any(needs_s3(page) for pages in chosen.values() for page in pages):
                     from minio_fixture import Minio
                     bucket = Minio(root, docker)
             install(root, wheel, env)
-            with server, bucket:
+            with bucket:
                 if isinstance(bucket, nullcontext):
                     s3 = None
                 else:
@@ -456,9 +453,18 @@ def main():
                 for name, pages in chosen.items():
                     work = root / name
                     work.mkdir()
-                    walk = Walk(work, dict(env), postgres_url=url, s3=s3, fill=args.fill)
-                    for page in pages:
-                        ran[page] = walk.follow(page)
+                    # Each walk is one reader's project: on PostgreSQL it gets a
+                    # server of its own, so two walks never share a schema.
+                    url, server = None, nullcontext()
+                    if args.postgres:
+                        # Its container is named after this unique directory.
+                        journey = Journey(Path(tempfile.mkdtemp(prefix="rf-docs-pg-", dir=root)), docker)
+                        server = journey.server(args.image)
+                        url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/postgres"
+                    with server:
+                        walk = Walk(work, dict(env), postgres_url=url, s3=s3, fill=args.fill)
+                        for page in pages:
+                            ran[page] = walk.follow(page)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"docs examples failed: {exc}", file=sys.stderr)
         return 1
