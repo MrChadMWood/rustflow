@@ -352,8 +352,7 @@ _PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineag
 
 _RUN_TARGET_WORKER = ('a project target\'s declared artifact store reaching every worker of '
                       'the target, and `rflow run --target` exiting on what is stored rather '
-                      'than after a wait (user feedback W12 and a reported defect); no r3.2 '
-                      'acceptance case states a target\'s artifact configuration or the '
+                      'than after a wait; no r3.2 acceptance case states a target\'s artifact configuration or the '
                       'scheduled-job command\'s exit')
 
 # Blocking gate lanes no acceptance case binds, each with its reason: the
