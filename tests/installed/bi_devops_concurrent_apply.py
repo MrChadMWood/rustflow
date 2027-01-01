@@ -19,7 +19,9 @@ waiting on it:
 In each, all four commands exit 0; exactly one deployment exists, with one
 incarnation every command registered under; ``rf_job`` owns the schema and
 its tables; exactly one command creates the deployment and exactly one
-makes the changes of applying the project (the others change nothing); there
+makes the changes of applying the project and names them, while each other
+one either says that another process already applied that generation or,
+having found it applied, says nothing of it; there
 is one run, ``first``, it succeeded, and its audit holds every task exactly
 once in dependency order; afterwards ``rflow run`` finds nothing pending.
 """
@@ -132,14 +134,23 @@ def scenario(journey, name, schema, setup):
                 f"{name}: deployment incarnations {incarnations}")
         errors = [err for _, _, err in results]
         created = [err for err in errors if "created" in err]
-        # One command makes the changes of generation 1; another reports the
-        # generation with no change, or nothing when it found it applied.
+        # One command makes the changes of generation 1 and names them; each
+        # other one says another process applied it (it planned before the
+        # winner committed) or says nothing (it planned after: nothing to do).
         changes = [re.findall(r"applied project generation 1 to target shared \((\d+) changes\)",
                               err) for err in errors]
-        applied = [found for found in changes if found not in ([], ["0"])]
+        applied = [found for found in changes if found]
         require(len(created) == 1 and all(len(found) <= 1 for found in changes)
-                and len(applied) == 1,
+                and len(applied) == 1 and applied[0] != ["0"],
                 f"{name}: {len(created)} created and {len(applied)} applied: {errors}")
+        for err, found in zip(errors, changes):
+            if found:
+                continue
+            require("rflow: applied " not in err,
+                    f"{name}: a command that applied nothing names changes: {err}")
+            require("project generation 1 was already applied by another process" in err
+                    or "generation" not in err,
+                    f"{name}: a losing command's report: {err}")
         for _, out, _ in results:
             exited(name, out)
         owner = target.sql(f"SELECT pg_get_userbyid(nspowner) FROM pg_namespace "

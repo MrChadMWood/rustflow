@@ -238,31 +238,24 @@ class Deployment:
 
     def workers(self, count, *options):
         """``count`` ``rflow run --target shared OPTIONS`` started together:
-        the ``exited`` event of each that ran. On SQLite one that met
-        ``sqlite_write_starvation`` is recorded as that defect instead."""
+        the ``exited`` event of each. Every one exits 0 having given up no
+        attempt as lost and recovered none from another, on SQLite too:
+        concurrent writers take turns for the file."""
         started = [self.start("run", "--target", TARGET, *options) for _ in range(count)]
         results = [(process, *process.communicate()) for process in started]
         summary = [(process.returncode, *((exited("worker", out).get(key) for key in (
             "claimed", "lost", "recovered_held")) if '"exited"' in out else ()))
             for process, out, _ in results]
-        # An attempt given up (lost) or recovered from another worker, or a
-        # run blocked by them.
-        lost = [entry for entry in summary
-                if entry[0] == 4 or any(entry[2:] if len(entry) > 2 else ())]
-        if not self.postgres and lost:
-            met("sqlite_write_starvation", f"workers {options}: (exit, claimed, lost, "
-                f"recovered_held) {summary}")
-            raise DefectMet(summary)
         events = []
         for process, out, err in results:
-            if busy_refusal(self.postgres, process.returncode, err):
-                met("sqlite_write_starvation", f"{process.args[1:]}: {err.strip()}")
-                continue
             require(process.returncode == 0,
                     f"{process.args[1:]}: exit {process.returncode}; every worker's (exit, "
                     f"claimed, lost, recovered_held): {summary}\n{out[-3000:]}\n{err[-3000:]}")
-            events.append(exited("worker", out))
-        require(events, f"every one of {count} workers failed to start")
+            event = exited("worker", out)
+            require(not event["lost"] and not event["recovered_held"],
+                    f"{process.args[1:]}: an attempt was lost or recovered; every worker's "
+                    f"(exit, claimed, lost, recovered_held): {summary}")
+            events.append(event)
         return events
 
     def submit(self, flow, run, **params):
@@ -348,17 +341,7 @@ def kill_engine(journey, cli):
 # ``XFAIL NAME`` with the evidence, the journey goes on, and its ``PASS`` line
 # lists the names it met, so the gate shows them. Remove an entry once the
 # defect is fixed; a deterministic one that passes fails the journey.
-KNOWN_DEFECTS = {
-    "sqlite_write_starvation": (
-        "intermittent: on a SQLite target, a command that writes outside a worker's claim "
-        "loop (rflow run --target T before its worker registers, rflow deploy submit) while "
-        "another worker process is busy waits on SQLite's write lock and gives up after the "
-        "store's 5 s busy timeout with DEPLOY_UNREACHABLE (exit 2): database is locked; "
-        "rflow worker retries the same contention and only slows down; a running worker "
-        "whose lease renewal waits out that timeout twice (lease 15 s, renewed every 5 s) "
-        "gives its attempts up as lost, so they are held and the run is blocked (exit 4)"
-    ),
-}
+KNOWN_DEFECTS = {}
 MET = []
 
 
@@ -372,12 +355,6 @@ def met(name, evidence):
 
 class DefectMet(Exception):
     """A known defect made the rest of a step meaningless: see ``Deployment.step``."""
-
-
-def busy_refusal(postgres, returncode, stderr):
-    """Whether a command's failure is ``sqlite_write_starvation``."""
-    return (not postgres and returncode == 2
-            and "DEPLOY_UNREACHABLE: database is locked" in stderr)
 
 
 def main(doc, title, body, *, postgres_only=False):

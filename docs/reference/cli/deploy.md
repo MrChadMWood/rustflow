@@ -445,7 +445,8 @@ to do, it writes nothing. Schedule it as one job, for example:
 Its output is JSON lines on stdout: with FLOW, first the new run's report (its
 "run" is the run id; --run-id RUN names it in advance), then the worker's
 "registered" and "exited" events; with nothing to do, one "exited" event.
-What --apply created and applied, warnings and refusals go to stderr. The
+What --apply created and applied (or found already applied by a concurrent
+--apply), warnings and refusals go to stderr. The
 "exited" event's "runs" counts the runs the worker worked on (and the run
 the command started) by their state when it exited, and names the first
 unsuccessful ones; its "pending" counts the whole deployment's unfinished

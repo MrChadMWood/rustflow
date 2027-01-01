@@ -283,7 +283,15 @@ rflow: applied project generation 4 to target dev (1 changes)
 same refusals (`RESOURCE_OWNED_ELSEWHERE`, `FLOW_PROTECTED`,
 `PROJECT_PLAN_STALE`), prints each applied change on stderr, and initializes
 a SQLite target that does not exist yet. With nothing pending it applies
-nothing. It never retires a flow and never takes ownership: a plan that
+nothing. When several `--apply` commands start together, one applies the
+plan and prints its changes; another that planned the same changes before
+that commit writes nothing and says so instead:
+
+```text
+rflow: target dev: project generation 4 was already applied by another process (update flow etl.orders); nothing written
+```
+
+It never retires a flow and never takes ownership: a plan that
 retires a flow is refused with `PROJECT_NOT_APPLIED`, and `--prune` and
 `--take-ownership` exist only on `rflow project plan`. In production, apply
 from CI as above and schedule `rflow run --target prod FLOW` without
