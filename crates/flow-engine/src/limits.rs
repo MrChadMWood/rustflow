@@ -1035,9 +1035,10 @@ pub struct RunDue {
     /// The earliest stored `not_before_ms` after `now_ms` of the run's
     /// `retry_wait` and `deferred` tasks and of its `ready` tasks parked
     /// for a limit: a retry or throttle wait, a deferral's wake, or a
-    /// limit's slot (its recheck), rate or timed pause. A `ready` task
-    /// parked for a gate or a missing input is not counted. `None`: no
-    /// task of the run waits for a time.
+    /// limit's slot (its recheck), rate or timed pause; or the lease end
+    /// after `now_ms` of a running attempt, when a lost attempt is
+    /// recovered. A `ready` task parked for a gate or a missing input is
+    /// not counted. `None`: no task of the run waits for a time.
     pub due_ms: Option<i64>,
     /// The limits paused with no end that a task of the run is parked
     /// for, ascending. Such a task is not counted in `due_ms`: only
@@ -1087,7 +1088,19 @@ impl<S: Store> Engine<S> {
             if page.run.is_none() {
                 return Ok(None);
             }
-            for (row, _) in &page.tasks {
+            for (row, attempt) in &page.tasks {
+                // A running attempt's lease end: if no worker renews it by
+                // then (its worker was lost), the attempt is recovered under
+                // its loss policy.
+                if row.state == InvocationState::Running
+                    && let Some(attempt) = attempt
+                    && attempt.lease_until_ms > now_ms
+                {
+                    waits.due_ms = Some(waits.due_ms.map_or(attempt.lease_until_ms, |due| {
+                        due.min(attempt.lease_until_ms)
+                    }));
+                    continue;
+                }
                 if !matches!(
                     row.state,
                     InvocationState::Ready | InvocationState::RetryWait | InvocationState::Deferred

@@ -407,7 +407,14 @@ pass, then recovery and propagation, then a claim) finds nothing it may
 run. A task that becomes claimable before that look is run; one that
 becomes claimable after it, or that is not due yet in a run other than
 the one it started, is left for the next invocation or another worker and
-counted in the `exited` event's `pending`.
+counted in the `exited` event's `pending`. In the run it started (`FLOW`,
+or `--run-id RUN`) it also waits for each stored time: a retry or throttle
+wait, a deferral's wake, a limit's slot, rate or timed pause, and the lease
+end of an attempt another worker runs. An attempt whose worker was lost is
+recovered when its lease ends, under its loss policy, and the run goes
+on; one whose worker is alive is renewed and waited for until it ends. A
+limit paused with no end, or whose slots recovery holds retain, is not
+waited for.
 A SQLite target that does not exist yet is refused like any
 target that never applied the project (`rflow project plan` names
 `DEPLOY_NOT_FOUND`); `--apply` initializes it, creating its directory,

@@ -54,7 +54,8 @@ pub struct ExecOptions {
     pub idle_exit: Option<Duration>,
     /// [`serve`] only: do not return [`Exit::Idle`] while a task of this
     /// run waits for a stored time (a retry or throttle wait, a
-    /// deferral's wake, a limit's slot, rate or timed pause): the worker
+    /// deferral's wake, a limit's slot, rate or timed pause, or a running
+    /// attempt's lease end, after which a lost attempt is recovered): the worker
     /// sleeps until the earliest and goes on. A task only an operator
     /// moves (a limit paused with no end, or whose slots recovery holds
     /// retain) is not waited for: the worker exits idle and names the

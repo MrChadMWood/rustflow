@@ -3825,10 +3825,24 @@ fn serve_profile<S: Store>(
     profile: &Profile,
 ) -> Result<Option<(Exit, flow_runtime::exec::WorkerReport)>> {
     let replace = serve.replace;
+    // The artifact stores this worker reads are part of what it registers
+    // (guard 8 admits a task whose input is in a store only on a worker
+    // that named it), and of what the look for available work reads.
     let capability = options
-        .capability
-        .clone()
-        .unwrap_or_else(|| flow_engine::EMPTY_CAPABILITY.to_owned());
+        .artifacts
+        .capability(
+            options
+                .capability
+                .as_deref()
+                .unwrap_or(flow_engine::EMPTY_CAPABILITY),
+        )
+        .ok_or_else(|| {
+            refused(
+                "DEPLOY_PROFILE",
+                "the worker capability is not a JSON object",
+            )
+        })?;
+    options.capability = Some(capability.clone());
     let catalog = options
         .maintenance
         .as_ref()
