@@ -51,6 +51,29 @@ from .local import (
     _version_one,
 )
 
+# Opt-in phase trace for performance measurement (``RUSTFLOW_ATTEMPT_TRACE``,
+# the file the native worker traces to): one JSON line per phase on the
+# native side's monotonic clock, with this process's CPU time. Nothing else
+# changes; a line that cannot be written is dropped.
+_TRACE = os.environ.get("RUSTFLOW_ATTEMPT_TRACE")
+
+
+def _trace(phase, **fields):
+    if not _TRACE:
+        return
+    try:
+        import json
+
+        line = {"p": phase, "pid": os.getpid(), "t": time.monotonic_ns(), "c": time.process_time_ns()}
+        descriptor = os.open(_TRACE, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(descriptor, (json.dumps(line | fields) + "\n").encode())
+        finally:
+            os.close(descriptor)
+    except Exception:
+        pass
+
+
 # The coordinator owns artifact storage. Object bytes stay off the protocol pipe.
 _HEX_DIGITS = frozenset("0123456789abcdef")
 _NO_OBJECT_IO = object()
@@ -1139,6 +1162,7 @@ def _report_line(data, started_ms, before, exc, response):
 def main(*, private_decoder=None, report=False):
     # The native runner opts in; task code never sees the request.
     report_requested = os.environ.pop("FLOW_LOCAL_WORKER_REPORT", None) == "1"
+    _trace("py_ready")
     stages = _Stages()
     try:
         # os.dup is close-on-exec; application output and its subprocesses see
@@ -1173,6 +1197,7 @@ def main(*, private_decoder=None, report=False):
                 os.close(null)
         if private_decoder is not None:
             run = private_decoder(raw)
+            _trace("py_request")
         elif deferral_fixture:
             request, deferral = _deferral_request(raw, stages)
         else:
@@ -1220,6 +1245,7 @@ def main(*, private_decoder=None, report=False):
                 data += _report_line(data, started_ms, before, failure, response)
             except Exception:
                 pass
+        _trace("py_reply")
         if os.write(reply_fd, data) != len(data):
             os._exit(2)
     except BaseException:

@@ -7,7 +7,6 @@ from collections import Counter
 import contextlib
 import datetime
 from hashlib import sha256
-from importlib import metadata
 from importlib.machinery import PathFinder, SourceFileLoader
 from inspect import CO_GENERATOR
 import io
@@ -961,6 +960,10 @@ def partition_window(asset, key):
 
 
 def _distribution_version():
+    # Imported here: it costs every task attempt's child about 10 ms to load
+    # and is read only by diagnostics and codec pinning.
+    from importlib import metadata
+
     try:
         versions = metadata.metadata(_DISTRIBUTION).get_all("Version")
     except (metadata.PackageNotFoundError, OSError, ValueError):
@@ -5174,6 +5177,8 @@ def _codec_origins(modules, *, snapshot=None):
         relative = [source.relative_to(root).as_posix() for source in sources]
         required = set(relative)
         owners = []
+        from importlib import metadata
+
         for dist in metadata.distributions(path=[str(root)]):
             records = dist.files or ()
             if required.issubset(record.as_posix() for record in records):

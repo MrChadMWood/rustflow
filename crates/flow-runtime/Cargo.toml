@@ -17,7 +17,7 @@ flow-engine = { path = "../flow-engine" }
 flow-store-api = { path = "../flow-store-api" }
 # Output values above the inline threshold and source bundles.
 flow-artifacts = { path = "../flow-artifacts" }
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["net", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rusqlite.workspace = true

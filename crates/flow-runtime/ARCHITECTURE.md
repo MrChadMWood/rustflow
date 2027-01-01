@@ -23,6 +23,7 @@ loop (one coordinator thread, owns the engine handle):
 | `src/exec/program.rs` | `Program`/`Programs`, `Attempt`, `Outcome`, `Stop` |
 | `src/exec/child.rs` | The one child launch: process group, one request frame, one reply frame |
 | `src/exec/python.rs` | `CodeRef` (a plan's code reference: source bundle or installed module), `PythonPrograms` and its per-process bundle cache, and the `rflow._engine_worker` exchange |
+| `src/exec/trace.rs` | The opt-in phase trace (`RUSTFLOW_ATTEMPT_TRACE`): one JSON line per claim, preparation, slot, child exchange, completion, renewal and control step, for [the attempt overhead bench](../../benchmarks/attempt-overhead.md); off, nothing is measured |
 
 ## Public API
 

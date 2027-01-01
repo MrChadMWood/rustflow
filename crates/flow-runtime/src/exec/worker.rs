@@ -6,6 +6,7 @@
 use super::program::{
     AssetInputValue, Attempt, InputValue, Outcome, Program, Programs, Stop, StopReason, class,
 };
+use super::trace;
 use super::{
     ExecError, ExecOptions, Exit, MaintenanceOutcome, RunState, RunStatus, STALL_GRACE, StallHook,
     WorkerReport, worker_note,
@@ -257,7 +258,15 @@ fn place_checkpoint(artifacts: &Stores, limits: &Limits, contract: &str, bytes: 
 /// Only a name for the placement of a checkpoint; it is not an output slot.
 const CHECKPOINT_SLOT: &str = "checkpoint";
 
-fn run_job(mut job: Job) -> Done {
+fn run_job(job: Job) -> Done {
+    let attempt = job.attempt.fence.attempt.clone();
+    let span = trace::start();
+    let done = run_job_traced(job);
+    trace::end(span, "slot", Some(&attempt));
+    done
+}
+
+fn run_job_traced(mut job: Job) -> Done {
     let attempt = job.attempt.fence.attempt.clone();
     let mut unavailable = Vec::new();
     let mut unreadable = false;
@@ -891,7 +900,10 @@ impl<S: Store> Worker<'_, S> {
             self.note_oversleep();
             if last_heartbeat.elapsed() >= HEARTBEAT {
                 last_heartbeat = Instant::now();
-                self.heartbeat()?;
+                let span = trace::start();
+                let beat = self.heartbeat();
+                trace::end(span, "heartbeat", None);
+                beat?;
             }
             if !self.draining {
                 self.draining = self
@@ -1018,7 +1030,10 @@ impl<S: Store> Worker<'_, S> {
                 };
                 if due {
                     let before = Instant::now();
-                    let status = self.settled_status(run)?;
+                    let span = trace::start();
+                    let status = self.settled_status(run);
+                    trace::end(span, "status", None);
+                    let status = status?;
                     status_cost = before.elapsed();
                     last_status = Some(Instant::now());
                     if let Some(status) = status {
@@ -1783,6 +1798,13 @@ impl<S: Store> Worker<'_, S> {
     /// One bounded control step. Returns whether it changed anything a claim
     /// or the status of a run could see.
     fn control(&mut self) -> Result<bool, ExecError> {
+        let span = trace::start();
+        let control = self.control_traced();
+        trace::end(span, "control", None);
+        control
+    }
+
+    fn control_traced(&mut self) -> Result<bool, ExecError> {
         let mut changed = false;
         for id in busy(self.engine.expired(CONTROL_RECOVERIES))?.unwrap_or_default() {
             if self.reports_deadline(&id) {
@@ -1842,7 +1864,9 @@ impl<S: Store> Worker<'_, S> {
             let fence = self.running[&attempt].fence.clone();
             let before = clock.now();
             self.overslept |= overslept(&self.running[&attempt], before);
+            let span = trace::start();
             let renewed = self.engine.renew(&fence, self.options.lease_ms);
+            trace::end(span, "renew", Some(&attempt));
             let running = self.running.get_mut(&attempt).expect("still running");
             match renewed {
                 Ok(until_ms) => {
@@ -1878,11 +1902,17 @@ impl<S: Store> Worker<'_, S> {
         // due before each.
         self.renew_due()?;
         let lease_before = self.options.lease_clock.now();
-        let admission = match self.engine.claim(
+        let span = trace::start();
+        let claimed = self.engine.claim(
             &self.report.incarnation,
             &self.selector,
             self.options.lease_ms,
-        ) {
+        );
+        match &claimed {
+            Ok(Some(admission)) => trace::end(span, "claim", Some(&admission.fence.attempt)),
+            _ => trace::end(span, "claim_none", None),
+        }
+        let admission = match claimed {
             Ok(Some(admission)) => admission,
             Ok(None) | Err(Error::Store(StoreError::Transient(_))) => return Ok(false),
             Err(Error::CommitUnknown) => {
@@ -1924,12 +1954,14 @@ impl<S: Store> Worker<'_, S> {
             },
         );
         stop.lease_until(lease_before + self.lease());
+        let span = trace::start();
         let program = self.program(&admission.fence.invocation.revision)?;
         let selection = self.selection(
             &admission.fence.invocation.run,
             &admission.fence.invocation.revision,
         )?;
         let inputs = self.inputs(&admission)?;
+        trace::end(span, "prepare", Some(&attempt));
         let Admission {
             fence,
             retries_used,
@@ -1988,6 +2020,7 @@ impl<S: Store> Worker<'_, S> {
             limits: self.engine.limits().clone(),
             observe,
         };
+        trace::end(trace::start(), "dispatch", Some(&attempt));
         if self
             .jobs
             .as_ref()
@@ -2196,6 +2229,14 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn finished(&mut self, done: Done) -> Result<(), ExecError> {
+        let span = trace::start();
+        let attempt = done.attempt.clone();
+        let finished = self.finished_traced(done);
+        trace::end(span, "finish", Some(&attempt));
+        finished
+    }
+
+    fn finished_traced(&mut self, done: Done) -> Result<(), ExecError> {
         self.task_done = Some(Instant::now());
         self.exit_taken.clear();
         if done.unavailable.is_empty() {
@@ -2607,7 +2648,9 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn complete(&mut self, envelope: &Envelope) -> Result<Completed, ExecError> {
+        let span = trace::start();
         let mut result = self.engine.complete(envelope);
+        trace::end(span, "complete", Some(&envelope.fence.attempt));
         // Values whose objects the orphan sweep is removing: kept when the
         // objects are confirmed and recorded, else the attempt fails as a
         // store failure and the retry policy decides.

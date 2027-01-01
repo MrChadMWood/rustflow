@@ -16,6 +16,10 @@ The [installed scalar baseline](ordinary-scalar-durability.md) compares one
 identical three-task DAG on SQLite and dedicated-socket PostgreSQL 16.4,
 with synchronous local commit on both.
 
+The [per-attempt overhead breakdown](attempt-overhead.md) splits one task
+attempt into its claim, child start, import, body, encode and completion
+phases on SQLite and PostgreSQL, from the worker's opt-in phase trace.
+
 The [shared deployment mode comparison](shared-deployment-modes.md) runs one
 skewed DAG on two `rflow worker` processes of a PostgreSQL shared deployment
 under shared, affinity (soft preference) and owned-domain policies, in rotated

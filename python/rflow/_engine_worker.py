@@ -131,7 +131,7 @@ import types
 
 from . import _structure, _values, local
 from ._local_worker import (
-    _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, _ResourceError, _bind_resources, main,
+    _HEX_DIGITS, _REPLY_HOOK, _REPORTED_FAILURE, _ResourceError, _bind_resources, _trace, main,
 )
 from .local import (
     COMPLETED_EMPTY, EMPTY, UNCHANGED, AssetResult, Batch, Batches, Evaluation, RetryTask, RunContext, Slices,
@@ -931,6 +931,8 @@ def _decode_request(raw):
     if limits:
         _REPLY_HOOK[0] = _with_limits
 
+    _trace("py_identity", **identity)
+
     def run():
         # What ``rflow.local.run_context()`` returns in this attempt, from
         # before the module's top level runs.
@@ -990,6 +992,7 @@ def _decode_request(raw):
             inputs["checkpoint"] = checkpoint
         if captured is not None:
             inputs[captured[0]] = captured[1]
+        _trace("py_inputs")
         # Module initialization and import errors are task failures.
         try:
             module = _import(code)
@@ -998,6 +1001,7 @@ def _decode_request(raw):
                 f"task {name} cannot start: Python cannot compile module {code['module']}: {exc}"
             ) from None
         function = _task(module, function_name)
+        _trace("py_import")
         if evaluator == "recovery":  # AU-11.
             return _recover(function, message["run"])
         if assets is not None:
@@ -1015,6 +1019,7 @@ def _decode_request(raw):
             # its own outcome and leaves no output.
             with _bind_resources(function, inputs) as arguments:
                 value = function(**arguments)
+            _trace("py_body")
             if assets is not None and isinstance(value, types.GeneratorType):
                 value = _yielded(value, set(assets.values()))
                 if value is None:
@@ -1121,6 +1126,7 @@ def _decode_request(raw):
                     return {"version": 1, "status": "output_codec"}
                 with open(target, "xb") as sink:
                     sink.write(data)
+        _trace("py_encode")
         reply = {"version": 1, "status": "succeeded"}
         if reported:
             reply["checks"] = reported

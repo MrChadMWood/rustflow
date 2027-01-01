@@ -10,6 +10,7 @@ pub mod child;
 pub mod expansion;
 mod program;
 pub mod python;
+mod trace;
 mod worker;
 
 pub use program::{
