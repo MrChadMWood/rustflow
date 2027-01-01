@@ -79,5 +79,6 @@ interpreter per slot are recorded with the workspace evidence of W12
 start (interpreter and `rflow` import) is about 35 ms, roughly 70% of a
 serial attempt and 80% of its CPU; a claim and a completion are each under
 3 ms of work, plus a durable commit on SQLite; the loop takes about 0.02 ms
-from a completion to the dependant's claim; and `rflow run --target` ends
-with a one-second idle wait after its last completion.
+from a completion to the dependant's claim. `rflow run --target` then
+exited after a one-second idle wait; it now exits as soon as the store shows
+nothing it may run.
