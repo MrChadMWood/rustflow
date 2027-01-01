@@ -481,7 +481,7 @@ next = "Create the deployment with `rflow deploy init` and the same `--target`, 
 
 [codes.DEPLOY_UNREACHABLE]
 section = "deployments"
-when = "The deployment's database could not be reached, or stayed locked or in conflict for the whole command."
+when = "The deployment's database could not be reached, or stayed locked or in conflict for the whole command. On SQLite, concurrent writers take turns and a command waits while other writes keep finishing; it fails only when no other write finished for five seconds (one write held the file that long, or a process holding it is stopped)."
 next = "Check that the database is running and reachable, then repeat the command."
 
 [codes.DEPLOY_STORE]

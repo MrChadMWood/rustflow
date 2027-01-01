@@ -1285,6 +1285,45 @@ operator-only TLS startup adapter, DB-host registration and the
 `flow-shared-worker` binary were removed with the stage 4 delete list; the
 engine's leases use the database clock only.
 
+### SQLite writers take turns
+
+SQLite admits one writer, and its busy handler is a sleep-and-retry loop, not
+a queue: a worker that commits and at once writes again (eight busy slots)
+retakes the lock before a sleeping waiter wakes, so a command waiting to
+write could be passed over until its busy timeout ran out while the
+deployment made progress (`sqlite_write_starvation`: `rflow deploy submit`
+or a second `rflow run` failing with `DEPLOY_UNREACHABLE: database is
+locked`, and lease renewals of a second worker timing out until its
+attempts were given up as lost).
+
+`flow-store/src/v2/turns.rs` orders the writers of every process. A write
+takes the turn at `<database>-writers` (an advisory `flock`, created
+owner-only beside the file), begins `BEGIN IMMEDIATE`, and gives the turn up
+as soon as it is begun; it never holds the turn during its transaction. A
+write that finds the turn taken waits for it, so a writer that just
+committed cannot begin again before the write already waiting: writers
+alternate. Lock and turn waits poll every millisecond, so a turn passes
+within about a millisecond of a commit.
+
+The wait rule: a write waits as long as other writes keep committing
+(`PRAGMA data_version` changes). It fails with `StoreError::Transient`
+(`DEPLOY_UNREACHABLE`) only after the wait bound (five seconds;
+`SqliteStore::set_wait_bound`) passes with no other write committing: one
+write held the deployment that long, or the process holding the turn is
+stopped. A turn holder that leaves a free lock untaken for 100 ms (a stopped
+process) is passed: the waiter takes the lock if it is free. The turn is
+advisory; a process writing without it (an `sqlite3` shell) meets only
+SQLite's lock, and the writer lock remains the whole lock order.
+
+`a_waiting_write_goes_before_a_busy_writer_writes_again` (flow-store
+`v2_conformance`) pauses one connection's write inside its COMMIT until a
+second connection's write has met the lock, lets the first ask for its next
+write before the second retries, and asserts the commit order; without the
+turn the busy writer's second write commits first.
+`a_stopped_turn_holder_does_not_stop_the_other_writers` holds the turn from
+outside and asserts that a write still commits, and that with the lock held
+too it fails after its bound.
+
 ### Linked local preview asset selection
 
 The shared SQLite/PostgreSQL rerun manifest can pin explicitly requested asset

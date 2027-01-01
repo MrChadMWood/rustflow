@@ -40,6 +40,13 @@ SQLite (one host; several worker processes may share the file):
 {"version": 1, "backend": "sqlite", "path": "/srv/rustflow/team.db"}
 ```
 
+Processes sharing a SQLite file take turns to write it: a command such as
+`rflow deploy submit` started beside a busy worker waits for its turn, not
+behind every write of that worker, and waits as long as other writes keep
+finishing. It fails with `DEPLOY_UNREACHABLE` only when no write finished
+for five seconds. The turns are kept with a `FILE-writers` lock file beside
+the database, which stays there.
+
 Rules:
 
 - The password is optional and how the login authenticates is up to you: a

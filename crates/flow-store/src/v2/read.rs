@@ -8,7 +8,7 @@ use flow_store_api::read::{Cell, Dialect, Param, Session, Sessions, Statement};
 use flow_store_api::schema::Type;
 use flow_store_api::{Intent, StoreError, StoreResult};
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, TransactionBehavior, params_from_iter};
+use rusqlite::{Connection, params_from_iter};
 
 pub(super) struct SqliteSession<'c> {
     pub(super) conn: &'c Connection,
@@ -87,19 +87,15 @@ impl Session for SqliteSession<'_> {
     }
 }
 
-/// A deferred read snapshot for [`Intent::Read`], `BEGIN IMMEDIATE` for
-/// [`Intent::Write`]. Commits only when `body` succeeds.
+/// A deferred read snapshot for [`Intent::Read`], `BEGIN IMMEDIATE` in its
+/// turn for [`Intent::Write`]. Commits only when `body` succeeds.
 impl Sessions for SqliteStore {
     fn run_session(
         &mut self,
         intent: Intent,
         body: &mut dyn FnMut(&mut dyn Session) -> StoreResult<()>,
     ) -> StoreResult<()> {
-        let behavior = match intent {
-            Intent::Read => TransactionBehavior::Deferred,
-            Intent::Write => TransactionBehavior::Immediate,
-        };
-        let tx = self.conn.transaction_with_behavior(behavior).map_err(db)?;
+        let tx = self.transaction(intent)?;
         body(&mut SqliteSession { conn: &tx })?;
         tx.commit().map_err(db)
     }

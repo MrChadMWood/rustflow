@@ -2,7 +2,8 @@
 //!
 //! Loads and typed writes only: every lifecycle rule is in `flow-engine`.
 //! A write transaction is `BEGIN IMMEDIATE`, so SQLite's single writer is the
-//! whole lock order. The schema is rendered from the shared description and
+//! whole lock order; writers of several processes take turns for it (`turns`)
+//! so a busy worker cannot pass a waiting command over. The schema is rendered from the shared description and
 //! the file carries format marker [`FORMAT`]; anything else is refused on open.
 
 use flow_model::native_task::{Fence, InvocationId, valid_key};
@@ -29,9 +30,13 @@ fn corrupt(what: &str) -> StoreError {
 }
 
 mod read;
+mod turns;
 
 pub struct SqliteStore {
     conn: Connection,
+    /// `None` for a read-only store, which never writes.
+    turns: Option<turns::Turns>,
+    wait: Duration,
 }
 
 impl SqliteStore {
@@ -164,7 +169,11 @@ impl SqliteStore {
         Self::check_format(&connect_read_only(path)?)?;
         let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         Self::check_format(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            turns: Some(turns::Turns::open(path)?),
+            wait: turns::WAIT_BOUND,
+        })
     }
 
     /// Open an existing v2 deployment for reads only. Closing it never
@@ -172,10 +181,14 @@ impl SqliteStore {
     /// deployment's files as they were.
     pub fn open_read_only(path: &Path) -> StoreResult<Self> {
         let conn = connect_read_only(path)?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(db)?;
+        conn.busy_handler(Some(turns::busy)).map_err(db)?;
         functions(&conn)?;
         Self::check_format(&conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            turns: None,
+            wait: turns::WAIT_BOUND,
+        })
     }
 
     fn check_format(conn: &Connection) -> StoreResult<()> {
@@ -200,9 +213,27 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Bound how long a command waits for another writer. Default five seconds.
-    pub fn set_wait_bound(&self, bound: Duration) -> StoreResult<()> {
-        self.conn.busy_timeout(bound).map_err(db)
+    /// Bound how long a write waits while no other write commits, and how
+    /// long any statement waits for a lock. Default five seconds. A write
+    /// waits its turn behind the other writers for as long as they make
+    /// progress (see `turns`).
+    pub fn set_wait_bound(&mut self, bound: Duration) -> StoreResult<()> {
+        self.wait = bound;
+        Ok(())
+    }
+
+    /// Begin a transaction of `intent`: a write waits for its turn.
+    fn transaction(&self, intent: Intent) -> StoreResult<Transaction<'_>> {
+        turns::with_bound(self.wait);
+        match (intent, &self.turns) {
+            (Intent::Write, Some(turns)) => turns.begin(&self.conn, self.wait),
+            (Intent::Write, None) => {
+                Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(db)
+            }
+            (Intent::Read, _) => {
+                Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred).map_err(db)
+            }
+        }
     }
 
     #[doc(hidden)]
@@ -278,7 +309,7 @@ fn connect_read_only(path: &Path) -> StoreResult<Connection> {
 fn connect(path: &Path, access: OpenFlags) -> StoreResult<Connection> {
     let conn =
         Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(db)?;
-    conn.busy_timeout(Duration::from_secs(5)).map_err(db)?;
+    conn.busy_handler(Some(turns::busy)).map_err(db)?;
     conn.execute_batch("PRAGMA synchronous = FULL;")
         .map_err(db)?;
     functions(&conn)?;
@@ -313,12 +344,8 @@ impl Store for SqliteStore {
     type Tx<'a> = SqliteTx<'a>;
 
     fn begin(&mut self, intent: Intent) -> StoreResult<SqliteTx<'_>> {
-        let behavior = match intent {
-            Intent::Read => TransactionBehavior::Deferred,
-            Intent::Write => TransactionBehavior::Immediate,
-        };
         Ok(SqliteTx {
-            tx: self.conn.transaction_with_behavior(behavior).map_err(db)?,
+            tx: self.transaction(intent)?,
             now_ms: host_now_ms(),
             intent,
         })

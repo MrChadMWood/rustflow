@@ -552,6 +552,136 @@ fn two_connections_claiming_one_invocation_have_one_winner() {
     assert_eq!(attempts, 1);
 }
 
+thread_local! {
+    static TURN_BLOCKED: std::cell::RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Busy handler of the waiting connection: at its first `SQLITE_BUSY`,
+/// report it and wait until the busy writer has asked for its next write;
+/// then retry the lock at once.
+fn report_blocked_until_asked(_: i32) -> bool {
+    TURN_BLOCKED.with(|slot| {
+        if let Some((blocked, asked)) = slot.borrow_mut().take() {
+            let _ = blocked.send(());
+            let _ = asked.recv();
+        }
+    });
+    true
+}
+
+/// `sqlite_write_starvation`: a writer that commits and at once writes
+/// again (a busy worker) does not pass over a write waiting for the lock.
+/// The busy connection's first write is paused inside its COMMIT until the
+/// waiting write has met the lock; the busy connection then asks for its
+/// next write before the waiting one retries. The waiting write commits
+/// first: the writers take turns, not whoever retries soonest.
+#[test]
+fn a_waiting_write_goes_before_a_busy_writer_writes_again() {
+    use std::sync::{Arc, Mutex};
+    let scratch = Scratch::new("turns");
+    let path = scratch.database();
+    let mut busy = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let mut waiting = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let commits = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (in_commit, busy_in_commit) = mpsc::channel();
+    let (blocked, waiting_is_blocked) = mpsc::channel::<()>();
+    let (asked, busy_asked) = mpsc::channel::<()>();
+    {
+        let (commits, second) = (commits.clone(), second.clone());
+        let mut paused = Some((in_commit, waiting_is_blocked));
+        busy.store_mut()
+            .connection()
+            .commit_hook(Some(move || {
+                let again = second.load(Ordering::SeqCst);
+                commits
+                    .lock()
+                    .unwrap()
+                    .push(if again { "busy again" } else { "busy" });
+                if let Some((in_commit, waiting_is_blocked)) = paused.take() {
+                    // Returning true would roll the write back; only a
+                    // broken fixture does.
+                    return in_commit.send(()).is_err() || waiting_is_blocked.recv().is_err();
+                }
+                false
+            }))
+            .unwrap();
+    }
+    {
+        let commits = commits.clone();
+        waiting
+            .store_mut()
+            .connection()
+            .commit_hook(Some(move || {
+                commits.lock().unwrap().push("waiting");
+                false
+            }))
+            .unwrap();
+    }
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            busy.register_worker("busy", "host").unwrap();
+            second.store(true, Ordering::SeqCst);
+            asked.send(()).unwrap();
+            busy.register_worker("busy-again", "host").unwrap();
+        });
+        busy_in_commit.recv().unwrap();
+        TURN_BLOCKED.with(|slot| slot.replace(Some((blocked, busy_asked))));
+        waiting
+            .store_mut()
+            .connection()
+            .busy_handler(Some(report_blocked_until_asked))
+            .unwrap();
+        waiting.register_worker("waiting", "host").unwrap();
+        writer.join().unwrap();
+    });
+    assert!(
+        TURN_BLOCKED.with(|slot| slot.borrow().is_none()),
+        "the waiting write really met the lock"
+    );
+    assert_eq!(
+        *commits.lock().unwrap(),
+        ["busy", "waiting", "busy again"],
+        "the waiting write takes its turn before the busy writer writes again"
+    );
+}
+
+/// A writer that holds the turn but never takes the free lock (its process
+/// stopped while it waited) is passed: the next write begins.
+#[test]
+fn a_stopped_turn_holder_does_not_stop_the_other_writers() {
+    let scratch = Scratch::new("stalled-turn");
+    let path = scratch.database();
+    let store = SqliteStore::initialize(&path, "deployment").unwrap();
+    let mut turn = path.clone().into_os_string();
+    turn.push("-writers");
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&turn)
+        .unwrap();
+    holder.try_lock().unwrap();
+    let mut engine = Engine::open(store).unwrap();
+    engine.register_worker("passes", "host").unwrap();
+    // The turn still held and another write holding the lock: no write
+    // commits while this one waits, so it gives up after its bound.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    engine
+        .store_mut()
+        .set_wait_bound(Duration::from_millis(1))
+        .unwrap();
+    let error = engine.register_worker("waits", "host").unwrap_err();
+    assert!(
+        matches!(&error, Error::Store(StoreError::Transient(what)) if what.contains("database is locked")),
+        "{error:?}"
+    );
+    raw.execute_batch("ROLLBACK").unwrap();
+    holder.unlock().unwrap();
+    engine.register_worker("after", "host").unwrap();
+}
+
 /// Development measurement, not a gate: `cargo test -p flow-store --test
 /// v2_conformance -- --ignored --nocapture measure`.
 #[test]
