@@ -21,7 +21,7 @@ SQLite:
    "optional").
 3. the page's project file padded with a comment to ``project_yaml_bytes``
    of ``rflow limits native`` is accepted by ``rflow deploy init``; one byte
-   more is refused by ``deploy init``, ``rflow project plan`` and ``rflow
+   more is refused by ``deploy init``, ``rflow project plan --out`` and ``rflow
    run --target local orders --apply`` (exit 2) with
    ``PROJECT_YAML_TOO_LARGE``, the file, its size and the limit, and no
    deployment file is created.
@@ -223,11 +223,13 @@ def sqlite(case):
     over = case.project("sqlite-over-limit", text + "#" + "x" * (limit - size - 1) + "\n")
     refusal = (f"rflow: rflow_project.yml: PROJECT_YAML_TOO_LARGE: the file is {limit + 1} "
                f"bytes, over the limit of {limit} bytes")
-    for line in ("rflow deploy init --target local", "rflow project plan --target local",
+    for line in ("rflow deploy init --target local",
+                 "rflow project plan --target local --out plan.json",
                  "rflow run --target local orders --apply"):
         _, stderr = case.shell("over limit", line, over, code=2)
         require(stderr.startswith(refusal), f"over limit: {line}: {stderr}")
-    require(not (over / ".rflow").exists(), "a refused project file created a deployment")
+    require(not (over / ".rflow").exists() and not (over / "plan.json").exists(),
+            "a refused project file created a deployment or a plan")
 
 
 def postgres(case):
