@@ -1223,6 +1223,56 @@ mod artifact_restore_tests {
 }
 
 #[cfg(test)]
+mod project_yaml_bound_tests {
+    use super::*;
+
+    fn read(source: &[u8]) -> (Result<u8>, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = authoring_yaml_to(
+            source,
+            flow_frontends::read_project_yaml,
+            flow_frontends::PROJECT_YAML_BYTES,
+            Some(PROJECT_YAML_TOO_LARGE),
+            &mut out,
+            &mut err,
+        );
+        (
+            status,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    fn padded(size: usize) -> Vec<u8> {
+        let mut source = b"version: 1\nname: team\n#".to_vec();
+        source.resize(size - 1, b'x');
+        source.push(b'\n');
+        source
+    }
+
+    #[test]
+    fn a_project_file_of_exactly_the_bound_reads_and_one_byte_more_is_refused_by_code() {
+        let bound = flow_frontends::PROJECT_YAML_BYTES;
+        let (status, out, err) = read(&padded(bound));
+        assert_eq!((status.ok(), err.as_str()), (Some(0), ""));
+        assert!(out.contains("\"root\""), "{out}");
+        let (status, out, err) = read(&padded(bound + 1));
+        assert_eq!(
+            (status.ok(), out.as_str(), err.as_str()),
+            (Some(2), "", "rflow: PROJECT_YAML_TOO_LARGE\n")
+        );
+    }
+
+    #[test]
+    fn the_project_yaml_bound_is_a_native_limit() {
+        assert_eq!(
+            wire::rules::static_limits().get("project_yaml_bytes"),
+            Some(&flow_frontends::PROJECT_YAML_BYTES)
+        );
+    }
+}
+
+#[cfg(test)]
 mod selection_args_tests {
     use super::*;
 
@@ -1608,14 +1658,24 @@ fn command() -> Result<u8> {
             if args.next().is_some() {
                 return Err(Error::Usage);
             }
-            return authoring_yaml(io::stdin().lock(), flow_frontends::validate_ordinary_yaml);
+            return authoring_yaml(
+                io::stdin().lock(),
+                flow_frontends::validate_ordinary_yaml,
+                wire::MAX_SOURCE_BYTES,
+                None,
+            );
         }
         Some("project-yaml") => {
             args.next();
             if args.next().is_some() {
                 return Err(Error::Usage);
             }
-            return authoring_yaml(io::stdin().lock(), flow_frontends::read_project_yaml);
+            return authoring_yaml(
+                io::stdin().lock(),
+                flow_frontends::read_project_yaml,
+                flow_frontends::PROJECT_YAML_BYTES,
+                Some(PROJECT_YAML_TOO_LARGE),
+            );
         }
         Some("schedule-check") => {
             args.next();
@@ -1636,7 +1696,12 @@ fn command() -> Result<u8> {
             if args.next().is_some() {
                 return Err(Error::Usage);
             }
-            return authoring_yaml(io::stdin().lock(), flow_frontends::validate_assets_yaml);
+            return authoring_yaml(
+                io::stdin().lock(),
+                flow_frontends::validate_assets_yaml,
+                wire::MAX_SOURCE_BYTES,
+                None,
+            );
         }
         Some("materialize") => {
             args.next();
@@ -2197,26 +2262,54 @@ fn command() -> Result<u8> {
     }
 }
 
+/// Printed by `project-yaml` for a file over `project_yaml_bytes`.
+const PROJECT_YAML_TOO_LARGE: &str = "PROJECT_YAML_TOO_LARGE";
+
 /// Parse a YAML DAG (`authoring-yaml`), an asset-roles file
 /// (`authoring-assets`) or a project YAML file (`project-yaml`) and print its
-/// passive report.
+/// passive report. A source over `limit` bytes is refused with `too_large`
+/// as its code when the route names one.
 fn authoring_yaml(
     input: impl Read,
     validate: fn(&str) -> std::result::Result<String, flow_frontends::Failure>,
+    limit: usize,
+    too_large: Option<&str>,
+) -> Result<u8> {
+    authoring_yaml_to(
+        input,
+        validate,
+        limit,
+        too_large,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    )
+}
+
+fn authoring_yaml_to(
+    input: impl Read,
+    validate: fn(&str) -> std::result::Result<String, flow_frontends::Failure>,
+    limit: usize,
+    too_large: Option<&str>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
 ) -> Result<u8> {
     // This route is passive: it cannot select a backend or start a worker.
     let mut bytes = Vec::new();
     input
-        .take(wire::MAX_SOURCE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| Error::Contract)?;
-    if bytes.is_empty() || bytes.len() > wire::MAX_SOURCE_BYTES || bytes.contains(&0) {
+    if let Some(code) = too_large.filter(|_| bytes.len() > limit) {
+        writeln!(stderr, "rflow: {code}").map_err(|_| Error::Output)?;
+        return Ok(2);
+    }
+    if bytes.is_empty() || bytes.len() > limit || bytes.contains(&0) {
         return Err(Error::Contract);
     }
     let source = std::str::from_utf8(&bytes).map_err(|_| Error::Contract)?;
     match validate(source) {
         Ok(report) => {
-            writeln!(io::stdout().lock(), "{report}").map_err(|_| Error::Output)?;
+            writeln!(stdout, "{report}").map_err(|_| Error::Output)?;
             Ok(0)
         }
         Err(error) => {
@@ -2230,7 +2323,6 @@ fn authoring_yaml(
                 let span = diagnostic.as_ref()?.get("error")?.get(name)?;
                 Some((span.get("line")?.as_u64()?, span.get("column")?.as_u64()?))
             };
-            let mut stderr = io::stderr().lock();
             write!(stderr, "rflow: {}", error.code).map_err(|_| Error::Output)?;
             if let Some((line, column)) = coords("source") {
                 write!(stderr, " at line {line}, column {column}").map_err(|_| Error::Output)?;

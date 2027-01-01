@@ -54,6 +54,13 @@ Rules:
   date or a boolean (`2024-01-01T00:00:00Z`, `yes`, `off`) is refused with
   `YAML_AMBIGUOUS_SCALAR`, naming the key and value and showing it quoted:
   write `start: "2024-01-01T00:00:00Z"`, or `true`/`false` for a boolean.
+- One project YAML file (the project file, a fragment or the
+  `targets-file`) holds at most 262,144 bytes (256 KiB), the
+  `project_yaml_bytes` entry of `rflow limits native`. A larger file is
+  refused with `PROJECT_YAML_TOO_LARGE`, naming the file, its size and the
+  limit, and the command exits 2; move sections or entries of the project
+  file into [fragments](#fragments), each within the same limit. A YAML
+  flow is a DAG source, held to the smaller `source_bytes`.
 - Secrets are references: `{env: NAME}`, `{env: [NAME, ...]}` or
   `{file: PATH}`. A URL that holds a password, a `password=` keyword and a
   literal `password:` value are refused. The output shows the reference; no

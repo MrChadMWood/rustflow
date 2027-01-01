@@ -19,6 +19,12 @@ SQLite:
 2. in a copy of the project without the file, ``rflow run --target local
    orders --apply`` alone creates the file, applies and runs (the page's
    "optional").
+3. the page's project file padded with a comment to ``project_yaml_bytes``
+   of ``rflow limits native`` is accepted by ``rflow deploy init``; one byte
+   more is refused by ``deploy init``, ``rflow project plan`` and ``rflow
+   run --target local orders --apply`` (exit 2) with
+   ``PROJECT_YAML_TOO_LARGE``, the file, its size and the limit, and no
+   deployment file is created.
 
 PostgreSQL (decision D5, ``create-schema``):
 
@@ -205,6 +211,23 @@ def sqlite(case):
     stdout, stderr = case.shell("fresh", "rflow run --target local orders --apply", fresh)
     require("created the deployment of target local" in stderr, f"fresh: {stderr}")
     case.ran(stdout, "fresh run --apply")
+    # The size bound of the project file, on every command that reads it.
+    limit = json.loads(case.flow("limits", "limits", "native", cwd=case.root))[
+        "project_yaml_bytes"]
+    text = case.project_text
+    size = len(text.encode())
+    at_limit = case.project("sqlite-at-limit", text + "#" + "x" * (limit - size - 2) + "\n")
+    require((at_limit / "rflow_project.yml").stat().st_size == limit, "padding")
+    created = json.loads(case.shell("at limit", "rflow deploy init --target local", at_limit)[0])
+    require(created["created"] is True, f"at limit: deploy init: {created}")
+    over = case.project("sqlite-over-limit", text + "#" + "x" * (limit - size - 1) + "\n")
+    refusal = (f"rflow: rflow_project.yml: PROJECT_YAML_TOO_LARGE: the file is {limit + 1} "
+               f"bytes, over the limit of {limit} bytes")
+    for line in ("rflow deploy init --target local", "rflow project plan --target local",
+                 "rflow run --target local orders --apply"):
+        _, stderr = case.shell("over limit", line, over, code=2)
+        require(stderr.startswith(refusal), f"over limit: {line}: {stderr}")
+    require(not (over / ".rflow").exists(), "a refused project file created a deployment")
 
 
 def postgres(case):
