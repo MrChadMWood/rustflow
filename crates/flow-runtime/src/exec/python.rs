@@ -1240,7 +1240,9 @@ fn report(line: Option<&[u8]>, failed: bool) -> AttemptReport {
 
 impl Program for PythonTasks {
     fn run(&self, attempt: &Attempt, stop: &Stop) -> Outcome {
+        let span = super::trace::start();
         let outcome = self.exchange(attempt, stop);
+        super::trace::end(span, "exchange", Some(&attempt.fence.attempt));
         let Some(template) = self.producers.get(attempt.task()) else {
             return outcome;
         };
@@ -1594,7 +1596,20 @@ impl PythonTasks {
         } else {
             REPLY_LIMIT
         };
-        let reply = match exchange(&self.command, request.as_bytes(), limit, stop) {
+        let span = super::trace::start();
+        let exchanged = exchange(&self.command, request.as_bytes(), limit, stop);
+        super::trace::end_with(
+            span,
+            "child",
+            Some(&attempt.fence.attempt),
+            serde_json::Map::from_iter([
+                ("run".to_owned(), json!(attempt.run())),
+                ("task".to_owned(), json!(attempt.task())),
+                ("epoch".to_owned(), json!(attempt.fence.epoch)),
+                ("request_bytes".to_owned(), json!(request.len())),
+            ]),
+        );
+        let reply = match exchanged {
             Exchange::Reply(reply) => reply,
             Exchange::Stopped(reason) => return Outcome::Stopped(reason),
             Exchange::NotStarted(why) => return Outcome::not_started(class::LAUNCH, &why),
