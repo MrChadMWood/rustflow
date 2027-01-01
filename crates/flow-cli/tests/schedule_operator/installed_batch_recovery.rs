@@ -213,7 +213,7 @@ impl Pins<'_> {
                 assert_eq!(expired.as_slice(), std::slice::from_ref(id));
                 break;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         drop(reader);
         let mut store = SqliteTaskStore::open(self.db).unwrap();
