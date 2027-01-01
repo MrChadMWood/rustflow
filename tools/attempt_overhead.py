@@ -43,7 +43,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from statistics import median
 from urllib.parse import quote
@@ -66,7 +66,10 @@ WORKLOADS = {
     "payload_chain": ("payload", 20, 1, False, 4),
     "renew": ("sleep", 4, 4, False, 2),
 }
-PAYLOAD_ITEMS = 50_000
+# About 14 KiB encoded: inside the 16 KiB inline bound. `rflow run --target`
+# does not pass a target's `artifacts` to its worker, so a larger value
+# fails there with output_too_large.
+PAYLOAD_ITEMS = 3_000
 SLEEP_S = 5.0
 
 
@@ -292,9 +295,11 @@ class Bench:
         env = {**self.journey.env, **({TRACE_ENV: str(trace)} if self.traced else {})}
         load = wait_quiet(self.quiet_load, self.load_wait)
         stat, cpu, wall = cpu_times(), children_cpu(), time.perf_counter()
+        launched = time.monotonic_ns()
         result = subprocess.run(
             [self.journey.flow, "run", "--target", TARGET, flow, "--apply", "--slots", str(slots)],
             cwd=directory, env=env, capture_output=True, text=True, check=False)
+        exited = time.monotonic_ns()
         wall, cpu = time.perf_counter() - wall, children_cpu() - cpu
         busy, load_after = busy_share(stat, cpu_times()), os.getloadavg()[0]
         if result.returncode != 0:
@@ -315,6 +320,12 @@ class Bench:
                      for phase, lines in loop.items()},
             "phases": phases,
         }
+        if phases:
+            # The run's own fixed cost around its attempts: from the launch
+            # of `rflow run --apply` to its first claim, and from its last
+            # completion to its exit (same monotonic clock as the trace).
+            row["launch_to_first_claim_ms"] = (min(p["claim_t"] for p in phases) - launched) * MS
+            row["last_completion_to_exit_ms"] = (exited - max(p["completed_t"] for p in phases)) * MS
         if shape in ("chain", "payload") and phases:
             row["chain_spawn_gap"], row["chain_claim_gap"] = chain_gaps(phases)
         shutil.rmtree(directory)
@@ -338,6 +349,8 @@ def aggregate(rows):
     phases = [phase for row in quiet for phase in row["phases"]]
     if not phases:
         return out
+    for key in ("launch_to_first_claim_ms", "last_completion_to_exit_ms"):
+        out[key] = summary([row[key] for row in quiet])
     out["wall_ms"] = {key: summary([phase["wall"][key] for phase in phases])
                       for key in phases[0]["wall"]}
     out["cpu_ms"] = {key: summary([phase["cpu"][key] for phase in phases])
@@ -394,6 +407,10 @@ def table(report):
         fmt(s["cpu_per_attempt_ms"]) for *_, s in cells) + " |")
     lines.append("| completion to dependant spawn | " + " | ".join(
         fmt(s.get("completion_to_dependant_spawn_ms")) for *_, s in cells) + " |")
+    lines.append("| run launch to first claim |" + " | ".join(
+        fmt(s.get("launch_to_first_claim_ms")) for *_, s in cells) + " |")
+    lines.append("| last completion to run exit |" + " | ".join(
+        fmt(s.get("last_completion_to_exit_ms")) for *_, s in cells) + " |")
     lines.append("| renewal tx | " + " | ".join(fmt(s.get("renew_tx_ms")) for *_, s in cells) + " |")
     lines.append("| repetitions (quiet) | " + " | ".join(
         f"{s['repetitions']} ({s['quiet_repetitions']})" for *_, s in cells) + " |")
@@ -445,7 +462,9 @@ def main():
         print("interpreter done", file=sys.stderr, flush=True)
         bench = Bench(journey, scratch / "runs", args.postgres, args.quiet_load, args.load_wait,
                       not args.untraced, args.sqlite_dir)
-        with journey.server(args.image) if args.postgres else nullcontext():
+        # The fixture's own notes go to stderr: stdout is the report.
+        with redirect_stdout(sys.stderr), (
+                journey.server(args.image) if args.postgres else nullcontext()):
             backends = [False, True] if args.postgres else [False]
             rows = {}
             for workload in workloads:
