@@ -782,6 +782,11 @@ _JOURNEY_GROUPS = (
             # outputs and assertions, and the read model's history and status.
             journey("engine_assets"),
             postgres("engine_assets"),
+            # Declared physical datasets (D8) on SQLite and socket-only
+            # PostgreSQL, tasks writing to a disposable MinIO bucket: the
+            # lineage outputs and one DatasetEvent per declared dataset.
+            journey("physical_datasets"),
+            postgres("physical_datasets"),
             # Observed schemas on SQLite and socket-only PostgreSQL: one
             # stored schema per digest, the lineage schema facet and row
             # count, the read model's history, no cell value in any export.

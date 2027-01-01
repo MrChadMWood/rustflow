@@ -2,8 +2,8 @@
 function for several tasks.
 
 Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md) and
-R32-G07, an asset's optional description, owners and tags
-(docs/runbooks/asset-roles.md).
+R32-G07, an asset's optional description, owners and tags, and decision D8,
+its optional physical dataset (docs/runbooks/asset-roles.md).
 Python checks run without a native build. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build) the YAML parser, the
 native plan check and engine runs on SQLite are exercised too; task bodies
@@ -1098,6 +1098,197 @@ class NativeDescribed(Folder):
         self.assertEqual(facets["documentation"]["description"], "One row per order.")
         self.assertEqual(facets["rflow_asset"]["level"], "declared")
         self.assertEqual(datasets[0]["namespace"], lineage["namespace"])
+
+
+_LOCATED = """\
+from rflow.local import AssetView, asset, task
+
+orders = asset("lake:orders", roles={"key": "id"},
+               dataset={"namespace": "s3://lake", "name": "sales/orders.json"})
+totals = asset("lake:totals", dataset={"namespace": "s3://lake", "name": "sales/totals.json"})
+plain = asset("lake:plain")
+
+
+@task(bind={"orders": "lake:orders"})
+def audit(orders: AssetView):
+    return len(orders.roles)
+
+
+@task(assets=["lake:totals"], record_assets=True)
+def total():
+    return 6
+
+
+@task(assets=["lake:plain"], record_assets=True)
+def other():
+    return 1
+"""
+
+_LOCATED_BOUND = """\
+from rflow.local import AssetView, asset, task
+
+orders = asset("lake:orders", roles={"key": "id"},
+               dataset={"namespace": "s3://lake", "name": "sales/orders.json"})
+
+
+@task(bind={"orders": "lake:orders"})
+def audit(orders: AssetView):
+    return len(orders.roles)
+"""
+
+_LOCATED_ASSETS = """\
+assets:
+  "lake:orders":
+    roles: {key: id}
+    dataset: {namespace: "s3://lake", name: sales/orders.json}
+"""
+
+_LOCATED_YAML = (
+    "schema_version: 1\ndag_id: located\n" + _LOCATED_ASSETS
+    + "producers:\n  audit:\n    callable: tasks.audit\n    bind:\n"
+    '      orders: "lake:orders"\n'
+)
+
+_ORDERS_DATASET = {"namespace": "s3://lake", "name": "sales/orders.json"}
+_TOTALS_DATASET = {"namespace": "s3://lake", "name": "sales/totals.json"}
+
+
+class PhysicalDataset(Folder):
+    """Decision D8: an asset's optional physical dataset (OpenLineage
+    namespace and name) in the static Python plan."""
+
+    def setUp(self):
+        super().setUp()
+        self.source.write_text(_LOCATED, encoding="utf-8")
+
+    def test_a_declared_dataset_enters_the_plan_for_bound_and_produced_assets(self):
+        assets = local.plan(self.source)["assets"]
+        # A produced asset that declares nothing is not in the structure.
+        self.assertEqual(assets, {
+            "lake:orders": {"roles": {"key": ["id"]}, "dataset": _ORDERS_DATASET},
+            "lake:totals": {"roles": {}, "dataset": _TOTALS_DATASET},
+        })
+        # The view a body receives is the roles alone.
+        self.assertEqual(
+            asset("lake:orders", roles={"key": "id"}, dataset=_ORDERS_DATASET),
+            asset("lake:orders", roles={"key": "id"}),
+        )
+
+    def test_invalid_datasets_are_refused_naming_asset_and_key(self):
+        for value, words in (
+            ("s3://lake/orders", "dataset must be"),
+            ({"namespace": "s3://lake"}, "dataset must be"),
+            ({"namespace": "s3://lake", "name": "a", "type": "table"}, "dataset must be"),
+            ({"namespace": "s3://lake", "name": ""}, "dataset must be"),
+            ({"namespace": " ", "name": "a"}, "dataset must be"),
+            ({"namespace": "s3://lake", "name": "a\nb"}, "dataset must be"),
+            ({"namespace": "s3://lake", "name": 3}, "dataset must be"),
+            ({"namespace": "s3://lake", "name": "k" * 1025}, "dataset must be"),
+            ({"namespace": "n" * 257, "name": "a"}, "dataset must be"),
+            ({"namespace": "rflow://0123", "name": "a"}, "dataset namespace \"rflow://0123\" is"),
+            ({"namespace": "rflow-value://0123", "name": "a"}, "dataset namespace"),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError, rf"^INVALID_ASSET_METADATA: asset dw:x: {words}",
+                ):
+                    asset("dw:x", dataset=value)
+        # The bounds themselves are allowed.
+        asset("dw:x", dataset={"namespace": "n" * 256, "name": "k" * 1024})
+        self.source.write_text(_LOCATED.replace('"name": "sales/orders.json"', '"name": ""'),
+                               encoding="utf-8")
+        with self.assertRaisesRegex(
+            ValueError, r"^line 3: INVALID_ASSET_METADATA: asset lake:orders: dataset must be",
+        ):
+            local.plan(self.source)
+
+    def test_two_assets_naming_one_dataset_are_refused(self):
+        self.source.write_text(_LOCATED.replace("sales/totals.json", "sales/orders.json"),
+                               encoding="utf-8")
+        with self.assertRaisesRegex(
+            ValueError,
+            r'^INVALID_ASSET_METADATA: assets lake:orders and lake:totals both name the dataset '
+            r'"sales/orders.json" in namespace "s3://lake"',
+        ):
+            local.plan(self.source)
+        # Another namespace is another dataset.
+        self.source.write_text(_LOCATED.replace('"s3://lake", "name": "sales/totals.json"',
+                                                '"s3://other", "name": "sales/orders.json"'),
+                               encoding="utf-8")
+        self.assertEqual(len(local.plan(self.source)["assets"]), 2)
+
+
+class NativePhysicalDataset(Folder):
+    """Decision D8 through the YAML parser, the engine and lineage."""
+
+    def setUp(self):
+        super().setUp()
+        use_engine(self)
+        self.source.write_text(_LOCATED, encoding="utf-8")
+
+    def test_python_and_yaml_authoring_produce_identical_plans(self):
+        tasks = self.write("tasks.py", "def audit(orders):\n    return len(orders.roles)\n")
+        yaml = self.write("dag.yaml", _LOCATED_YAML)
+        python = local.plan(self.write("flow.py", _LOCATED_BOUND))
+        self.assertEqual(local.plan(tasks, yaml=yaml)["assets"], python["assets"])
+        self.assertEqual(python["assets"]["lake:orders"]["dataset"], _ORDERS_DATASET)
+        for old, new in (
+            ("name: sales/orders.json}", "name: \"\"}"),
+            ("{namespace: \"s3://lake\", name: sales/orders.json}", "s3://lake"),
+        ):
+            with self.subTest(new=new):
+                yaml.write_text(_LOCATED_YAML.replace(old, new), encoding="utf-8")
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"^YAML line 4, column 3: INVALID_ASSET_METADATA: asset lake:orders: dataset",
+                ):
+                    local.plan(tasks, yaml=yaml)
+
+    def test_lineage_names_the_declared_dataset_and_a_change_is_a_new_revision(self):
+        db = self.directory / "run.db"
+        local.run(self.source, db, run_id="first")
+        lineage = json.loads(self.cli("catalog", "openlineage-engine", "--db", str(db)))
+        namespace = lineage["namespace"]
+        complete = [e for e in lineage["events"]
+                    if e["job"]["name"].endswith(".total") and e["eventType"] == "COMPLETE"]
+        self.assertEqual(len(complete), 1)
+        [output] = complete[0]["outputs"]
+        self.assertEqual((output["namespace"], output["name"]), ("s3://lake", "sales/totals.json"))
+        self.assertEqual(output["facets"]["symlinks"]["identifiers"],
+                         [{"namespace": namespace, "name": "lake:totals", "type": "RFLOW_ASSET"}])
+        [plain] = [e for e in lineage["events"]
+                   if e["job"]["name"].endswith(".other") and e["eventType"] == "COMPLETE"]
+        self.assertEqual((plain["outputs"][0]["namespace"], plain["outputs"][0]["name"]),
+                         (namespace, "lake:plain"))
+        datasets = sorted((e["dataset"]["namespace"], e["dataset"]["name"])
+                          for e in lineage["declared"] if "dataset" in e)
+        self.assertEqual(datasets, [("s3://lake", "sales/orders.json"),
+                                    ("s3://lake", "sales/totals.json")])
+        # Changing the dataset is a new plan revision; the old run keeps its name.
+        self.source.write_text(_LOCATED.replace("sales/totals.json", "sales/totals-v2.json"),
+                               encoding="utf-8")
+        local.run(self.source, db, run_id="second")
+        lineage = json.loads(self.cli("catalog", "openlineage-engine", "--db", str(db)))
+        names = {e["run"]["facets"]["parent"]["root"]["run"]["runId"]: e["outputs"][0]["name"]
+                 for e in lineage["events"]
+                 if e["job"]["name"].endswith(".total") and e["eventType"] == "COMPLETE"}
+        self.assertEqual(sorted(names.values()), ["sales/totals-v2.json", "sales/totals.json"])
+        revisions = {e["dataset"]["facets"]["rflow_asset"]["planRevision"]
+                     for e in lineage["declared"] if "dataset" in e}
+        self.assertEqual(len(revisions), 2)
+
+    def cli(self, *argv):
+        out = self.directory / "out.json"
+        with open(out, "w") as stdout, patch.object(sys, "stdout", stdout):
+            saved = os.dup(1)
+            os.dup2(stdout.fileno(), 1)
+            try:
+                code = _local_cli.main(list(argv))
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+        self.assertEqual(code, 0, out.read_text(encoding="utf-8"))
+        return out.read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

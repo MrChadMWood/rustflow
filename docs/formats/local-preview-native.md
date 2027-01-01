@@ -572,8 +572,9 @@ reader of the store.
 | RustFlow run | run ID derived from `ID` and the run ID |
 | Attempt | run ID derived from `ID` and the attempt ID |
 | Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's keyed version ID is its `version` |
-| Bound asset | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
+| Asset of the plan's structure (bound, or produced and declaring a description, owners, tags or dataset) | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
 | Asset materialization | an output of the producing attempt's `COMPLETE`, named by its asset key in the job namespace `rflow://ID` instead of its value dataset (format 212); its value's keyed version ID is its `version` |
+| Asset with a declared `dataset` | every reference above, in the events of the plan revisions that declare it, is named by the declared `namespace` and `name` instead, and the dataset (not a column-lineage source) carries `symlinks` naming the asset key in `rflow://ID` with type `RFLOW_ASSET` |
 
 `DAG` is the registered flow the run was submitted as (`rflow deploy submit
 --flow`), else the module of its plan's code (`fan_in` for `rflow run
@@ -622,6 +623,7 @@ or `observed` (the deployment recorded it).
 | `tags` | described asset dataset | `TagsDatasetFacet` 1-0-0 | declared `tags` (`key`, `value`, or `true` for a key-only tag; `source: declared`) | standard (declared) |
 | `columnLineage` | declared outputs named by a `Uses` | `ColumnLineageDatasetFacet` 1-2-0 | `fields: {}`; `dataset`: one `INDIRECT` entry per column of each role a declared `match`, `filter`, `order` or `group` use names | `declared` (each transformation's `description`) |
 | `rflow_structure` | declared DAG job | `urn:rustflow:openlineage:facet:rflow_structure:1-0-0` (`RflowStructureJobFacet-1-0-0.json`) | `dag`, `dagSource`, `planRevision`, `tasks` in plan order and `edges` (`from`, `to`, `kind: data` or `control`, `parameter`, `slot`, `optional`) | `declared` |
+| `symlinks` | every dataset of an asset that declares its physical `dataset` | `SymlinksDatasetFacet` 1-0-1 | `identifiers`: one `{namespace: "rflow://ID", name: KEY, type: "RFLOW_ASSET"}` | standard (declared) |
 | `rflow_asset` | every asset `DatasetEvent` | `urn:rustflow:openlineage:facet:rflow_asset:1-0-0` (`RflowAssetDatasetFacet-1-0-0.json`) | `asset` key, `planRevision`, `roles` (role to columns, as declared) and `bindings` (`job`, `parameter`, `uses` when stated, `usesOrigin`) | `declared` |
 | `nominalTime` | the DAG run of a run an automation started (START and terminal event) | `NominalTimeRunFacet` 1-0-1 | `nominalStartTime`: the tick's `scheduled_at` or the interval start; `nominalEndTime`: the interval end when the context has one | standard (observed) |
 | `rflow_trigger` | the DAG run of a run an automation started (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_trigger:1-0-0` (`RflowTriggerRunFacet-1-0-0.json`) | `level: observed`, `automation`, `kind` (`schedule`, `sensor`, `condition`, `backfill`, `recovery`), and when the context has them `key`, `upstreamRun` (a run condition's upstream run), `schedule` (the schedule a backfill member follows) and `evaluation` | `observed` |
@@ -672,7 +674,7 @@ and revision, so they replay byte-identically.
 | --- | --- | --- | --- |
 | JobEvent | `DAG` | inputs: the assets its tasks read; outputs: the assets its tasks write | `jobType: DAG`, `rflow_structure`, `documentation` when the module has a docstring |
 | JobEvent | `DAG.TASK`, per task | inputs: the value datasets of its DATA edges (`DAG/PRED/SLOT`) and the assets it reads; outputs: its declared slots (`DAG/TASK/SLOT`; a slot that materializes a declared asset is the asset) and the assets it writes | `jobType: TASK`, `rflow_task` (as on its run events), `documentation` when the function has a docstring; `columnLineage` on outputs as below |
-| DatasetEvent | each bound asset, per revision | none | `rflow_asset`; `documentation`, `ownership` and `tags` for what the asset declares (R32-G07), absent otherwise |
+| DatasetEvent | each asset of the plan's structure (bound, or produced and declaring a description, owners, tags or dataset), per revision; named by its declared `dataset` when it has one | none | `rflow_asset` (`bindings` empty for a produced asset); `documentation`, `ownership` and `tags` for what the asset declares (R32-G07), absent otherwise; `symlinks` with a declared `dataset` |
 
 A binding reads its asset unless its uses say only `write` (a `match` with
 `write` reads the asset it merges into), and writes the asset when they say

@@ -191,6 +191,72 @@ line 3: INVALID_ASSET_METADATA: asset dw:orders: owners entry 1 must be a name o
 These fields describe the asset; they are not a data contract, and RustFlow
 does not generate one from them.
 
+## Name the physical dataset
+
+Lineage names an asset by its key, in the deployment's own namespace
+(`rflow://` and 32 hexadecimal digits). When the asset is a bucket and key,
+a table or a path that other tools also read or write, say which one, so
+their lineage and RustFlow's name the same dataset. The name is the
+OpenLineage identity of the data: a namespace for the storage and a name
+within it. Nothing else changes: RustFlow does not read or write the
+dataset, and your task code still does the I/O.
+
+=== "Python"
+
+    ```python
+    orders = asset(
+        "lake:orders",
+        dataset={"namespace": "s3://sales-lake", "name": "raw/orders.json"},
+    )
+
+
+    @task(assets=["lake:orders"], record_assets=True)
+    def extract_orders():
+        rows = fetch_orders()
+        put_object("sales-lake", "raw/orders.json", rows)
+        return len(rows)
+    ```
+
+=== "YAML"
+
+    ```yaml
+    assets:
+      "lake:orders":
+        dataset: {namespace: "s3://sales-lake", name: raw/orders.json}
+    ```
+
+- `dataset` is optional. When given it has exactly two texts: `namespace`
+  of 1 to 256 bytes and `name` of 1 to 1,024 bytes (an S3 key's bound),
+  without control characters. Use the form of
+  [OpenLineage's naming conventions](https://openlineage.io/docs/spec/naming/)
+  for the storage, such as `s3://BUCKET` with the object key, or
+  `postgres://HOST:PORT` with `DATABASE.SCHEMA.TABLE`.
+- The namespaces `rflow://` and `rflow-value://` are RustFlow's own and are
+  refused.
+- Two assets of one plan cannot name the same dataset; the refusal names
+  both (`INVALID_ASSET_METADATA: assets lake:a and lake:b both name the
+  dataset ...`).
+
+The declaration counts for an asset some task binds or produces
+(`assets=[...]`). The plan records it, so `rflow plan` shows it under the
+asset and declaring or changing it is a new plan revision; like a
+description, it is not a task input and reruns nothing. `rflow inspect` lists
+it with the asset's roles.
+
+`rflow catalog openlineage-engine` and `rflow lineage emit` then name the
+asset by the declared namespace and name wherever it appears: as the
+producing attempt's `COMPLETE` output, as an input of the tasks that read
+it, in the declared task and DAG jobs, and in its one `DatasetEvent` per plan
+revision. Each of those datasets also carries the standard `symlinks` facet
+with one identifier, the asset key in the `rflow://` namespace with type
+`RFLOW_ASSET`, so a lineage consumer can still find the RustFlow asset. An
+asset without a `dataset` keeps its key as its name. The runs of an older
+revision keep the name that revision declared.
+
+A `dataset` is one fixed name per asset. A partitioned asset whose slices are
+separate objects still names one dataset (a prefix, for example); each
+slice's partition is in the `rflow_slices` facet.
+
 ## Reuse one function for several assets
 
 One function can do the same work for several assets: count the keys of
@@ -303,7 +369,7 @@ binds the asset by key and whose code did not change runs its earlier code with
 the new roles. If any other module-level code names the declaration, every task
 of the module runs again.
 
-A description, owners or tags are not task inputs. Changing them in the YAML
+A description, owners, tags or a dataset are not task inputs. Changing them in the YAML
 manifest, a fragment or an assets file runs nothing again. In the Python module
 they are part of the declaration's lines, so the rule above applies to them as
 to roles.
@@ -313,7 +379,7 @@ to roles.
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ASSET_STRUCTURE` | An asset key, role name or column is malformed or over a limit. |
-| `INVALID_ASSET_METADATA` | An asset's `description`, `owners` or `tags` has the wrong shape or is over a limit; the asset and key are named. |
+| `INVALID_ASSET_METADATA` | An asset's `description`, `owners`, `tags` or `dataset` has the wrong shape or is over a limit, or two assets name one dataset; the asset and key are named. |
 | `DUPLICATE_ASSET_STRUCTURE` | One asset is declared in two places; both are named. |
 | `UNKNOWN_BOUND_ASSET` | A parameter is bound to an asset that declares no roles. |
 | `MISSING_STRUCTURAL_ROLE` | A stated use names a role the bound asset does not declare. |
@@ -330,5 +396,6 @@ An asset declares at most 32 roles; a role has 1 to 16 distinct columns of at
 most 256 bytes each, without control characters. A description has at most
 4,096 bytes; an asset has at most 16 owners and 32 tags, each name, key or
 value of at most 256 bytes and each owner type of at most 64 bytes, without
-control characters. A YAML task binds at most 64
+control characters. A dataset namespace has at most 256 bytes and its name at
+most 1,024. A YAML task binds at most 64
 parameters, and a YAML manifest or assets file declares at most 64 assets.

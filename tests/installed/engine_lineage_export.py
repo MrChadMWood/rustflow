@@ -99,6 +99,7 @@ PINNED = {
     "DataQualityAssertionsDatasetFacet-1-0-2.json": "31dfdb8c7a15c9275715712734cba42e922e3a171b609e6935102973a4bb1d90",
     "SchemaDatasetFacet-1-2-0.json": "50236a779aa64baa0bad0055391838bd22fcb36ce667c41d60ada80915e899b6",
     "NominalTimeRunFacet-1-0-1.json": "d9520e5731c7d1d25e1372730859b4efc986a9d4bd2315fe63c946957fe343b6",
+    "SymlinksDatasetFacet-1-0-1.json": "228a565040d359e72dff295373ea2b628684a395075c0bc55b93a2a08acfde34",
 }
 # The RustFlow facet schemas the export names in `_schemaURL`.
 RFLOW_SCHEMAS = ROOT / "schemas" / "openlineage"

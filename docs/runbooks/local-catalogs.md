@@ -87,6 +87,36 @@ supplied, accepted or observed. The identities and the facet table are in
 the repository's `docs/formats/local-preview-native.md` (OpenLineage
 identities and facets).
 
+### What the datasets are
+
+The export names two kinds of dataset, both from what the plan and the
+store record:
+
+- **Values** (`rflow-value://ID`, named `DAG/TASK/SLOT`): what a task
+  returned, passed to the tasks that take it as an input. They exist inside
+  RustFlow's store; no other tool writes them.
+- **Assets** (`rflow://ID`, named by the asset key, such as
+  `lake:orders`): an asset a task records (`assets=[...]`) is the output
+  of that task's `COMPLETE` instead of its value, with the stored value's
+  version and size, and an asset a task reads as a partition input or a
+  consumer is an input. An asset whose declaration names its physical
+  dataset ([Name the physical dataset](asset-roles.md#name-the-physical-dataset))
+  is named by that namespace and name instead, with the asset key in a
+  `symlinks` facet.
+
+A `DatasetEvent` is emitted once per plan revision (in the `declared`
+section) for each asset the plan's structure holds: every asset a task binds
+(`bind=` or an `AssetView` parameter) and every asset a task produces that
+declares a description, owners, tags or its dataset. A value, and an asset a
+task produces without declaring any of these, has no `DatasetEvent`; it
+appears only as an input or output of run and job events.
+
+RustFlow does not observe what task code does. A task body that reads a
+file, writes an S3 object or queries a database reports none of it: the
+export shows the task's values and the assets the plan declares, not the
+I/O inside the function. Declare the physical dataset on the asset to make
+the export name what the task writes.
+
 ### See sources, consumers and imported lineage
 
 An engine export has a **Capture** page with three tabs, read from the rows
@@ -151,11 +181,12 @@ In the export they are the asset's `description`, `owners` and `tags`, and
 its `declared` object, which names the deployment and plan revision and
 keeps each owner's type and each tag's value. `rflow catalog
 openlineage-engine` sends the same fields on the one OpenLineage
-`DatasetEvent` of each bound asset and plan revision (in its `declared`
+`DatasetEvent` of each such asset and plan revision (in its `declared`
 section), as the standard `documentation`, `ownership` and `tags` dataset
 facets beside an `rflow_asset` facet whose `level` is `declared`; a field
 the asset does not declare is absent; the dataset is named by the asset key in the same
-`rflow://ID` namespace as the deployment's jobs. A key-only tag is sent with
+`rflow://ID` namespace as the deployment's jobs, or by its declared physical
+dataset. A key-only tag is sent with
 the value `true`.
 
 ### Choose whether failure messages leave the deployment

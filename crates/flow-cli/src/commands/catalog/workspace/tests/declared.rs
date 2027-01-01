@@ -67,6 +67,7 @@ fn described_run(db: &Path) {
                             value: Some("gold".into()),
                         },
                     ],
+                    dataset: None,
                 },
             ),
             (

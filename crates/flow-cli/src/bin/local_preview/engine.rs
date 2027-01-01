@@ -730,14 +730,32 @@ pub fn structure(plan: &Plan) -> flow_engine::plan::Structure {
             }
         }
     }
+    // A produced asset that says what it is (a description, owners, tags or
+    // its physical dataset) keeps that in the plan too.
+    for task in &plan.tasks {
+        for key in &task.assets {
+            if let Some(asset) = plan.assets.get(key).filter(|a| a.is_described()) {
+                structure.assets.insert(key.clone(), asset.clone());
+            }
+        }
+    }
     structure
 }
 
 /// Every structure refusal of a plan: each declared asset, bound or not,
 /// and each binding, and a bound parameter that is also a data input.
 pub fn structure_refusals(plan: &Plan) -> Vec<flow_engine::structure::Refusal> {
-    use flow_engine::structure::{Refusal, asset_problem, metadata_problem, validate};
+    use flow_engine::structure::{
+        Refusal, asset_problem, dataset_conflict, metadata_problem, validate,
+    };
     let mut found: Vec<Refusal> = Vec::new();
+    if let Some(message) = dataset_conflict(&plan.assets) {
+        found.push(Refusal {
+            code: "INVALID_ASSET_METADATA",
+            task: None,
+            message,
+        });
+    }
     for (key, asset) in &plan.assets {
         for (code, problem) in [
             ("INVALID_ASSET_STRUCTURE", asset_problem(key, asset)),
@@ -780,7 +798,8 @@ pub fn structure_refusals(plan: &Plan) -> Vec<flow_engine::structure::Refusal> {
 }
 
 /// The structure of a stored plan revision for `inspect`: per asset, its
-/// roles and the parameters bound to it. `None` when it declares none.
+/// roles, the parameters bound to it and, when declared, its physical
+/// `dataset`. `None` when it declares none.
 pub fn structure_json(structure: &flow_engine::plan::Structure) -> Option<Value> {
     if structure.is_empty() {
         return None;
@@ -807,7 +826,11 @@ pub fn structure_json(structure: &flow_engine::plan::Structure) -> Option<Value>
                     })
             })
             .collect();
-        assets.insert(key.clone(), json!({"roles": asset.roles, "bound": bound}));
+        let mut entry = json!({"roles": asset.roles, "bound": bound});
+        if let Some(dataset) = &asset.dataset {
+            entry["dataset"] = json!(dataset);
+        }
+        assets.insert(key.clone(), entry);
     }
     Some(Value::Object(assets))
 }

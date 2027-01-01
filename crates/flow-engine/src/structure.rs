@@ -9,11 +9,16 @@
 //! stores both with the plan revision and checks them; it never reads data.
 //!
 //! An asset may also say, optionally, what it is and who owns it: a
-//! `description`, `owners` and `tags`. They are descriptive only: nothing
-//! is scheduled, checked or recomputed from them, and a task's definition
-//! covers its bound assets' roles, not these fields. Each is absent from the
-//! stored document unless declared, so a plan without them keeps its
-//! revision.
+//! `description`, `owners` and `tags`, and which physical dataset it is, a
+//! `dataset` (an OpenLineage namespace and name, such as a bucket and key,
+//! that the task code does not otherwise state). They are descriptive only:
+//! nothing is scheduled, checked or recomputed from them, and a task's
+//! definition covers its bound assets' roles, not these fields. Each is
+//! absent from the stored document unless declared, so a plan without them
+//! keeps its revision; declaring or changing one is a new revision.
+//!
+//! The structure holds every asset some task binds, and every asset some
+//! task produces that declares one of these fields.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -42,6 +47,13 @@ pub const MAX_TAGS: usize = 32;
 pub const MAX_LABEL_BYTES: usize = 256;
 /// Longest owner type, in bytes.
 pub const MAX_OWNER_TYPE_BYTES: usize = 64;
+/// Longest physical dataset namespace, in bytes.
+pub const MAX_DATASET_NAMESPACE_BYTES: usize = 256;
+/// Longest physical dataset name, in bytes (an S3 object key's bound).
+pub const MAX_DATASET_NAME_BYTES: usize = 1024;
+/// Namespaces the OpenLineage export gives RustFlow's own jobs, values and
+/// assets: a declared dataset never names one.
+pub const RESERVED_DATASET_NAMESPACES: [&str; 2] = ["rflow://", "rflow-value://"];
 
 /// The roles of one asset: role name to its columns, in declared order;
 /// and what the asset is and who owns it, when declared.
@@ -58,13 +70,29 @@ pub struct AssetStructure {
     /// Labels of the asset, in declared order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<AssetTag>,
+    /// The physical dataset the asset is, as its author names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<PhysicalDataset>,
 }
 
 impl AssetStructure {
     /// Whether any descriptive field is declared.
     pub fn is_described(&self) -> bool {
-        self.description.is_some() || !self.owners.is_empty() || !self.tags.is_empty()
+        self.description.is_some()
+            || !self.owners.is_empty()
+            || !self.tags.is_empty()
+            || self.dataset.is_some()
     }
+}
+
+/// The physical dataset an asset is, as OpenLineage identifies datasets: a
+/// namespace (`s3://bucket`, `postgres://host:5432`) and a name within it
+/// (`orders/2026/part-0.parquet`, `db.schema.table`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicalDataset {
+    pub namespace: String,
+    pub name: String,
 }
 
 /// One owner of an asset, as in the OpenLineage ownership facet: a name
@@ -234,7 +262,7 @@ fn label(text: &str, bytes: usize) -> bool {
     !text.trim().is_empty() && text.len() <= bytes && !text.chars().any(char::is_control)
 }
 
-/// Why one asset's declared description, owners or tags are not valid, if
+/// Why one asset's declared description, owners, tags or dataset are not valid, if
 /// they are not. The sentence names the asset and the key.
 pub fn metadata_problem(key: &str, structure: &AssetStructure) -> Option<String> {
     if let Some(description) = &structure.description
@@ -297,6 +325,49 @@ pub fn metadata_problem(key: &str, structure: &AssetStructure) -> Option<String>
             return Some(format!("asset {key}: tags names {:?} twice", tag.key));
         }
     }
+    if let Some(dataset) = &structure.dataset {
+        if !label(&dataset.namespace, MAX_DATASET_NAMESPACE_BYTES)
+            || !label(&dataset.name, MAX_DATASET_NAME_BYTES)
+        {
+            return Some(format!(
+                "asset {key}: dataset needs a namespace of 1 to {MAX_DATASET_NAMESPACE_BYTES} \
+                 bytes and a name of 1 to {MAX_DATASET_NAME_BYTES} bytes, without control \
+                 characters"
+            ));
+        }
+        if RESERVED_DATASET_NAMESPACES
+            .iter()
+            .any(|reserved| dataset.namespace.starts_with(reserved))
+        {
+            return Some(format!(
+                "asset {key}: dataset namespace {:?} is RustFlow's own; name the physical \
+                 dataset's namespace",
+                dataset.namespace
+            ));
+        }
+    }
+    None
+}
+
+/// Why two assets of one plan name the same physical dataset, if some do:
+/// lineage would merge two assets into one dataset. The sentence names
+/// the first pair in key order.
+pub fn dataset_conflict<'a>(
+    assets: impl IntoIterator<Item = (&'a String, &'a AssetStructure)>,
+) -> Option<String> {
+    let mut seen: BTreeMap<&PhysicalDataset, &str> = BTreeMap::new();
+    for (key, asset) in assets {
+        let Some(dataset) = &asset.dataset else {
+            continue;
+        };
+        if let Some(first) = seen.insert(dataset, key) {
+            return Some(format!(
+                "assets {first} and {key} both name the dataset {:?} in namespace {:?}; \
+                 each physical dataset is one asset",
+                dataset.name, dataset.namespace
+            ));
+        }
+    }
     None
 }
 
@@ -313,6 +384,9 @@ pub fn validate<'a>(
         if let Some(problem) = metadata_problem(key, asset) {
             found.push(refusal("INVALID_ASSET_METADATA", None, problem));
         }
+    }
+    if let Some(problem) = dataset_conflict(&structure.assets) {
+        found.push(refusal("INVALID_ASSET_METADATA", None, problem));
     }
     let tasks: std::collections::BTreeSet<&str> = tasks.into_iter().collect();
     for (task, bindings) in &structure.bindings {
@@ -565,5 +639,74 @@ mod tests {
         };
         assert_eq!(codes(&structure), ["INVALID_ASSET_METADATA"]);
         assert!(serde_json::from_str::<AssetStructure>(r#"{"roles":{},"owner":"x"}"#).is_err());
+    }
+
+    fn located(namespace: &str, name: &str) -> AssetStructure {
+        AssetStructure {
+            dataset: Some(PhysicalDataset {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
+            }),
+            ..AssetStructure::default()
+        }
+    }
+
+    #[test]
+    fn a_declared_dataset_is_stored_as_written_and_checked() {
+        let asset = located("s3://lake", "orders/part-0.json");
+        assert!(asset.is_described());
+        assert_eq!(
+            serde_json::to_string(&asset).unwrap(),
+            r#"{"roles":{},"dataset":{"namespace":"s3://lake","name":"orders/part-0.json"}}"#
+        );
+        assert_eq!(metadata_problem("dw:x", &asset), None);
+        let long = "k".repeat(MAX_DATASET_NAME_BYTES);
+        assert_eq!(metadata_problem("dw:x", &located("s3://lake", &long)), None);
+        for (namespace, name) in [
+            ("", "a"),
+            (" ", "a"),
+            ("s3://lake", ""),
+            ("s3://lake", "a\nb"),
+            ("s3://lake", &format!("{long}k")),
+            (&"n".repeat(MAX_DATASET_NAMESPACE_BYTES + 1), "a"),
+        ] {
+            let problem = metadata_problem("dw:x", &located(namespace, name)).unwrap();
+            assert!(
+                problem.starts_with("asset dw:x: dataset needs"),
+                "{problem}"
+            );
+        }
+        for reserved in ["rflow://0123", "rflow-value://0123"] {
+            let problem = metadata_problem("dw:x", &located(reserved, "a")).unwrap();
+            assert!(problem.contains("RustFlow's own"), "{problem}");
+        }
+        assert!(
+            serde_json::from_str::<AssetStructure>(
+                r#"{"roles":{},"dataset":{"namespace":"s3://a","name":"b","kind":"x"}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn two_assets_naming_one_dataset_are_refused() {
+        let structure = Structure {
+            assets: BTreeMap::from([
+                ("dw:a".to_owned(), located("s3://lake", "orders")),
+                ("dw:b".to_owned(), located("s3://lake", "orders")),
+                ("dw:c".to_owned(), located("s3://other", "orders")),
+            ]),
+            bindings: BTreeMap::new(),
+        };
+        let found = validate(&structure, []);
+        assert_eq!(codes(&structure), ["INVALID_ASSET_METADATA"]);
+        assert!(
+            found[0]
+                .message
+                .starts_with("assets dw:a and dw:b both name")
+        );
+        let mut distinct = structure.clone();
+        distinct.assets.remove("dw:b");
+        assert!(codes(&distinct).is_empty());
     }
 }

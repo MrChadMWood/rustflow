@@ -53,6 +53,25 @@ revision) and are not task inputs: they never change a task's definition
 digest and are not delivered in the view. The catalog and lineage export them
 as declared ([read model](../formats/read-model-v2.md#declared-asset-fields)).
 
+A declaration may also name the asset's physical dataset, `dataset:
+{namespace, name}` (decision D8; [Name the physical
+dataset](../runbooks/asset-roles.md#name-the-physical-dataset)): the
+OpenLineage identity of the bucket and key, table or path the task writes,
+which the task code does not otherwise state. It is stored like the
+descriptive fields, so declaring or changing it is a new plan revision without
+changing any task's definition digest. Lineage then names the asset by it,
+with the asset key kept as a `symlinks` identifier, as the review's mapping
+of native logical assets to physical OpenLineage identities asks
+(`r3.2/OPENLINEAGE-TRANSFORMS.md`, `r3.2/REVISED-PLAN.md` on namespaced
+identity and explicit aliases). Two assets of one plan cannot name the same
+dataset (`INVALID_ASSET_METADATA`), so lineage never merges two assets into
+one dataset; the namespaces `rflow://` and `rflow-value://` are RustFlow's own
+and refused.
+
+A plan's `structure.assets` holds every asset some task binds and every asset
+some task produces (`assets=[...]`) that declares a description, owners, tags
+or dataset; an asset neither bound nor produced does not enter the plan.
+
 ## Checks
 
 The SDK checks at authoring time at the author's line; the native plan
@@ -61,7 +80,7 @@ validation in `flow-engine` is the authority for plan check, submit and run.
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ASSET_STRUCTURE` | Malformed key, role or column, or a limit exceeded |
-| `INVALID_ASSET_METADATA` | Malformed `description`, `owners` or `tags`, naming the asset and key |
+| `INVALID_ASSET_METADATA` | Malformed `description`, `owners`, `tags` or `dataset`, naming the asset and key, or two assets naming one dataset |
 | `DUPLICATE_ASSET_STRUCTURE` | One asset declared in two places |
 | `UNKNOWN_BOUND_ASSET` | A binding names an asset without declared roles |
 | `MISSING_STRUCTURAL_ROLE` | A stated use names a role the asset does not declare |

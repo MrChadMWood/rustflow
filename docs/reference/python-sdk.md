@@ -481,6 +481,7 @@ def asset(
     description: str | None = None,
     owners: Sequence[Union[str, Mapping[str, str]]] | None = None,
     tags: Sequence[Union[str, Mapping[str, str]]] | None = None,
+    dataset: Mapping[str, str] | None = None,
     order: Union[bool, Mapping[str, object], None] = None,
     partitions=None,
     start: str | None = None,
@@ -503,6 +504,11 @@ and lineage exports them as declared. An owner is a name such as
 tag is a key such as `"pii"` or a pair such as `{"tier": "gold"}`.
 An omitted field is absent everywhere. The view a task receives holds
 the key and roles only.
+
+`dataset` names the physical dataset the asset is, as OpenLineage
+identifies datasets: `{"namespace": "s3://lake", "name": "orders/part-0.json"}`. Lineage then names the asset by it (with the
+asset key as a symlink), and the plan records it, so changing it is a
+new plan revision. Two assets of one plan cannot name the same dataset.
 
 `order=True` (or an `order` mapping, as `@task(order=...)` takes)
 makes every task that produces this asset (`assets=[key]`) ordered on

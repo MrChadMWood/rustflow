@@ -18,6 +18,9 @@
 //! `dataQualityAssertions` (`success` is `false` for a failed check; a
 //! check that was not evaluated, `error` or `not_run`, has no assertion).
 //! An asset a task only binds (structural columns) is never an output.
+//! An asset whose declaration names its physical dataset is that dataset
+//! instead, in every event of the plan revisions that declare it, with the
+//! asset key as a `symlinks` identifier ([`physical`]).
 //!
 //! An output whose value the worker observed when it encoded it
 //! ([`flow_engine::observed`]) also carries what was observed:
@@ -87,6 +90,7 @@ use serde_json::{Map, Value, json};
 
 mod consumed;
 mod declared;
+mod physical;
 mod slices;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
@@ -271,8 +275,9 @@ impl Namespace {
         format!("rflow-value://{}", self.id)
     }
 
-    /// The namespace of bound assets, named by their asset key: the job
-    /// namespace (OpenLineage identifies jobs and datasets separately).
+    /// The namespace of assets, named by their asset key: the job namespace
+    /// (OpenLineage identifies jobs and datasets separately). An asset that
+    /// declares its physical dataset is named by it instead ([`physical`]).
     pub(crate) fn assets(&self) -> String {
         self.jobs()
     }
@@ -701,6 +706,8 @@ pub(crate) fn events(
     let ns = Namespace::of(snapshot);
     let namespace = ns.jobs();
     let datasets = ns.values();
+    let assets = ns.assets();
+    let plans = plan_facts::plans(snapshot)?;
     let mut out: Vec<Pending> = Vec::new();
     for (r, started) in snapshot
         .runs
@@ -724,6 +731,11 @@ pub(crate) fn events(
             .iter()
             .filter(|i| i.id.run == r.run)
             .collect();
+        // The physical datasets the run's plan revision declares.
+        let physical = plans
+            .get(r.revision.as_str())
+            .map(physical::of)
+            .unwrap_or_default();
         let event = |kind: &str,
                      at: i64,
                      run: Value,
@@ -738,6 +750,7 @@ pub(crate) fn events(
             if !io.1.is_null() {
                 e["outputs"] = io.1;
             }
+            physical::rename(&mut e, &assets, &physical);
             Ok(e)
         };
         let none = || (Value::Null, Value::Null);
