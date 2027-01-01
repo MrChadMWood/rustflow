@@ -2830,6 +2830,15 @@ impl<S: Store> Engine<S> {
         Ok(out)
     }
 
+    /// Why the ready tasks of `run` (its first page) wait now, as
+    /// `run_waits` answers for `rflow schedules show`: for the run
+    /// `rflow run --target` leaves active. Read-only; nothing is parked.
+    pub fn task_waits(&mut self, run: &str) -> Result<Vec<TaskWait>> {
+        require(valid_key(run))?;
+        let mut tx = self.store.begin(Intent::Read)?;
+        Self::run_waits(&mut tx, run)
+    }
+
     /// Each task of `run` that a claim would leave waiting for a named
     /// limit now, by task: [`Wait::Limit`] with the limit and its holders,
     /// [`Wait::LimitRate`] with the time or [`Wait::LimitPaused`].
@@ -2945,13 +2954,34 @@ impl<S: Store> Engine<S> {
             self.limits.port_slices,
         )
         .map_err(pin_error)?;
-        Ok(
+        // A subsettable producer of a selected asset produces only the
+        // selected keys it declares, as the run narrows its invocation.
+        let narrowed = match request.selected() {
+            Ok(Some(select)) => link::narrowed(plan, &select),
+            _ => BTreeMap::new(),
+        };
+        let planned =
             partition::plan_tasks(&mut tx, plan, &pins, &skipped, self.limits.port_slices)
-                .map_err(pin_error)?
-                .into_iter()
-                .map(|(task, found)| (task, found.slices))
-                .collect(),
-        )
+                .map_err(pin_error)?;
+        let mut out = BTreeMap::new();
+        for (task, found) in planned {
+            let slices = match narrowed.get(&task) {
+                Some(keys) => {
+                    let outputs: Vec<&str> = keys.iter().map(String::as_str).collect();
+                    partition::narrowed_slices(
+                        &mut tx,
+                        &found,
+                        &outputs,
+                        &pins,
+                        self.limits.port_slices,
+                    )
+                    .map_err(pin_error)?
+                }
+                None => found.slices,
+            };
+            out.insert(task, slices);
+        }
+        Ok(out)
     }
 
     /// The resolved selection of `run` for any of its tasks: each domain

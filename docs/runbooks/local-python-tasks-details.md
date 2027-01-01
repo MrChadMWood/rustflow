@@ -34,8 +34,9 @@ The exact shape is in the repository's `docs/formats/local-preview-native.md`.
 Plans that use a feature the execution engine does not run yet (assets, once and others) keep the earlier report, whose tasks have a
 `status` (`succeeded`, `failed`, `blocked`, `pending`, or `held`).
 
-`rflow run` and `rflow resume` exit `0` when every task succeeded, `1` when the
-completed report has a task that did not, and `2` for rejected input or a
+`rflow run` and `rflow resume` exit `0` when the run succeeded (a skipped
+task or a failed hook does not fail it), `1` when the run did not, and `2`
+for rejected input or a
 runtime error. `rflow inspect` exits `0` on a successful read even if a task
 failed. An exception fails the task without accepting a value or exposing the
 raw exception text or task output in the report. Its dependents are

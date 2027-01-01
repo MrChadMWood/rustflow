@@ -8,9 +8,15 @@ output.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | Every task of the run succeeded. |
+| `0` | The run's state is `succeeded`: every task finished and none failed. |
 | `1` | The run did not succeed: a task failed, is held, was cancelled, or is still pending because the command was told to stop early. |
 | `2` | The command was refused, or its arguments were wrong. Nothing was started, and standard error names a diagnostic code. |
+
+The status follows the run's state, as `rflow run --target` does. A task
+that was skipped does not fail the run: a hook that did not apply, a task
+whose gate skips it (`"otherwise": "skip"`), a task the `--asset` selection
+leaves out, and a consumer with nothing pending. A hook that failed does
+not fail the run either, unless a task runs after it.
 
 ## `rflow run --target T [FLOW]`
 
@@ -19,7 +25,7 @@ its worker ran.
 
 | Exit | Code on standard error | Meaning |
 | --- | --- | --- |
-| `0` | | Each run succeeded or is still active, or there was nothing to do. |
+| `0` | | Each run succeeded or is still active, or there was nothing to do. A run left active because a task waits for its gate, such as an ordered task waiting for the position before, is named on standard error with why it waits. |
 | `1` | `RUN_FAILED` | A run failed. |
 | `2` | a diagnostic code, such as `PROJECT_NOT_APPLIED` | A usage error or a refusal. Nothing was started. |
 | `3` | `RUN_LIMIT_REACHED` | The flow already has as many active runs as it allows, and nothing was started; or the worker was stopped by a second signal. |

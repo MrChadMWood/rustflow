@@ -22,7 +22,11 @@ a task depends on the hook.
   last attempt, and a sibling's definitive failure picks the failure hook;
 - ``gated``: a task after a failing hook is ``upstream_failed``, which fails
   the run;
-- ``assets``: hooks run beside a task that declares assets.
+- ``assets``: hooks run beside a task that declares assets, in Python and
+  (on SQLite) the same plan in YAML;
+- ``objects``: hooks run beside a task with ``output_codec``: its success
+  runs the success hook and its failure the failure hook, in Python and
+  (on SQLite) in YAML.
 """
 
 import argparse
@@ -208,8 +212,8 @@ def check_gated(journey, postgres):
     }, f"gated: {report}")
 
 
-def check_assets(journey, postgres):
-    graph = Graph(journey, postgres, "assets")
+def check_assets(journey, postgres, yaml=False):
+    graph = Graph(journey, postgres, "assets_yaml" if yaml else "assets", yaml=yaml)
     graph.task("load", "return 1", assets=["hooks:loaded"])
     graph.task("loaded", "return 2", after=["load"], trigger_rule="on_success")
     graph.task("alert", after=["load"], trigger_rule="on_failure")
@@ -218,14 +222,36 @@ def check_assets(journey, postgres):
     require(report["state"] == "succeeded" and states(report) == {
         "load": ("succeeded", None), "loaded": ("succeeded", 2),
         "alert": ("skipped", None),
-    }, f"assets: {report}")
+    }, f"{graph.name}: {report}")
+
+
+def check_objects(journey, postgres, yaml=False):
+    for fails in (False, True):
+        name = ("objects_failed" if fails else "objects") + ("_yaml" if yaml else "")
+        graph = Graph(journey, postgres, name, yaml=yaml)
+        graph.task("load", 'raise ValueError("load failed")' if fails else 'return {"n": 1}',
+                   output_codec="json")
+        graph.task("loaded", "return 2", after=["load"], trigger_rule="on_success")
+        graph.task("alert", "return 3", after=["load"], trigger_rule="on_failure")
+        graph.write()
+        report = graph.run(code=1 if fails else 0)
+        expected = ({"load": ("failed", None), "loaded": ("skipped", None),
+                     "alert": ("succeeded", 3)} if fails else
+                    {"load": ("succeeded", {"n": 1}), "loaded": ("succeeded", 2),
+                     "alert": ("skipped", None)})
+        require(report["route"] == "engine"
+                and report["state"] == ("failed" if fails else "succeeded")
+                and states(report) == expected, f"{graph.name}: {report}")
 
 
 def cases(postgres):
     yield check_success
     if not postgres:
         yield lambda journey, postgres: check_success(journey, postgres, yaml=True)
-    yield from (check_failure, check_retry, check_gated, check_assets)
+    yield from (check_failure, check_retry, check_gated, check_assets, check_objects)
+    if not postgres:
+        yield lambda journey, postgres: check_assets(journey, postgres, yaml=True)
+        yield lambda journey, postgres: check_objects(journey, postgres, yaml=True)
 
 
 def main():

@@ -2617,6 +2617,39 @@ fn a_partitioned_plan_lowers_selects_and_dry_runs() {
     assert!(refused.contains("has none"), "{refused}");
 }
 
+/// A dry run of an `--asset` selection shows a subsettable producer with
+/// only the selected keys it declares, as the run narrows its invocation;
+/// an unselected producer is `not_selected`.
+#[test]
+fn a_dry_run_narrows_a_subsettable_producer_to_the_selected_keys() {
+    let raw = format!(
+        r#"{{"version":1,"source":{},"tasks":[{},{}],"partitions":{{"ports":{{"regions":{{"inputs":[{{"parameter":"totals","asset":"shop:totals"}}]}}}}}}}}"#,
+        serde_json::to_string(SOURCE).unwrap(),
+        r#"{"name":"load","inputs":{},"assets":["shop:totals"],"record_assets":true}"#,
+        r#"{"name":"regions","inputs":{},"assets":["shop:eu","shop:us"],"subsettable":true,"record_assets":true}"#,
+    );
+    let scratch = Scratch::new("narrowed-dry-run");
+    let db = scratch.db();
+    let mut words = RUN.to_vec();
+    words.extend(["--asset", "shop:eu", "--dry-run"]);
+    let (shown, code) = reply(dispatch(args(&words, &db), raw.as_bytes(), None));
+    assert_eq!(code, 0);
+    assert_eq!(shown["assets"], json!({"regions": ["shop:eu"]}));
+    assert_eq!(shown["not_selected"], json!(["load"]));
+    let outputs: Vec<&str> = shown["tasks"]["regions"]["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|port| port["asset"].as_str().unwrap())
+        .collect();
+    assert_eq!(outputs, ["shop:eu"]);
+    assert_eq!(
+        shown["tasks"]["regions"]["inputs"][0]["asset"],
+        "shop:totals"
+    );
+    assert!(!db.exists());
+}
+
 /// Every asset declaration records on the engine, without `record_assets`:
 /// a plain declaration, a subsettable task (optional slots) and a yielding
 /// body are admitted and lowered. A run's `--asset` selection (the run

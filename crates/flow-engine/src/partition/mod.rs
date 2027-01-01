@@ -1061,6 +1061,28 @@ pub fn plan_tasks<T: Tx + ?Sized>(
     planned
 }
 
+/// The slices of a planned task that produces only `outputs` of its
+/// declared assets (a subsettable producer a selection narrows): as the
+/// run computes them from the narrowed invocation
+/// (`completion::stored`).
+pub fn narrowed_slices<T: Tx + ?Sized>(
+    tx: &mut T,
+    planned: &Planned,
+    outputs: &[&str],
+    pins: &Pins,
+    limit: usize,
+) -> Result<TaskSlices, PinError> {
+    let membership = StoreMembership::new(tx, &pins.revisions);
+    let slices = task_slices(outputs, &planned.partitions, pins, &membership, limit);
+    if let Some(error) = membership.finish() {
+        return Err(error.into());
+    }
+    slices.map_err(|why| match why {
+        slices::Error::Diagnostic(why) => PinError::Invalid(vec![diagnostic(None, why)]),
+        slices::Error::Membership(why) => PinError::Store(StoreError::Corrupt(why)),
+    })
+}
+
 fn plan_with(
     plan: &PlanSpec,
     pins: &Pins,

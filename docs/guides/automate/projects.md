@@ -133,6 +133,15 @@ file, or install it as a package on every worker (`pip install -e .`) and
 import it by name. An installed module is read live, so pin its version on
 shared workers.
 
+For the same reason a flow's `__file__` names the stored copy a worker
+imports, in a directory of the worker's own, and not `flows/orders.py`: a
+path built from it does not reach the project's files. A relative path a
+task opens is relative to the worker's working directory, which for
+`rflow run --target` is the directory you ran the command from. Give a task
+the location of the files it reads instead: an absolute path, or a run
+parameter (`--param data=/srv/shop/data`, read with
+`run_context().params`; see [Read run parameters](../author/run-context.md)).
+
 Python files under `flows/` without tasks are skipped. A YAML file with
 `dag_id` and `producers` is a flow named by its `dag_id`; see
 [Author a DAG in YAML](../author/yaml.md).

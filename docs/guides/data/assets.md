@@ -79,8 +79,14 @@ rflow materialize orders.py --db orders.sqlite --asset shop:eu --dry-run
 ```
 
 ```json title="Output"
-{"dry_run": true, "assets": {"regions": ["shop:eu"]}, "not_selected": ["load", "read_orders"]}
+{"dry_run": true, "assets": {"regions": ["shop:eu"]}, "not_selected": ["load", "read_orders"],
+ "tasks": {"regions": {"outputs": [{"asset": "shop:eu", "states": {"required": 1}}],
+                       "inputs": [{"asset": "shop:totals", "parameter": "totals"}]}}}
 ```
+
+`assets` names what each task would record. `tasks` lists the asset
+inputs and outputs of the tasks that would run: `regions` would write only
+`shop:eu`, and reads `shop:totals`.
 
 ```sh
 rflow materialize orders.py --db orders.sqlite --asset shop:eu

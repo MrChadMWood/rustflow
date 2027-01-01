@@ -379,12 +379,15 @@ work in this run across all its dispatches, such as an idempotency key
 for an external system.
 
 Every other attribute is one field of the run's stored context,
-read-only, or `None` when the context does not hold it:
+read-only, with the JSON type the context stores it as, or `None`
+when the context does not hold it:
 `automation` (the
 automation's name), `kind` (`"schedule"`, `"sensor"`,
 `"condition"` or `"backfill"`), `key` (the request key, such as a
 tick instant or a backfill member), `scheduled_at` and `interval`
-(`{"start", "end"}`) for a schedule tick, `upstream`
+(`{"start", "end"}`) for a schedule tick, each instant a UTC string such
+as `"2026-12-03T00:00:00Z"` (`datetime.fromisoformat` reads it as a
+timezone-aware `datetime`), `upstream`
 (`{"flow", "run", "outcome"}`) for a run condition, `params` (a
 mapping: `--param` values of a manual run, a sensor's or backfill's
 parameters), `partitions` (the run's partition request as submitted,

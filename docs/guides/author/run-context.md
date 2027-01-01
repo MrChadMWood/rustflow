@@ -71,7 +71,11 @@ rflow deploy submit --flow orders --run-id orders-2026-12-26 --param day=2026-12
 | `partitions` | the partition request as submitted; see [Partition assets](../data/partitions.md) |
 
 A field the context does not hold is `None`, and in a run with no context
-`as_dict()` is `{}`. A run started without `--param` reads
+`as_dict()` is `{}`. Each field has the JSON type the run stores, the same
+value `as_dict()` returns: `scheduled_at` and the `interval` bounds are UTC
+instants as strings, such as `"2026-12-03T00:00:00Z"`, and
+`datetime.fromisoformat(ctx.scheduled_at)` makes a timezone-aware
+`datetime` of one. A run started without `--param` reads
 `context.params` as `None`, which the example turns into `"today"`.
 `(run, task)` names the task's work in this run across all its attempts,
 which makes a good idempotency key for an outside system.

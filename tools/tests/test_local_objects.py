@@ -189,10 +189,11 @@ class ObjectTests(unittest.TestCase):
             self.source.write_text(_SOURCE.replace("@task\ndef scalar", "@task(assets=['ns:a'])\ndef scalar"))
             with self.assertRaises(Admitted):
                 local.run(self.source, self.db, artifact_root=self.root)
+            # A hook follows a managed-object task on the execution engine.
             self.source.write_text(_SOURCE.replace(
                 "@task\ndef scalar", "@task(after=['root'], trigger_rule='on_failure')\ndef scalar",
             ))
-            with self.assertRaisesRegex(ValueError, "only the all_done trigger rule"):
+            with self.assertRaises(Admitted):
                 local.run(self.source, self.db, artifact_root=self.root)
             # An unconfigured graph pins all_done joins and cutoffs (with
             # bounded attempts, on an artifact root or a PostgreSQL object
