@@ -150,14 +150,16 @@ across fragments, is refused with `DUPLICATE_ASSET_STRUCTURE`.
 
 | Limit | Value | Refused with |
 | --- | --- | --- |
-| File size | 64 KiB | an error naming the limit |
+| File size | 64 KiB | `YAML_TOO_LARGE`, naming the file and its size |
 | Nesting depth | 16 | `RESOURCE_LIMIT` |
 | Producers | 64 | `RESOURCE_LIMIT` |
 | Inputs per producer | 64 | `RESOURCE_LIMIT` |
 | Fragments | 64 | `RESOURCE_LIMIT` |
 | Assets in `assets` | 64 | `RESOURCE_LIMIT` |
 
-A Python file has the larger plan limits of [Limits](limits.md).
+`rflow limits native` prints the first four as `yaml_source_bytes`,
+`yaml_nesting_depth`, `yaml_producers` and `yaml_producer_inputs`; see
+[Limits](limits.md). A Python file has the larger plan limits listed there.
 
 ## Refused combinations in one file
 

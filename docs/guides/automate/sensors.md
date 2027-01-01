@@ -34,8 +34,8 @@ rflow project flows
 ```
 
 ```text title="Output"
-inbox.new_files	sensor	flows/inbox.py	1 tasks
-load	python	flows/load.py	1 tasks
+inbox.new_files	sensor	flows/inbox.py	1 task
+load	python	flows/load.py	1 task
 ```
 
 Apply the project and run the target's one command. A new sensor is due at

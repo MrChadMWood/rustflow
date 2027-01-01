@@ -167,7 +167,7 @@ next = "Rerun the run with the edited file: `rflow rerun FILE --db DB --parent R
 
 [codes.ENGINE_REPLY_UNDELIVERED]
 section = "runs"
-when = "The operation was committed, but its reply could not be written to standard output."
+when = "The operation was committed, but its reply could not be written to standard output. A reader that closed the pipe, as `head` does, is not this error: the command then ends quietly with status 141."
 next = "Inspect the run for what was recorded; do not assume that the operation failed."
 
 [codes.ENGINE_ASSET_INVALID]
@@ -1041,6 +1041,11 @@ when = "`rflow consumers reprocess` while a run's task holds versions it was giv
 next = "Let the task finish (or resolve its hold with `rflow recovery`), then reprocess."
 
 # Limits, policies and maintenance
+
+[codes.YAML_TOO_LARGE]
+section = "operations"
+when = "A YAML DAG file (`--yaml`) or an assets file (`--assets`) is larger than `yaml_source_bytes` in `rflow limits native`, 64 KiB. The message names the file, its size and the limit."
+next = "Split the flow into smaller flows, each with its own YAML file, or declare it in Python, whose plan source may be up to `plan_source_bytes`."
 
 [codes.LIMIT_INVALID]
 section = "operations"

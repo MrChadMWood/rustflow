@@ -200,6 +200,19 @@ class SqliteSensors(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertNotIn("next ticks", text)
 
+    def test_project_flows_counts_each_flows_tasks(self):
+        project = _project_dir(self)
+        (project / "flows" / "pair.py").write_text(
+            _FLOW + "@task(after=['a'])\ndef b(): return 2\n", encoding="utf-8")
+        code, text, err = self.cli("project", "flows", "--project", str(project))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(text.splitlines(), [
+            "inbox.idle\tsensor\tflows/inbox.py\t1 task",
+            "inbox.watch\tsensor\tflows/inbox.py\t1 task",
+            "orders\tpython\tflows/orders.py\t1 task",
+            "pair\tpython\tflows/pair.py\t2 tasks",
+        ])
+
     def test_apply_list_show_pause_reset_dry_run_and_refusal(self):
         project = _project_dir(self)
         where = ("--target", "lite", "--project", str(project))

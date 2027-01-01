@@ -107,6 +107,12 @@ class LocalTaskList(unittest.TestCase):
         ])
         self.assert_untouched()
 
+    def test_summary_counts_one_task_in_the_singular(self):
+        self.source.write_text("from rflow.local import task\n@task\ndef only(): return 1\n",
+                               encoding="utf-8")
+        result = self.cli("list")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "DAG: 1 task\n  only\n", ""))
+
     def test_invalid_and_unsupported_source_keeps_plan_refusal_without_partial_output(self):
         cases = (
             (self.definition.replace('after=["source_a"]', 'after=["unknown"]'), "unknown upstream"),

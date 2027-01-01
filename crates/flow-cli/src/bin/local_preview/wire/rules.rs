@@ -2627,6 +2627,10 @@ pub fn static_limits() -> std::collections::BTreeMap<&'static str, usize> {
         ("task_predecessors", TASK_PREDECESSORS),
         ("task_resources", TASK_RESOURCES),
         ("wire_bytes", super::WIRE_BYTES),
+        ("yaml_nesting_depth", flow_frontends::YAML_NESTING_DEPTH),
+        ("yaml_producer_inputs", flow_frontends::YAML_PRODUCER_INPUTS),
+        ("yaml_producers", flow_frontends::YAML_PRODUCERS),
+        ("yaml_source_bytes", flow_frontends::YAML_SOURCE_BYTES),
     ]
     .into_iter()
     .collect()

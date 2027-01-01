@@ -148,10 +148,15 @@ _LIMITS = {
     "task_predecessors": 10000,
     "task_resources": 16,
     "wire_bytes": 524288,
+    "yaml_nesting_depth": 16,
+    "yaml_producer_inputs": 64,
+    "yaml_producers": 64,
+    "yaml_source_bytes": 65536,
 }
 # END native limits
 # Every plan, wire and request bound comes from the native limits table.
 _SOURCE_LIMIT = _LIMITS["source_bytes"]
+_YAML_SOURCE_LIMIT = _LIMITS["yaml_source_bytes"]
 _PLAN_SOURCE_LIMIT = _LIMITS["plan_source_bytes"]
 _FRAME_LIMIT = _LIMITS["request_bytes"]
 # Tasks per ordinary plan: RUSTFLOW_MAX_PLAN_TASKS or the native default.
@@ -3294,7 +3299,21 @@ def _data_call(node):
     )
 
 
-_YAML_LOWERED = re.compile(r"# RustFlow YAML source sha256:[0-9a-f]{64}(?:\r\n|\r|\n)")
+_YAML_LOWERED = re.compile(r"# RustFlow YAML source sha256:[0-9a-f]{64}(?:\r\n|\r|\n)?")
+
+
+def _yaml_lowered(source, tree):
+    """Whether ``source`` is a module lowered from YAML: a module-level
+    ``from rflow.local import task`` whose line follows the ``# RustFlow YAML
+    source`` header line. The lowering puts both above the first function a
+    producer runs, which need not be the module's first statement."""
+    lines = io.StringIO(source, newline="").readlines()
+    return any(
+        isinstance(node, ast.ImportFrom) and node.module == "rflow.local" and node.level == 0
+        and [alias.name for alias in node.names] == ["task"] and node.lineno >= 2
+        and _YAML_LOWERED.fullmatch(lines[node.lineno - 2]) is not None
+        for node in tree.body
+    )
 
 
 def _source_call(node):
@@ -3454,13 +3473,13 @@ def _plan(
     added to ``partitions_out`` (a dict) when it is not empty. ``ports_in``
     maps a YAML task to its input ports (``{parameter: port}``), as a
     parameter's ``ASSET.data()`` default gives them;
-    A YAML-lowered module (its first line the ``# RustFlow YAML source``
-    header) states a manifest's ``{source: NAME}`` input as
+    A YAML-lowered module (``_yaml_lowered``: the ``# RustFlow YAML
+    source`` header above its ``task`` import) states a manifest's ``{source: NAME}`` input as
     ``@task(source={parameter: NAME})``, which plans as that parameter's
     ``source(NAME)`` default; no other module accepts that option.
     """
-    yaml_lowered = _YAML_LOWERED.match(source) is not None
     tree, code = _parse_source(source)
+    yaml_lowered = _yaml_lowered(source, tree)
     _check_entry_calls(tree)
     (asset_names, roles, aliases, described, ordered, partitioned,
      declared_where) = _structure_declarations(tree, assets_in)
@@ -4296,8 +4315,12 @@ def _yaml_projection(report, raw, digest):
                 tasks[name]["subsettable"] = True
             if checks:
                 tasks[name]["checks"] = checks
-    if any("trigger_rule" in task for task in tasks.values()) and any(
-        "deadline_at_ms" in task for task in tasks.values()
+    # A managed-object graph (an output_codec on any producer) may combine
+    # joins and deadlines; the native parser refuses them in a scalar one.
+    if (
+        any("trigger_rule" in task for task in tasks.values())
+        and any("deadline_at_ms" in task for task in tasks.values())
+        and not any("output_codec" in task for task in tasks.values())
     ):
         raise invalid
     for task in tasks.values():
@@ -4513,14 +4536,25 @@ def _yaml_locations(origins, raw, tasks):
 
 def _read_authoring_yaml(path):
     try:
-        raw = _read_regular_file(path, _SOURCE_LIMIT, "local YAML source")
+        # Refuse pipes, devices, etc. without blocking on their open or read.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("YAML: local YAML source must be a regular file")
+            raw = stream.read(_YAML_SOURCE_LIMIT + 1)
+    except OSError:
+        raise ValueError("YAML: cannot read local source") from None
+    if len(raw) > _YAML_SOURCE_LIMIT:
+        raise ValueError(
+            f"{os.fspath(path)}: YAML_TOO_LARGE: the file is {max(info.st_size, len(raw))} "
+            f"bytes, over the limit of {_YAML_SOURCE_LIMIT} bytes "
+            f"({_YAML_SOURCE_LIMIT // 1024} KiB) for one YAML DAG or assets file; split the "
+            "flow into smaller flows, or declare it in Python"
+        )
+    try:
         raw.decode("utf-8")
     except UnicodeError:
         raise ValueError("YAML: local source must be UTF-8") from None
-    except OSError:
-        raise ValueError("YAML: cannot read local source") from None
-    except ValueError as exc:
-        raise ValueError(f"YAML: {exc}") from None
     return raw, f"sha256:{sha256(raw).hexdigest()}"
 
 
@@ -4778,6 +4812,46 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
     if partitions:
         plan["partitions"] = partitions
     return plan
+
+
+# The exit status of a command whose stdout reader went away (a closed
+# pipe): 128 plus SIGPIPE, as a shell reports a process SIGPIPE stopped.
+CLOSED_OUTPUT_STATUS = 128 + 13
+_stdout_closed = False
+
+
+def _close_stdout():
+    """After a write found stdout's reader gone: point stdout at the null
+    device, so the rest of the command (and the native commands it starts)
+    finish their work without output, and remember it for the exit status."""
+    global _stdout_closed
+    _stdout_closed = True
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+    except (OSError, ValueError):
+        pass
+
+
+def _write_stdout(data):
+    """Write and flush ``data`` (bytes) to stdout; a closed pipe does not
+    stop the command (``_close_stdout``)."""
+    if _stdout_closed:
+        return
+    try:
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _close_stdout()
+
+
+def _counted(number, noun, plural=None):
+    """``number`` and ``noun``, in its plural form (``plural``, else
+    ``noun`` and ``s``) unless ``number`` is 1: ``1 task``, ``2 tasks``."""
+    return f"{number} {noun if number == 1 else plural or noun + 's'}"
 
 
 def _positive_i64(value):

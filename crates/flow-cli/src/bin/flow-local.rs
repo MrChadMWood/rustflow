@@ -235,10 +235,13 @@ fn main() -> std::process::ExitCode {
     let result = call(&args.take(limit).collect::<Vec<_>>());
     match result {
         Ok(data) => {
-            std::process::ExitCode::from(if writeln!(std::io::stdout().lock(), "{data}").is_ok() {
-                0
-            } else {
-                1
+            std::process::ExitCode::from(match writeln!(std::io::stdout().lock(), "{data}") {
+                Ok(()) => 0,
+                // The reader closed the pipe: end quietly, as SIGPIPE would.
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                    runner::CLOSED_OUTPUT_STATUS
+                }
+                Err(_) => 1,
             })
         }
         Err(error) => {

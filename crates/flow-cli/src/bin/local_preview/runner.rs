@@ -181,6 +181,11 @@ pub(crate) enum Error {
     CompletionStale,
     CompletionUnknown,
     Output,
+    /// The reader of stdout went away (a closed pipe): the command ends
+    /// quietly with [`CLOSED_OUTPUT_STATUS`], as a process that SIGPIPE
+    /// stops does. A command that otherwise succeeded after such a write
+    /// ends with that status too; a failure keeps its own.
+    ClosedOutput,
     Artifact,
     /// A local artifact check refused with this exact code: the same
     /// refusal as `Artifact`, naming the check that failed.
@@ -311,6 +316,7 @@ impl Error {
             Self::CompletionStale => "local worker completion refused by the native fence",
             Self::CompletionUnknown => "local worker completion not confirmed; inspect the retained task state before proceeding",
             Self::Output => "could not write local report",
+            Self::ClosedOutput => "the reader of the report closed its end",
             Self::Artifact => ARTIFACT_REFUSED,
             Self::ArtifactCheck(code) => return format!("{ARTIFACT_REFUSED}: {code}").into(),
             Self::ObjectStore(code) => return format!("{code}: configured object store refused; no attempt was accepted (check the store configuration, versioning, reachability and the exact retained object version)").into(),
@@ -831,7 +837,7 @@ fn plan_command(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
             output
                 .write_all(wire::rules::ledger_with(all).as_bytes())
                 .and_then(|()| output.flush())
-                .map_err(|_| Error::Output)?;
+                .map_err(io_output_error)?;
             return Ok(0);
         }
         Some("check") => {}
@@ -1264,6 +1270,42 @@ mod project_yaml_bound_tests {
     }
 
     #[test]
+    fn a_yaml_dag_one_byte_over_its_bound_is_refused_by_code() {
+        let bound = flow_frontends::YAML_SOURCE_BYTES;
+        for validate in [
+            flow_frontends::validate_ordinary_yaml as fn(&str) -> _,
+            flow_frontends::validate_assets_yaml,
+        ] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = authoring_yaml_to(
+                &padded(bound + 1)[..],
+                validate,
+                bound,
+                Some(YAML_TOO_LARGE),
+                &mut out,
+                &mut err,
+            );
+            assert_eq!(
+                (status.ok(), out.as_slice(), err.as_slice()),
+                (Some(2), &b""[..], &b"rflow: YAML_TOO_LARGE\n"[..])
+            );
+        }
+    }
+
+    #[test]
+    fn the_yaml_dag_bounds_are_native_limits() {
+        let limits = wire::rules::static_limits();
+        for (name, value) in [
+            ("yaml_source_bytes", 64 * 1024),
+            ("yaml_nesting_depth", 16),
+            ("yaml_producers", 64),
+            ("yaml_producer_inputs", 64),
+        ] {
+            assert_eq!(limits.get(name), Some(&value), "{name}");
+        }
+    }
+
+    #[test]
     fn the_project_yaml_bound_is_a_native_limit() {
         assert_eq!(
             wire::rules::static_limits().get("project_yaml_bytes"),
@@ -1604,7 +1646,9 @@ mod selection_args_tests {
 
 pub fn main() -> ExitCode {
     match command() {
+        Ok(0) if stdout_closed() => ExitCode::from(CLOSED_OUTPUT_STATUS),
         Ok(code) => ExitCode::from(code),
+        Err(Error::ClosedOutput) => ExitCode::from(CLOSED_OUTPUT_STATUS),
         Err(error) => {
             eprintln!("rflow: {}", error.message());
             ExitCode::from(error.exit_code())
@@ -1661,8 +1705,8 @@ fn command() -> Result<u8> {
             return authoring_yaml(
                 io::stdin().lock(),
                 flow_frontends::validate_ordinary_yaml,
-                wire::MAX_SOURCE_BYTES,
-                None,
+                flow_frontends::YAML_SOURCE_BYTES,
+                Some(YAML_TOO_LARGE),
             );
         }
         Some("project-yaml") => {
@@ -1699,8 +1743,8 @@ fn command() -> Result<u8> {
             return authoring_yaml(
                 io::stdin().lock(),
                 flow_frontends::validate_assets_yaml,
-                wire::MAX_SOURCE_BYTES,
-                None,
+                flow_frontends::YAML_SOURCE_BYTES,
+                Some(YAML_TOO_LARGE),
             );
         }
         Some("materialize") => {
@@ -2264,6 +2308,9 @@ fn command() -> Result<u8> {
 
 /// Printed by `project-yaml` for a file over `project_yaml_bytes`.
 const PROJECT_YAML_TOO_LARGE: &str = "PROJECT_YAML_TOO_LARGE";
+/// Printed by `authoring-yaml` and `authoring-assets` for a file over
+/// `yaml_source_bytes`.
+const YAML_TOO_LARGE: &str = "YAML_TOO_LARGE";
 
 /// Parse a YAML DAG (`authoring-yaml`), an asset-roles file
 /// (`authoring-assets`) or a project YAML file (`project-yaml`) and print its
@@ -2309,7 +2356,7 @@ fn authoring_yaml_to(
     let source = std::str::from_utf8(&bytes).map_err(|_| Error::Contract)?;
     match validate(source) {
         Ok(report) => {
-            writeln!(stdout, "{report}").map_err(|_| Error::Output)?;
+            writeln!(stdout, "{report}").map_err(io_output_error)?;
             Ok(0)
         }
         Err(error) => {
@@ -5750,9 +5797,39 @@ fn lifecycle_report(
 
 fn write_response(response: &impl Serialize) -> Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, response).map_err(|_| Error::Output)?;
+    serde_json::to_writer(&mut output, response)
+        .map_err(|error| output_error(error.io_error_kind() == Some(io::ErrorKind::BrokenPipe)))?;
     output
         .write_all(b"\n")
         .and_then(|()| output.flush())
-        .map_err(|_| Error::Output)
+        .map_err(|error| output_error(error.kind() == io::ErrorKind::BrokenPipe))
+}
+
+/// The exit status of a command whose stdout reader went away: 128 plus
+/// SIGPIPE, the status a shell reports for a process that SIGPIPE stopped.
+pub(crate) const CLOSED_OUTPUT_STATUS: u8 = 128 + 13;
+
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The error of a failed stdout write: [`Error::ClosedOutput`] when the
+/// reader closed the pipe (`broken_pipe`), which is remembered so that a
+/// command that goes on writing progress, such as a worker, can keep
+/// working and still end with [`CLOSED_OUTPUT_STATUS`].
+pub(crate) fn output_error(broken_pipe: bool) -> Error {
+    if broken_pipe {
+        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+        Error::ClosedOutput
+    } else {
+        Error::Output
+    }
+}
+
+/// Whether a stdout write of this process found the reader gone.
+pub(crate) fn stdout_closed() -> bool {
+    STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`output_error`] of an [`io::Error`].
+pub(crate) fn io_output_error(error: io::Error) -> Error {
+    output_error(error.kind() == io::ErrorKind::BrokenPipe)
 }

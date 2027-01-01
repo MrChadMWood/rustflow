@@ -28,3 +28,7 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 | `task_predecessors` | 10,000 | Predecessors of one task on the execution engine: one per data input and one per `after` entry that no input names. More, or more data inputs, is refused with `TASK_PREDECESSORS_LIMIT` by `rflow plan` and by apply and run alike. |
 | `task_resources` | 16 | Resource bindings of one task. |
 | `wire_bytes` | 524,288 (512 KiB) | Bytes of one message other than a whole plan: repair proposals and worker replies. |
+| `yaml_nesting_depth` | 16 | Nesting depth of a YAML DAG file or an `--assets` file. A deeper document is refused with `RESOURCE_LIMIT`. |
+| `yaml_producer_inputs` | 64 | Inputs of one producer of a YAML DAG file. More are refused with `RESOURCE_LIMIT`. |
+| `yaml_producers` | 64 | Producers of one YAML DAG file. More are refused with `RESOURCE_LIMIT`. |
+| `yaml_source_bytes` | 65,536 (64 KiB) | Bytes of one YAML DAG file or `--assets` file. A larger file is refused with `YAML_TOO_LARGE`, naming the file and its size. |

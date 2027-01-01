@@ -758,10 +758,10 @@ def _worker(argv, exited=None):
     }
     try:
         if exited is not None:
-            out = sys.stdout.buffer
             for line in child.stdout:
-                out.write(line)
-                out.flush()
+                # A closed stdout does not stop the worker: its lines are
+                # still read to its end, so it finishes its work.
+                local._write_stdout(line)
                 try:
                     reply = json.loads(line)
                 except ValueError:
@@ -1193,8 +1193,8 @@ def _run_target(argv):
                 if options.run_id is not None:
                     args += ["--run", options.run_id]
                 submitted = local._native((args, plan), capture=True, diagnostic=True)
-                sys.stdout.buffer.write(submitted.stdout)
-                sys.stdout.flush()
+                # The run is submitted: a closed stdout does not stop its worker.
+                local._write_stdout(submitted.stdout)
                 sys.stderr.write(submitted.stderr.decode(errors="replace"))
                 code = _status(submitted.returncode)
                 # Exit 3 (RUN_LIMIT_REACHED): the flow is at its limit with
@@ -1588,8 +1588,7 @@ def _sensor_manual(options):
     sys.stderr.write(started.stderr.decode("utf-8", errors="replace"))
     if started.returncode != 0:
         return _status(started.returncode)
-    sys.stdout.buffer.write(started.stdout)
-    sys.stdout.flush()
+    local._write_stdout(started.stdout)
     reply = json.loads(started.stdout)
     print(f"rflow: started evaluation {reply['evaluation']} of sensor {options.name} (run "
           f"{reply['run']}); workers holding automation and tasks run it and the runs it "

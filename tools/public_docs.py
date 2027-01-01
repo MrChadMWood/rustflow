@@ -316,6 +316,14 @@ LIMIT_MEANINGS = {
     "task_resources": "Resource bindings of one task.",
     "wire_bytes": "Bytes of one message other than a whole plan: repair "
     "proposals and worker replies.",
+    "yaml_nesting_depth": "Nesting depth of a YAML DAG file or an `--assets` file. "
+    "A deeper document is refused with `RESOURCE_LIMIT`.",
+    "yaml_producer_inputs": "Inputs of one producer of a YAML DAG file. More are "
+    "refused with `RESOURCE_LIMIT`.",
+    "yaml_producers": "Producers of one YAML DAG file. More are refused with "
+    "`RESOURCE_LIMIT`.",
+    "yaml_source_bytes": "Bytes of one YAML DAG file or `--assets` file. A larger "
+    "file is refused with `YAML_TOO_LARGE`, naming the file and its size.",
 }
 # The step that consults each phase of the table, as a section title.
 REFUSAL_PHASES = {

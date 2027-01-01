@@ -381,7 +381,7 @@ def _configured_execution(options):
 
 
 def _print_task_summary(report, heading):
-    print(f"{heading}: {len(report['tasks'])} tasks")
+    print(f"{heading}: {local._counted(len(report['tasks']), 'task')}")
     for task in report["tasks"]:
         notes = [
             f"{parameter} <- {upstream}.{task.get('input_slots', {}).get(parameter, 'result')}"
@@ -1644,9 +1644,17 @@ def _deployment(deployments, parser, options, db=None):
 
 
 def main(argv=None):
-    # A project target's temporary profile outlives the native command.
-    with contextlib.ExitStack() as deployments:
-        return _main(argv, deployments)
+    try:
+        # A project target's temporary profile outlives the native command.
+        with contextlib.ExitStack() as deployments:
+            code = _main(argv, deployments)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader of stdout went away, as with `rflow ... | head`: end
+        # quietly, with the status of a process that SIGPIPE stopped.
+        local._close_stdout()
+        return local.CLOSED_OUTPUT_STATUS
+    return local.CLOSED_OUTPUT_STATUS if code == 0 and local._stdout_closed else code
 
 
 def _main(argv, deployments):

@@ -185,7 +185,7 @@ pub(in crate::runner) fn execute(
             io::stdout()
                 .lock()
                 .write_all(&bytes)
-                .map_err(|_| Error::Output)?;
+                .map_err(crate::runner::io_output_error)?;
             Ok(0)
         }
         (Some("repair-landing"), [source, revision, commit, materialization]) => {

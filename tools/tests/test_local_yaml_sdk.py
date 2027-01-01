@@ -54,6 +54,22 @@ def _report(raw):
     }
 
 
+def _anchored(raw, tasks, dag_id="together"):
+    """A native authoring report of ``tasks`` for the YAML bytes ``raw``."""
+    paths = {}
+    for task in tasks:
+        name = task["name"]
+        start = raw.index(f"  {name}:".encode()) + 2
+        paths[name] = {
+            "byte_start": str(start), "byte_end": str(start + len(name)),
+            "line": str(raw.count(b"\n", 0, start) + 1), "column": "3",
+        }
+    return {
+        "version": 1, "dag_id": dag_id, "source_sha256": f"sha256:{sha256(raw).hexdigest()}",
+        "tasks": tasks, "task_origins": {"coverage": "TASK_KEY_ANCHOR", "paths": paths},
+    }
+
+
 class LocalYamlSDK(unittest.TestCase):
     def setUp(self):
         admit_checks(self)
@@ -163,6 +179,54 @@ class LocalYamlSDK(unittest.TestCase):
                             other=self.native)
         self.assertEqual([call.args[0][0] for call in self.native.call_args_list], [["authoring-yaml"]] * 6)
         self.assertFalse(self.db.exists())
+
+    def test_source_input_plans_wherever_its_function_is_in_the_module(self):
+        # The lowering puts its header above the first function a producer
+        # runs: after an unselected function, or a docstring, too.
+        raw = (b"schema_version: 1\ndag_id: feed\nproducers:\n  b:\n    callable: tasks.b\n"
+               b"    inputs:\n      x: {source: orders-feed}\n")
+        self.yaml.write_bytes(raw)
+        task = {"name": "b", "inputs": {}, "source": {"parameter": "x", "name": "orders-feed"}}
+        self.native.side_effect = None
+        self.native.return_value = subprocess.CompletedProcess(
+            [], 0, stdout=local._encode(_anchored(raw, [dict(task)], "feed")))
+        for python in (
+            "def b(x):\n    return x\ndef a():\n    return 1\n",
+            "def a():\n    return 1\ndef b(x):\n    return x\n",
+            '"""Tasks."""\nimport json\n\ndef a():\n    return 1\n\ndef b(x):\n    return x\n',
+        ):
+            with self.subTest(python=python):
+                self.source.write_text(python, encoding="utf-8")
+                self.assertEqual(local.plan(self.source, yaml=self.yaml), {"version": 1, "tasks": [task]})
+        # Only a lowered module states a source in the decorator.
+        self.source.write_text(
+            'from rflow.local import task\n@task(source={"x": "orders-feed"})\ndef b(x):\n    return x\n',
+            encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "line 2: @task accepts only inputs"):
+            local.plan(self.source)
+
+    def test_managed_object_graph_plans_a_join_beside_a_deadline(self):
+        raw = (b"schema_version: 1\ndag_id: together\nproducers:\n"
+               b"  root: {callable: tasks.root, deadline_at_ms: 4102444800000, output_codec: json}\n"
+               b"  gate: {callable: tasks.gate}\n"
+               b"  join: {callable: tasks.join, after: [gate], trigger_rule: all_done}\n")
+        self.yaml.write_bytes(raw)
+        self.source.write_text("def root(): return 1\ndef gate(): return 2\ndef join(): return 3\n",
+                               encoding="utf-8")
+        codec = {"id": "json", "max_bytes": 16777216, "version": 1}
+        tasks = [
+            {"name": "root", "inputs": {}, "deadline_at_ms": 4102444800000, "output_codec": codec},
+            {"name": "gate", "inputs": {}},
+            {"name": "join", "inputs": {}, "after": ["gate"], "trigger_rule": "all_done"},
+        ]
+        self.native.side_effect = None
+        self.native.return_value = subprocess.CompletedProcess(
+            [], 0, stdout=local._encode(_anchored(raw, [dict(task) for task in tasks])))
+        planned = {task["name"]: task for task in local.plan(self.source, yaml=self.yaml)["tasks"]}
+        self.assertEqual(planned["root"]["deadline_at_ms"], 4102444800000)
+        self.assertEqual(planned["root"]["output_codec"]["id"], "json")
+        self.assertEqual(planned["join"]["trigger_rule"], "all_done")
+        self.assertEqual(planned["join"]["after"], ["gate"])
 
     def test_resume_reuses_run_frame_and_native_report_contract(self):
         run_args, run_frame = local._run_request(
@@ -482,9 +546,15 @@ class LocalYamlSDK(unittest.TestCase):
         # A bounded authoring projection may have run to detect whether the
         # manifest declares a codec. Invalid file shapes must stop before it.
         self.native.reset_mock()
-        self.yaml.write_bytes(b"#" * (local._SOURCE_LIMIT + 1))
-        with self.assertRaisesRegex(ValueError, "64 KiB"):
+        self.yaml.write_bytes(b"#" * (local._LIMITS["yaml_source_bytes"] + 1))
+        with self.assertRaises(ValueError) as refused:
             local.plan(self.source, yaml=self.yaml)
+        self.assertEqual(str(refused.exception), (
+            f"{self.yaml}: YAML_TOO_LARGE: the file is 65537 bytes, over the limit of 65536 "
+            "bytes (64 KiB) for one YAML DAG or assets file; split the flow into smaller "
+            "flows, or declare it in Python"))
+        with self.assertRaisesRegex(ValueError, f"^{self.yaml}: YAML_TOO_LARGE: the file is 65537"):
+            local.plan(self.source, assets=self.yaml)
         self.yaml.unlink()
         os.mkfifo(self.yaml)
         with self.assertRaisesRegex(ValueError, "regular file"):

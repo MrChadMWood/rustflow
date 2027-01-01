@@ -17,6 +17,16 @@ mod structure_yaml;
 pub mod typed_scalar;
 pub mod yaml;
 pub use ordinary_yaml::{validate_named_yaml, validate_ordinary_yaml};
+/// Bytes of one YAML DAG file or `--assets` file (`yaml_source_bytes` in the
+/// native limits table).
+pub const YAML_SOURCE_BYTES: usize = 64 * 1024;
+/// Nesting depth of one YAML DAG file or `--assets` file
+/// (`yaml_nesting_depth`).
+pub const YAML_NESTING_DEPTH: usize = 16;
+/// Producers of one YAML DAG file (`yaml_producers`).
+pub const YAML_PRODUCERS: usize = ordinary_yaml::MAX_TASKS;
+/// Inputs of one producer of a YAML DAG file (`yaml_producer_inputs`).
+pub const YAML_PRODUCER_INPUTS: usize = ordinary_yaml::MAX_INPUTS;
 pub use project_yaml::{PROJECT_YAML_BYTES, read_project_yaml};
 pub use structure_yaml::validate_assets_yaml;
 pub use yaml::{Backend, Limits, Location, Rejection, Report, inspect};
