@@ -404,7 +404,10 @@ SECONDS` it waits up to that long for work, such as a schedule's next tick.
 The exit is decided from the store, not by a timer: once the tasks it
 claimed have finished, it exits as soon as a last look (a due schedule's
 pass, then recovery and propagation, then a claim) finds nothing it may
-run. A task that becomes claimable before that look is run; one that
+run. When it finished tasks, that look evaluates every active trigger
+first, whatever its `every`, so a trigger its runs made true (a run of
+its watched flow, an asset or consumer backlog it reads) starts its run
+in the same invocation. A task that becomes claimable before that look is run; one that
 becomes claimable after it, or that is not due yet in a run other than
 the one it started, is left for the next invocation or another worker and
 counted in the `exited` event's `pending`. In the run it started (`FLOW`,

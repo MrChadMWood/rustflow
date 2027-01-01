@@ -557,6 +557,10 @@ struct Worker<'a, S: Store> {
     /// Since the worker last made progress, it has already run the
     /// automation pass an idle exit asks for when an automation is due.
     exit_automated: bool,
+    /// A task attempt of this worker finished (its completion was
+    /// accepted) since the look before an idle exit last woke the
+    /// triggers.
+    finished_since_wake: bool,
     /// The open commit group.
     group: Group,
     /// Completions and claims may join a group now: the part of a loop pass
@@ -866,6 +870,7 @@ pub(super) fn run<S: Store>(
         exit_taken: Vec::new(),
         unsure: false,
         exit_automated: false,
+        finished_since_wake: false,
         group: Group::default(),
         grouping: false,
         groups: true,
@@ -1260,6 +1265,22 @@ impl<S: Store> Worker<'_, S> {
     /// after it, one claim, each of which must end with a definite
     /// answer. A claim that admits starts its body.
     fn idle_check(&mut self) -> Result<IdleCheck, ExecError> {
+        // Tasks this worker finished may have made a trigger true: each
+        // active trigger is made due, and the pass that follows evaluates
+        // it before the exit is decided, whatever its `every`.
+        if self.evaluates && self.finished_since_wake {
+            match busy(self.engine.wake_triggers()) {
+                Ok(None) | Err(Error::CommitUnknown) => return Ok(IdleCheck::Unsure),
+                Ok(Some(woken)) => {
+                    self.finished_since_wake = false;
+                    if woken > 0 {
+                        self.automation_at = None;
+                        return Ok(IdleCheck::Moved);
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         if self.evaluates && !self.exit_automated {
             match busy(self.engine.automation_work())? {
                 None => return Ok(IdleCheck::Unsure),
@@ -2318,6 +2339,7 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn count(&mut self, status: OutcomeStatus) {
+        self.finished_since_wake = true;
         match status {
             OutcomeStatus::Succeeded => self.report.succeeded += 1,
             OutcomeStatus::Failed => self.report.failed += 1,
@@ -3079,10 +3101,7 @@ impl<S: Store> Worker<'_, S> {
                     decided = true;
                     if receipt.completion == envelope.completion() {
                         self.report.unknown_commits += 1;
-                        match receipt.completion.status {
-                            OutcomeStatus::Succeeded => self.report.succeeded += 1,
-                            OutcomeStatus::Failed => self.report.failed += 1,
-                        }
+                        self.count(receipt.completion.status);
                     } else {
                         self.report.lost += 1;
                     }

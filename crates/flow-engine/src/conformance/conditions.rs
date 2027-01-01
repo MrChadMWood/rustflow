@@ -51,6 +51,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             "an_accepted_empty_record_satisfies_no_materialization_predicate",
             empty_record,
         ),
+        (
+            "a_wake_makes_each_active_trigger_due_now_whatever_its_every",
+            wake,
+        ),
     ]
 }
 
@@ -809,4 +813,45 @@ fn empty_record<B2: Backend>(h: &mut Harness<B2>) {
     assert_eq!(tree(&mut e, "present")["reason"], "materialized");
     assert_eq!(keys(&requests(&mut e, "present")).len(), 1);
     assert_eq!(tree(&mut e, "absent")["reason"], "materialized");
+}
+
+/// `Engine::wake_triggers` (a worker about to exit after finishing tasks):
+/// an active trigger stored as due later is due now, so the next pass
+/// evaluates it and requests the run a finished upstream run asks for; a
+/// paused trigger and one already due are left alone.
+fn wake<B2: Backend>(h: &mut Harness<B2>) {
+    let mut e = start(
+        h,
+        vec![
+            run_after(&[("every", json!("1h"))]),
+            trigger(
+                "paused",
+                json!({"run": A, "is": "succeeded"}),
+                &[("paused", json!(true))],
+            ),
+        ],
+    );
+    let worker = e.register_worker("worker", "host").unwrap();
+    evaluate(&mut e);
+    e.submit_flow(A, &request("a1")).unwrap();
+    work(&mut e, &worker, &[]);
+    // A finished; the trigger is next due in an hour.
+    let now = e.now_ms().unwrap();
+    assert!(row_of(&mut e, T).due_at_ms.is_some_and(|due| due > now));
+    assert!(!e.automation_work().unwrap().due());
+    assert_eq!(evaluate(&mut e), Evaluated::default());
+    assert_eq!(e.wake_triggers().unwrap(), 1);
+    let woken = row_of(&mut e, T);
+    assert_eq!(woken.due_at_ms, Some(now));
+    assert_eq!(row_of(&mut e, "paused").due_at_ms, None);
+    assert!(e.automation_work().unwrap().due());
+    assert_eq!(e.wake_triggers().unwrap(), 0, "already due");
+    let evaluated = evaluate(&mut e);
+    assert_eq!(evaluated.requested, 1);
+    assert_eq!(keys(&requests(&mut e, T)), ["a1"]);
+    assert!(row_of(&mut e, T).due_at_ms.is_some_and(|due| due > now));
+    // Woken again over the same state: evaluated, nothing more requested.
+    assert_eq!(e.wake_triggers().unwrap(), 1);
+    assert_eq!(evaluate(&mut e).requested, 0);
+    assert_eq!(keys(&requests(&mut e, T)), ["a1"]);
 }

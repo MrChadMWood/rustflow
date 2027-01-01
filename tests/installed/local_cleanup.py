@@ -23,7 +23,9 @@ orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
    registration, the orphan object and every catalog generation stays, no
    worker takes a step that deletes, and the worker names each kind it
    leaves with ``not_automatic``. On PostgreSQL the same workers take the
-   kinds that delete on their own once due; two more runs with
+   kinds that delete on their own once due: the first scheduled job reads
+   the target's artifact store and its sweep condemns the orphan, which
+   stays condemned until a pass an hour later; two more runs with
    ``--no-maintenance`` and a second orphan are left for the steps below;
 3. (R32-LC01-3) ``rflow maintenance run --target local --dry-run --json``
    names the runs, registrations, orphan and generations that would go and
@@ -33,7 +35,8 @@ orphan sweep with a one-second grace, ``retention.catalog.keep-generations:
    exactly what the dry run named of the runs and generations, condemns the
    orphan (a later run deletes it once it stayed unreferenced for the sweep
    interval, one hour by default; there the test-only ``--sweep-interval-ms
-   1``), and names all of it; a removed run answers with its tombstone, the kept run stays;
+   1``), and names all of it with every object still condemned (on
+   PostgreSQL the first orphan too); a removed run answers with its tombstone, the kept run stays;
    ``--job artifacts.sweep`` then deletes the orphan and runs nothing else,
    and a ``--job`` that deletes nothing is refused;
 5. (R32-LC01-5, SQLite) with ``auto-maintenance: true`` applied, ``flow
@@ -242,6 +245,8 @@ def steps(case, postgres):
     require({job["kind"] for job in status["jobs"] if job["deletes"]} == DELETING,
             f"deleting kinds: {status['jobs']}")
     digest, orphan = case.orphan("first")
+    # On PostgreSQL the automatic sweep condemns it; it stays until removed.
+    condemned, first = [], orphan
 
     # 2. Repeated past every interval: nothing goes on SQLite.
     exits = [case.scheduled(f"r{n}") for n in (1, 2, 3)]
@@ -257,6 +262,10 @@ def steps(case, postgres):
         require(any(deleting_steps(e) for e in exits),
                 f"PostgreSQL took no deleting step on its own: {exits}")
         require(all(reasons[kind] is None for kind in DELETING), f"reasons: {reasons}")
+        sweeps = [step for e in exits for step in e["maintenance"]
+                  if step["kind"] == "artifacts.sweep"]
+        require(sweeps and orphan.is_file(), f"the automatic sweep: {exits}")
+        condemned.append(digest)
         # What the on-demand run below removes: two more runs whose workers
         # take no maintenance (and whatever the retention interval left),
         # and another orphan.
@@ -318,7 +327,8 @@ def steps(case, postgres):
     require(sorted(done["retention.runs"]["removed"]) == due, f"runs: {done['retention.runs']}")
     require(done["catalog.export"]["removed"] == pruned, f"catalog: {done['catalog.export']}")
     require(reaped <= set(done["workers.reap"]["removed"]), f"reap: {done['workers.reap']}")
-    require(done["artifacts.sweep"]["condemned"] == [digest] and orphan.is_file(),
+    condemned = sorted([*condemned, digest])
+    require(sorted(done["artifacts.sweep"]["condemned"]) == condemned and orphan.is_file(),
             f"sweep: {done['artifacts.sweep']}")
     require(len(case.generations()) == 1, f"generations: {case.generations()}")
     require(case.retained() == {kept: "kept"}, f"after the run: {case.retained()}")
@@ -328,7 +338,8 @@ def steps(case, postgres):
     time.sleep(0.1)
     swept = case.maintenance("--job", "artifacts.sweep", "--sweep-interval-ms", "1")
     require([job["kind"] for job in swept["jobs"]] == ["artifacts.sweep"]
-            and swept["jobs"][0]["removed"] == [digest] and not orphan.exists(),
+            and sorted(swept["jobs"][0]["removed"]) == condemned and not orphan.exists()
+            and not first.exists(),
             f"second sweep: {swept}")
     case.maintenance("--job", "lineage.emit", code=2, error="MAINTENANCE_JOB")
     if postgres:

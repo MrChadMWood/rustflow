@@ -321,9 +321,10 @@ class Case:
 
     def evaluate(self, name):
         """Make trigger ``name`` due now (pause, then resume) and run one
-        job: it evaluates the trigger, runs what it requested and, while
-        that ran, may evaluate it again. Returns the trees of the
-        evaluations it stored, oldest first, and every request."""
+        job: it evaluates the trigger, runs what it requested and, once
+        that run is done, evaluates it again before it exits. Returns the
+        trees of the evaluations it stored, oldest first, and every
+        request."""
         before = self.trigger(name)["trigger"]["evaluation"]
         self.json(f"pause {name}", "triggers", "pause", name)
         resumed = self.json(f"resume {name}", "triggers", "resume", name, "--catch-up",

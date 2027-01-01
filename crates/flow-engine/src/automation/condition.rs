@@ -1145,6 +1145,78 @@ impl<S: Store> Engine<S> {
         committed(tx)?;
         Ok(row)
     }
+
+    /// Make every active trigger that is due later due now, so the next
+    /// automation pass evaluates it: what a worker does before its idle
+    /// exit once tasks it ran have finished, since their runs may have
+    /// made a trigger true (a run of its watched flow finished, an asset
+    /// it reads was updated, a consumer's backlog or its own outstanding
+    /// run changed). Its `every` stays the fallback. A paused, retired or
+    /// never-due trigger is left alone; the evaluation itself decides, and
+    /// an unchanged result stores nothing. The triggers of each page are
+    /// locked in name order in one transaction that locks nothing else; a
+    /// page without one writes nothing. Returns how many it made due.
+    pub fn wake_triggers(&mut self) -> Result<u32> {
+        let mut woken = 0;
+        let mut after: Option<String> = None;
+        loop {
+            // Discovery reads and locks nothing; only a page with a trigger
+            // to wake opens a write.
+            let (names, full) = {
+                let mut tx = self.store.begin(Intent::Read)?;
+                let (_, now_ms) = tx.load_deployment()?;
+                let page = tx.load_automations(after.as_deref(), MAX_DISCOVERY_PAGE)?;
+                after = page.last().map(|row| row.name.clone());
+                let full = page.len() == MAX_DISCOVERY_PAGE as usize;
+                let names: Vec<String> = page
+                    .into_iter()
+                    .filter(|row| later(row, now_ms))
+                    .map(|row| row.name)
+                    .collect();
+                (names, full)
+            };
+            if !names.is_empty() {
+                let mut tx = self.store.begin(Intent::Write)?;
+                let (deployment, now_ms) = tx.load_deployment()?;
+                Self::active(&self.deployment, &deployment)?;
+                let mut mutations = Vec::new();
+                for name in names {
+                    // Lock the row, then read it again.
+                    let Some(row) = tx.load_automation(&name)? else {
+                        continue;
+                    };
+                    if later(&row, now_ms) {
+                        mutations.push(Mutation::UpdateAutomation {
+                            expect_revision: row.revision,
+                            expect_evaluation: row.evaluation,
+                            row: AutomationRow {
+                                due_at_ms: Some(now_ms),
+                                ..row
+                            },
+                        });
+                    }
+                }
+                if !mutations.is_empty() {
+                    woken += u32::try_from(mutations.len()).unwrap_or(u32::MAX);
+                    tx.apply(mutations)?;
+                    committed(tx)?;
+                }
+            }
+            if !full {
+                return Ok(woken);
+            }
+        }
+    }
+}
+
+/// An active trigger whose next evaluation is stored for later than
+/// `now_ms`. An automatic backfill policy, stored as a condition, is not a
+/// trigger: it keeps its own pace.
+fn later(row: &AutomationRow, now_ms: i64) -> bool {
+    row.kind == AutomationKind::Condition
+        && row.state == AutomationState::Active
+        && row.due_at_ms.is_some_and(|due| due > now_ms)
+        && !super::fill::is_policy(row)
 }
 
 /// The creation time of the newest run of `watched` that finished as `is`
