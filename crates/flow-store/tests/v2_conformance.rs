@@ -388,7 +388,8 @@ fn rendered_schema_guards_its_own_invariants_and_serves_claims_from_the_index() 
         .replace("?1", "NULL")
         .replace("?2", "NULL")
         .replace("?3", "NULL")
-        .replace("?4", "'[]'");
+        .replace("?4", "'[]'")
+        .replace("?5", "0");
     uses(&discovery, "invocation_claimable");
     let steps: Vec<String> = raw
         .prepare(&format!("EXPLAIN QUERY PLAN {discovery}"))

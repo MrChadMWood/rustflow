@@ -650,6 +650,7 @@ impl Tx for MemoryTx<'_> {
                 .values()
                 .filter(|row| {
                     row.state.is_claimable()
+                        && row.not_before_ms <= selector.due_by_ms.unwrap_or(state.now_ms)
                         && (selector.queues.is_empty() || selector.queues.contains(&row.queue))
                         && state.runs.get(&row.id.run).is_some_and(|run| run.sealed)
                 })
@@ -873,6 +874,7 @@ impl Tx for MemoryTx<'_> {
             dependents: state.waiting_dependents(&row.run, &remaining)?,
             next: remaining.last().filter(|_| more).cloned(),
             row,
+            moved: false,
         }))
     }
 
@@ -3376,6 +3378,7 @@ mod tests {
             queues: vec![],
             only: None,
             after: None,
+            due_by_ms: None,
         };
         assert!(tx.load_claim_context(&selector).unwrap().is_none());
         // A failed mutation poisons the transaction; dropping it undoes all of it.

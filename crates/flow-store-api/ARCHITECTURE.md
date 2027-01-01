@@ -142,15 +142,21 @@ Rules that make this order safe:
 - **Terminal states are immutable**, so an unlocked read of a predecessor that shows a
   terminal state is final. A stale non-terminal read can only make a dependant wait, and
   `reconcile` repairs any lost update from the authoritative rows.
-- **Candidate discovery** (`load_claim_context` without `only`) may use
-  `FOR UPDATE SKIP LOCKED` on the invocation; after the lock the returned row must be the
-  re-read row. Take locks 2 and 3 for that candidate before returning. If the run row is
+- **Candidate discovery** (`load_claim_context` without `only`) returns only due
+  candidates (`not_before_ms` at most `ClaimSelector::due_by_ms`, else the transaction's
+  own time) and may use `FOR UPDATE SKIP LOCKED` on the invocation; after the lock the
+  returned row must be the re-read row. It never locks a candidate that is not due: a
+  parked limit waiter it held would be skipped by a concurrent wake (which also uses
+  `SKIP LOCKED`) and wait for its recheck with the slot free. Take locks 2 and 3 for that candidate before returning. If the run row is
   needed exclusively (budget) and the invocation was locked first by `SKIP LOCKED`, the
   order 4-before-2 is safe only because discovery skips rather than waits; a targeted
   load (`only`) must take the run lock first.
 - **The propagation row comes last.** `load_propagation` finds the row without locking
   it, locks the dependants it names (6), then locks the row (7). If another transaction
-  moved its cursor or deleted it meanwhile, the page is stale and the load is `Transient`.
+  moved its cursor or deleted it meanwhile, that transaction evaluated those successors:
+  the page is `moved` (no dependants, nothing to write) and the engine's step reads again.
+  Two propagation steps of one row (a worker's control step beside `rflow recovery
+  resolve`) therefore both succeed; neither is answered `Transient`.
 - **Scope anchors come after everything else and a claim never waits for one.**
   `load_scopes(keys, wait = false)` tries each anchor and returns `contended` instead of
   waiting, because a claim already holds its invocation lock. `wait = true` (resolution)

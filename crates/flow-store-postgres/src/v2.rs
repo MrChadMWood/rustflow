@@ -131,14 +131,17 @@ queries! {
         FROM @invocation i WHERE i.run = $1 AND i.task = $2 AND i.revision = $3
         /*lock*/ FOR UPDATE";
     // Claim discovery on `invocation_claimable`, in claim order. `$1` is the
-    // served queues (empty: every queue). Skips rows another claim holds.
+    // served queues (empty: every queue), `$2` the store time a candidate
+    // must be due by: a row that is not due is never locked, so a wake that
+    // skips locked waiters never misses a parked one. Skips rows another
+    // transaction holds.
     DISCOVER = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
         i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
         i.gate
         FROM @invocation i
-        WHERE i.state IN ('ready', 'retry_wait', 'deferred')
+        WHERE i.state IN ('ready', 'retry_wait', 'deferred') AND i.not_before_ms <= $2
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
           AND EXISTS (SELECT 1 FROM @run r WHERE r.run = i.run AND r.sealed)
         ORDER BY i.not_before_ms, i.run, i.task LIMIT 1 /*lock*/ FOR UPDATE OF i SKIP LOCKED";
@@ -148,7 +151,7 @@ queries! {
         i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
         i.gate
         FROM @invocation i
-        WHERE i.state IN ('ready', 'retry_wait', 'deferred')
+        WHERE i.state IN ('ready', 'retry_wait', 'deferred') AND i.not_before_ms <= $5
           AND (i.not_before_ms, i.run, i.task) > ($2, $3, $4)
           AND (cardinality($1::text[]) = 0 OR i.queue = ANY($1))
           AND EXISTS (SELECT 1 FROM @run r WHERE r.run = i.run AND r.sealed)
@@ -563,7 +566,8 @@ impl Prepared {
 }
 
 /// Claim discovery as a write transaction sends it, in schema `schema`:
-/// `$1` the served queues. For plan assertions in tests.
+/// `$1` the served queues, `$2` the time candidates are due by. For plan
+/// assertions in tests.
 #[doc(hidden)]
 pub fn claim_discovery_sql(schema: &str) -> String {
     QUERIES[Q::DISCOVER as usize]
@@ -1546,8 +1550,9 @@ impl Tx for PostgresTx<'_> {
             }
             // Discovery skips locked rows, so lock 4 before lock 2 never waits.
             None => {
+                let due = selector.due_by_ms.unwrap_or(now_ms);
                 let candidate = match &selector.after {
-                    None => self.query_opt(Q::DISCOVER, &[&selector.queues])?,
+                    None => self.query_opt(Q::DISCOVER, &[&selector.queues, &due])?,
                     Some(after) => self.query_opt(
                         Q::DISCOVER_AFTER,
                         &[
@@ -1555,6 +1560,7 @@ impl Tx for PostgresTx<'_> {
                             &after.not_before_ms,
                             &after.run,
                             &after.task,
+                            &due,
                         ],
                     )?,
                 };
@@ -1896,23 +1902,29 @@ impl Tx for PostgresTx<'_> {
             .map(|task| (row.run.clone(), task.clone()))
             .collect();
         // Lock 6, then lock 7. Another transaction that moved this row's
-        // cursor meanwhile makes the page stale: run the command again.
+        // cursor meanwhile (it waited for that one's lock 6) evaluated
+        // these successors itself: the page is reported moved, and the
+        // step writes nothing.
         let dependents = self.waiting_dependents(&keys)?;
         let current = self.query_opt(Q::PROPAGATION, &[&row.run, &row.task])?;
-        match current.map(|current| get::<Option<String>>(&current, 0)) {
-            Some(Ok(after)) if after == row.after => {}
+        let moved = match current.map(|current| get::<Option<String>>(&current, 0)) {
+            Some(Ok(after)) => after != row.after,
             Some(Err(error)) => return Err(error),
-            _ => {
-                self.poisoned = true;
-                return Err(StoreError::Transient(
-                    "propagation row changed by a concurrent transaction".into(),
-                ));
-            }
+            None => true,
+        };
+        if moved {
+            return Ok(Some(PropagationPage {
+                dependents: Vec::new(),
+                next: None,
+                row,
+                moved: true,
+            }));
         }
         Ok(Some(PropagationPage {
             dependents,
             next: examined.pop().filter(|_| more),
             row,
+            moved: false,
         }))
     }
 

@@ -403,6 +403,7 @@ impl<S: Store> Engine<S> {
             queues: Vec::new(),
             only: Some(id.clone()),
             after: None,
+            due_by_ms: None,
         })?
         else {
             return Ok(None);
