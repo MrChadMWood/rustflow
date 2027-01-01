@@ -424,7 +424,7 @@ class LocalYamlSDK(unittest.TestCase):
 
     def test_bounds_and_unsupported_options_refuse_before_execution(self):
         for execute in (local.run, local.resume):
-            # Stage 3: a YAML plan with an artifact root runs on the engine.
+            # A YAML plan with an artifact root runs on the engine.
             with self.subTest(execute=execute, args="artifact_root"):
                 assert_admitted(self, execute, self.source, self.db, yaml=self.yaml,
                                 artifact_root="ignored", other=self.native)
@@ -471,7 +471,7 @@ class LocalYamlSDK(unittest.TestCase):
                 self.source, self.db, ["root"], dry_run=True, yaml=self.yaml, assets=["sales:daily"],
             )
         for verb in ("run", "resume"):
-            # Stage 3: a YAML run or resume with an artifact root goes to the engine.
+            # A YAML run or resume with an artifact root goes to the engine.
             # (The CLI reports an unchecked request itself without a built engine.)
             with self.subTest(verb=verb), redirect_stderr(io.StringIO()):
                 if engine() is not None:

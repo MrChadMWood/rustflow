@@ -580,7 +580,7 @@ def summary(table): return table["rows"]
         self.assertIn("--target T", stderr.read_text())
 
     def test_worker_runs_retention_and_retry_safe_retry_on_a_project_target(self):
-        """Trial feedback: `rflow worker --target`, `runs list --flow`, the
+        """`rflow worker --target`, `runs list --flow`, the
         RETENTION_ON_DEMAND plan warning, and retry beside loss_policy."""
         project = self.directory / "watch"
         (project / "flows").mkdir(parents=True)
@@ -669,7 +669,7 @@ def report(): return 1
                                    "missing")[1]["runs"], [])
 
     def test_runs_list_newest_state_and_project_target(self):
-        """Trial feedback: `runs list --newest` and `--state`, and `--target`
+        """`runs list --newest` and `--state`, and `--target`
         on `runs list`, `inspect-materialization` and `deploy submit`."""
         project = self.directory / "listed"
         (project / "flows").mkdir(parents=True)
@@ -737,7 +737,7 @@ def report(): return 1
         self.assertIn("ENGINE_RUN_NOT_FOUND", err.getvalue())
 
     def test_run_commands_read_and_cancel_on_a_project_target(self):
-        """Trial feedback: `--target T [--project DIR]` on inspect (also with
+        """`--target T [--project DIR]` on inspect (also with
         --run-id and --attempts), explain, catalog openlineage-engine and
         export-engine, history export-engine, lineage emit and cancel (a
         task, or the whole run), with the SDK's `target=`."""
@@ -1129,7 +1129,7 @@ class RolesSetting(unittest.TestCase):
 
 
 class CreateSchemaSetting(unittest.TestCase):
-    """`targets.NAME.backend.postgres.create-schema` (D5): off unless set,
+    """`targets.NAME.backend.postgres.create-schema`: off unless set,
     a boolean, and passed to the backend profile as `create_schema`."""
 
     def setUp(self):

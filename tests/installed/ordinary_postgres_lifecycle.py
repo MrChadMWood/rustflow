@@ -296,8 +296,8 @@ def producer():
         run = None
         args = [journey.flow, "materialize", source, *storage]
     else:
-        # A JSON value with --artifact-root is an execution-engine run
-        # (stage 3); a selected rerun is a new linked run of the same
+        # A JSON value with --artifact-root is an execution-engine run;
+        # a selected rerun is a new linked run of the same
         # deployment. The engine leases for 15 s and renews the exact
         # attempt while the body runs.
         run = "lifetime" if route == "fresh" else "selected"

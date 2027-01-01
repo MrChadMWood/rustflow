@@ -1,7 +1,7 @@
 # Finite installed SQLite microbatch baseline
 
 This opt-in observation for [the portable microbatch contract](../docs/architecture/initial-release.md#portable-microbatch-processing-and-reproducible-failure-testing-2-december-2026)
-is a local baseline for R32-M6-02, not a qualification gate. The default is
+is a local baseline, not a qualification gate. The default is
 observation-only; the [worker-count control](#one-vs-two-worker-control) is
 separate and opt-in. Unlike the predecessor capacity budget sweep, both run the public
 `flow run` and `flow inspect` entry points from an already qualified wheel.
@@ -17,7 +17,7 @@ its companion `SHA256SUMS`. From the checkout:
 
 ```sh
 art=/absolute/path/to/qualified/python3.14
-scratch=$(mktemp -d /tmp/opencode/rf-sqlite-microbatch.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-sqlite-microbatch.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS) &&
   python3.14 -B tools/ordinary_sqlite_microbatch.py \
     --wheel "$art"/rustflow_local_preview-0.1.0.dev0+g41d6baa843cc3c7eeea44d9bfb38057193f5149a-cp314-none-linux_x86_64.whl \
@@ -104,7 +104,7 @@ change the fixture and constants used by the PostgreSQL comparisons.
 
 ```sh
 art=/absolute/path/to/qualified/4cf3c53b/python3.14
-scratch=$(mktemp -d /tmp/opencode/rf-sqlite-worker-control.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-sqlite-worker-control.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS) &&
   python3.14 -B tools/ordinary_sqlite_microbatch.py --worker-control \
     --wheel "$art"/rustflow_local_preview-0.1.0.dev0+g4cf3c53b62e56c694b6947f674584b3860bc2b05-cp314-none-linux_x86_64.whl \
@@ -159,9 +159,8 @@ and after. DAG SHA-256:
 
 All eight runs had 18 first-attempt successes, the same 12 managed results
 (7,774,880 exact encoded bytes, 15,549,760 bytes counted by incoming graph
-edge) and identical alternating `False`/`None` sinks after reopen. Full local
-evidence: `/tmp/opencode/r32-window3-sqlite-worker-baseline.dKHNN6/measurements.json`
-(SHA-256 `0f68d226b127bd112f536719153adb7a49e6807b5399b85f18693db8bf9d3410`).
+edge) and identical alternating `False`/`None` sinks after reopen. The recorded
+`measurements.json` has SHA-256 `0f68d226b127bd112f536719153adb7a49e6807b5399b85f18693db8bf9d3410`.
 
 Both slots accepted work in every two-worker sample, and `flow run` took less
 elapsed time with two workers in each of these four pairs. This is an

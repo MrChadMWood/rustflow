@@ -572,7 +572,7 @@ def admission(case):
     pending = case.flow("deploy", "status")["pending"]
     require(pending["held"] == 1 and pending["blocked_runs"] == 1,
             f"deploy status does not count the hold: {pending}")
-    # (D1) Every later scheduled-job invocation reports the hold, also one
+    # Every later scheduled-job invocation reports the hold, also one
     # that touches none of q1's tasks, until it is resolved.
     for attempt in ("first", "second"):
         out = case.command(f"run --target with a hold ({attempt})", "run", "--target", "shared",

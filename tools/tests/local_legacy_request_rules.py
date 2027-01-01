@@ -1,6 +1,6 @@
 """Frozen base-commit SDK request rules (235a4a33c), for the differential test only.
 
-This is the Python copy of the route matrix that stage 0 deleted from
+This is the Python copy of the route matrix that was removed from
 `python/rflow/local.py`: `_execution_request`, `_run_request` and
 `_resume_linked_request` with their `_*_SCOPE_ERROR` constants, verbatim from
 the base commit. `test_local_plan_request_rules` runs it in the namespace of the

@@ -1,6 +1,6 @@
 # Installed scalar baseline: SQLite and local PostgreSQL
 
-This is one bounded R32-M6-02 measurement on the retained `154b16d9` CPython
+This is one bounded measurement on the retained `154b16d9` CPython
 3.14 wheel. The same three dependent Python tasks run with one task worker on
 both backends. Each task sleeps for either 5 or 150 ms, then returns an inline
 scalar. The chain returns `False`, `42`, and `None`; the consumers check their
@@ -20,8 +20,8 @@ PostgreSQL with `--pull=never --network=none` on a disposable persistent volume.
 
 ```sh
 set -eu
-art=/absolute/path/to/r32-beta-reported-declaration-154b16d9/cp314
-scratch=$(mktemp -d /tmp/opencode/r32-scalar.XXXXXX)
+art=/absolute/path/to/154b16d9/cp314
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-scalar.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS)
 python3.14 -B tools/ordinary_scalar_measurement.py \
   --wheel "$art"/*.whl \
@@ -264,8 +264,8 @@ containing the `f6ffb4bb` wheel and `SHA256SUMS`:
 
 ```sh
 set -eu
-art=/absolute/path/to/r32-beta-inactive-placed-named-f6ffb4bb
-scratch=$(mktemp -d /tmp/opencode/r32-json.XXXXXX)
+art=/absolute/path/to/f6ffb4bb
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-json.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS) >"$scratch/manifest.log"
 
 python3.14 -B tools/ordinary_scalar_measurement.py \
@@ -328,7 +328,7 @@ unconfigured PostgreSQL runner-loss holds and CAS drift refusal, and
 configured PostgreSQL retry eligibility, exhaustion and loss.
 No timed batch was collected. Raw evidence:
 
-| Log under `/tmp/opencode/r32-json-resume.cOHLkS` | SHA-256 |
+| Log | SHA-256 |
 | --- | --- |
 | `manifest.log` | `0a9d7f2d083713e24510c34c0dea2fbf743cf76ae569df395db7f994bafbebf9` |
 | `paired-final.json` | `b79a922a1c46eedbd7982e9f77b2e51df3c8b72b6b457c1014e0982c07bdfc17` |
@@ -351,7 +351,7 @@ the empty SQL destination and CAS unchanged. Both named checks passed with
 their original producer receipts. The maintained gates ran concurrently; no
 timing comparison was made.
 
-Local logs in `/tmp/opencode/r32-json.E6GDkW`:
+Recorded local logs:
 
 | Log | SHA-256 |
 | --- | --- |
@@ -490,8 +490,8 @@ sample pair backend  sleep_ms  setup_ns   fresh_run_ns  resume_ns  inspect_ns
 Raw startup pairs (`Python import`, `rflow --version`, ns):
 `(45177788, 43097957)`, `(41087456, 45488360)`, `(49574729, 42551368)`,
 `(33446011, 50730615)`, `(36336136, 43856172)`.
-Full local JSON, including native evidence and input digests:
-`/tmp/opencode/r32-scalar-final.kwl0WT/observations.json`, SHA-256
+The full local `observations.json`, including native evidence and input
+digests, has SHA-256
 `bee28dad999f103731c577ebcf9b2810f8b6755a6c4f7438c2425c01cf53346f`.
 
 The numbers are descriptive of this machine and fixture. With five runs per

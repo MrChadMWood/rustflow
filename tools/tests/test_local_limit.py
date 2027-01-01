@@ -1,4 +1,4 @@
-"""`rflow.local.limit` (R32-M4-02 item L5): a task that holds a limit with
+"""`rflow.local.limit`: a task that holds a limit with
 ``slots: 1`` spaces its own calls.
 
 The pacing is local to the task's process, so every case here runs on a

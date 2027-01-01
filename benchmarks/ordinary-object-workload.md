@@ -1,7 +1,7 @@
 # Installed ordinary-object workload (local SQLite)
 
-`tools/ordinary_object_workload.py` records raw observations for a bounded slice
-of R32-M6-02. It uses `rflow.local.task`, `run`, and `inspect` from the installed
+`tools/ordinary_object_workload.py` records raw observations for a bounded
+ordinary-object workload. It uses `rflow.local.task`, `run`, and `inspect` from the installed
 preview wheel. It does not replace the maintained gate or the installed object,
 retry, recovery, and scientific-package verification journeys.
 
@@ -194,7 +194,7 @@ perform the same work. Keep first and warm measurements separate.
 A small smoke verifies wiring only. This driver does not measure isolated
 claim/commit or codec latency, queue fairness, failure recovery, worker drain
 and reassignment, historical scans, retention or shared storage/workers. It
-qualifies neither a performance target nor the entire R32-M6-02 exit.
+qualifies no performance target.
 
 ## Observed 64-task run on `607ef6c0`
 

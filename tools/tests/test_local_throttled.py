@@ -1,4 +1,4 @@
-"""`rflow.local.Throttled` and its ``retry_after`` (R32-M4-02 item L4).
+"""`rflow.local.Throttled` and its ``retry_after``.
 
 ``retry_after`` is seconds or a raw ``Retry-After`` header value, which may
 be an HTTP-date; ``retry_after_ms`` is the delay in milliseconds the task's

@@ -147,7 +147,7 @@ class LocalDeadlineSDK(unittest.TestCase):
             patch.object(local, "environment", side_effect=AssertionError),
         ):
             for command in (local.run, local.resume):
-                # Stage 3: a deadline plan, with retries on PostgreSQL or with
+                # A deadline plan, with retries on PostgreSQL or with
                 # an artifact root, runs on the engine.
                 with self.subTest(command=command.__name__, kwargs="postgres"):
                     assert_admitted(self, command, self.source, None, postgres=True)

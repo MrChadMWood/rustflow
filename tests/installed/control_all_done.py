@@ -33,7 +33,7 @@ from postgres_preview import DSN, Journey, check_postgres_failure_retention
 
 JOIN = 'after=["b_parent", "a_parent"], trigger_rule="all_done"'
 # Only its redacted form may be retained, as the attempt failure message.
-# The engine keeps the source in its plan document (D8), so the text is built
+# The engine keeps the source in its plan document, so the text is built
 # at run time: only the raised exception, not the source, may carry it.
 FAIL = f'raise ValueError(bytes.fromhex("{FAILURE_EXCEPTION.encode().hex()}").decode())'
 RETRY = "raise RetryTask()"
@@ -281,7 +281,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     def reopen(report):
         before = snapshot()
         data = "\n".join(before).encode() if postgres else b"".join(before.values())
-        # The plan document retains the source by design (D8); its path and
+        # The plan document retains the source by design; its path and
         # every diagnostic must still be absent.
         for token in journey.sentinels:
             require(
@@ -676,7 +676,7 @@ def check_preflight(journey, site_packages):
             if label == "join with data input":
                 invalid = invalid.replace("def cleanup():", "def cleanup(value):")
             if label in ("join with data input", "join with retry"):
-                # Authoring admits these for the execution engine (stage 2);
+                # Authoring admits these for the execution engine;
                 # the frozen old route refuses them natively (below).
                 continue
             reason = (
@@ -687,15 +687,15 @@ def check_preflight(journey, site_packages):
             refuse(label + " plan", invalid, "plan", source, error=reason)
             refuse(label + " run", invalid, "run", source, *storage, error=reason)
 
-    # Plain runs take the execution engine (stage 2): a join with retry is
+    # Plain runs take the execution engine: a join with retry is
     # admitted there, and a required data input from a predecessor the
-    # tolerant rule lets fail is refused by decision D6 before any state.
+    # tolerant rule lets fail is refused before any state.
     invalid = DAG.replace(JOIN, JOIN + ', inputs={"value": "b_parent"}')
     invalid = invalid.replace("def cleanup():", "def cleanup(value):")
     refuse("join with required data input run", invalid, "run", source, *storage,
            error="REQUIRED_INPUT_FROM_TOLERATED_FAILURE")
-    # An artifact store is a value representation, not an execution route
-    # (stage 3): the engine runs the join with --artifact-root exactly as
+    # An artifact store is a value representation, not an execution route:
+    # the engine runs the join with --artifact-root exactly as
     # without it, small values stay inline and the store stays empty.
     check_artifact_backed(journey)
     check_materialize(journey)

@@ -1,6 +1,6 @@
 """Verify absolute task cutoffs on the installed dedicated PostgreSQL preview.
 
-Plain plans run on the execution engine (stage 2): a passed cutoff settles a
+Plain plans run on the execution engine: a passed cutoff settles a
 task as a `deadline` failure at its next claim, a body is stopped before its
 cutoff, and every report is passive and reproducible on reopen."""
 
@@ -92,8 +92,8 @@ def check_past(pg, site_packages):
         assert not case.command("run", *case.arguments, code=2, error="deadline_at_ms")
     case.source.write_text(source, encoding="utf-8")
     assert pg.sql(case.db, "SELECT to_regnamespace('flow_native_v2') IS NULL").strip() == "t"
-    # An artifact store is a value representation, not an execution route
-    # (stage 3): the engine settles the passed cutoff with --artifact-root
+    # An artifact store is a value representation, not an execution route:
+    # the engine settles the passed cutoff with --artifact-root
     # exactly as without it, and the small value stays inline.
     cas = case.cwd / "cas"
     cas.mkdir(mode=0o700)

@@ -500,7 +500,7 @@ def check_failure(journey):
     journey.sql("postgres", f"ALTER DATABASE {db} RESET default_transaction_read_only")
     require(effects.read_bytes() == initial, "inspect repeated task effects")
     shutil.copyfile(FIXTURES / "failure.py", source)
-    # A deployment holds any number of runs (stage 2): the same plan submitted
+    # A deployment holds any number of runs: the same plan submitted
     # again is a second run; the first run's report is unchanged.
     second = journey.command("same database second run", run, cwd=cwd, env=env, code=1)
     check_report(second, expected)
@@ -526,7 +526,7 @@ def check_postgres_failure_retention(journey, db, cwd, env, expected, retained=N
     """The exception survives only as the redacted attempt failure message.
 
     `source` names sentinels of the task source itself, which an execution
-    engine plan document retains by design (D8)."""
+    engine plan document retains by design."""
     from failure_retention import (
         check_attempt_failures, check_postgres_retention, failure_message,
     )
@@ -605,7 +605,7 @@ def check_bad_endpoint(journey):
 
 def check_socket_url(journey):
     """Execution-engine commands take a postgresql:// URL naming the socket
-    directory (stage 4): it reaches the same server as the keyword DSN."""
+    directory: it reaches the same server as the keyword DSN."""
     db = "socket_url"
     journey.sql("postgres", f"CREATE DATABASE {db}")
     control = journey.root / db
@@ -889,7 +889,7 @@ def main():
                     # Plain plans run on the execution engine. The acceptance
                     # ACK, renewal ACK and start-capacity faults are internal
                     # to the old PostgreSQL scalar route's sessions, which only
-                    # legacy-facet plans still reach (stage 5); the engine's
+                    # legacy-facet plans still reach; the engine's
                     # lost-reply and backend-loss cases are
                     # ordinary_fault_boundaries --backend-loss and the
                     # flow-engine fault corpus.

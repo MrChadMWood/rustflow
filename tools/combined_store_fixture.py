@@ -319,7 +319,7 @@ def main():
     parser.add_argument("execution_checkout", type=Path)
     parser.add_argument("--source", choices=(SOURCE, QUALIFIED_SOURCE), default=SOURCE,
                         help="exact execution source (qualified baseline only for completion-replay)")
-    parser.add_argument("--run-authorized", action="store_true", help="start new local services after coordinator approval")
+    parser.add_argument("--run-authorized", action="store_true", help="starts local services; pass to confirm")
     args = parser.parse_args()
     try:
         if any(key.startswith("GIT_") for key in os.environ):

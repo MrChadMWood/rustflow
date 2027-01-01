@@ -933,8 +933,8 @@ SCENARIOS = {
     "extended_retry": scenario_extended_retry,
     "hold": scenario_hold,
     "loss_safe": scenario_loss_safe,
-    # `rerun` of an execution-engine run comes with linked runs (stage 5);
-    # scenario_rerun is rebound there.
+    # `rerun` of an execution-engine run needs linked runs; scenario_rerun
+    # is rebound once they exist.
     "cancel": scenario_cancel,
     "cancel_run": scenario_cancel_run,
     "objects_json": objects("json"),

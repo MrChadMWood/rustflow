@@ -451,8 +451,8 @@ def check_interrupted(journey):
 
 
 def check_artifact_backed(journey):
-    """An artifact store is a value representation, not an execution route
-    (stage 3): a passed cutoff settles exactly as without --artifact-root."""
+    """An artifact store is a value representation, not an execution route:
+    a passed cutoff settles exactly as without --artifact-root."""
     run = Run(journey, "artifact_past", ROOT_TASK)
     cas = run.cwd / "cas"
     cas.mkdir(mode=0o700)
@@ -557,7 +557,7 @@ def check_preflight(journey, site_packages, parent):
 
     # A deadline with retry on PostgreSQL, a deadline beside a trigger rule
     # and a direct native frame whose cutoff differs from the source are the
-    # execution engine's plans now (stage 2): the frame is the plan.
+    # execution engine's plans: the frame is the plan.
     del all_done
 
 

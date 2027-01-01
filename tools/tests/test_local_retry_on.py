@@ -1,4 +1,4 @@
-"""``retry={"on": [...]}``: retry on named exception types (decision D6).
+"""``retry={"on": [...]}``: retry on named exception types.
 
 The declaration is read without running the source: each name is a
 builtin exception's bare name or a dotted ``module.Name`` path, checked for

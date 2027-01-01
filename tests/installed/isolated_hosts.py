@@ -23,7 +23,7 @@ with one veth port on that bridge:
 relay that exposes the declared address as a Unix socket, for the legacy
 capture commands of ``automation_independent_hosts.py`` (R32-E), which only
 reach PostgreSQL through a socket DSN (``socket_env``). It is removed with
-those commands (stage 7).
+those commands.
 
 Link latency: ``delay(one_way_ms)`` adds a netem qdisc to both directions of
 a host's switch link (the lab-side port and the host's own ``eth0``), so the
@@ -43,7 +43,7 @@ only (it does not change any real clock).
 Optional S3 service: ``s3_bridge`` runs *before* ``reexec_in_lab`` in the
 real network namespace and relays a private Unix socket to one loopback TCP
 port, where a disposable MinIO container is published later from inside the
-lab (no lane uses it yet: object exchange across hosts belongs to stage 3). The bridge dies with the lab (parent-death signal). ``Lab.s3_host`` then
+lab (no lane uses it yet). The bridge dies with the lab (parent-death signal). ``Lab.s3_host`` then
 starts an S3 host that relays TCP 9000 on its declared address to that socket,
 so worker hosts reach the bucket only through the declared S3 endpoint, as
 they reach the database only through the declared database endpoint.

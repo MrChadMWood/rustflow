@@ -6,7 +6,7 @@ asynchronous performance tier: it is not a gate lane, and no phase has a
 budget.
 
 ```sh
-python3.14 -B tools/attempt_overhead.py "$WHEEL" --scratch /tmp/opencode/overhead \
+python3.14 -B tools/attempt_overhead.py "$WHEEL" --scratch "${TMPDIR:-/tmp}/overhead" \
   --postgres --table overhead.md --raw overhead.raw.json > overhead.json
 ```
 
@@ -73,9 +73,7 @@ it never does; summaries use the quiet repetitions when there are any.
 
 ## Results
 
-The first measurement, its breakdown and the recommendation on a warm
-interpreter per slot are recorded with the workspace evidence of W12
-(`r32-attempt-overhead`). In short, on a release wheel: the Python child's
+On the first measurement, on a release wheel: the Python child's
 start (interpreter and `rflow` import) is about 35 ms, roughly 70% of a
 serial attempt and 80% of its CPU; a claim and a completion are each under
 3 ms of work, plus a durable commit on SQLite; the loop takes about 0.02 ms

@@ -120,7 +120,7 @@ class TypedConfig(unittest.TestCase):
     def test_public_storage_fields_reach_native(self):
         # No storage field of a configured run is a route refusal any more.
         for method in (local.run, local.resume):
-            # Stage 3: the execution engine takes a configuration without an
+            # The execution engine takes a configuration without an
             # artifact root and on PostgreSQL.
             for fields in ({"artifact_root": None}, {"db": None, "postgres": True}):
                 with self.subTest(method=method.__name__, fields=fields):

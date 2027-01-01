@@ -2,8 +2,8 @@
 function for several tasks.
 
 Cases SC01-SC08 and SC17-SC23 (docs/architecture/structural-columns.md) and
-R32-G07, an asset's optional description, owners and tags, and decision D8,
-its optional physical dataset (docs/runbooks/asset-roles.md).
+R32-G07, an asset's optional description, owners and tags, and its
+optional physical dataset (docs/runbooks/asset-roles.md).
 Python checks run without a native build. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build) the YAML parser, the
 native plan check and engine runs on SQLite are exercised too; task bodies
@@ -1154,7 +1154,7 @@ _TOTALS_DATASET = {"namespace": "s3://lake", "name": "sales/totals.json"}
 
 
 class PhysicalDataset(Folder):
-    """Decision D8: an asset's optional physical dataset (OpenLineage
+    """An asset's optional physical dataset (OpenLineage
     namespace and name) in the static Python plan."""
 
     def setUp(self):
@@ -1219,7 +1219,8 @@ class PhysicalDataset(Folder):
 
 
 class NativePhysicalDataset(Folder):
-    """Decision D8 through the YAML parser, the engine and lineage."""
+    """An asset's physical dataset through the YAML parser, the engine and
+    lineage."""
 
     def setUp(self):
         super().setUp()

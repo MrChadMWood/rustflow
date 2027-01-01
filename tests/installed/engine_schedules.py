@@ -68,7 +68,7 @@ adds are left out of the expectations.
    ``ahead`` (no early ``start``) refuses a tick of the year before the
    current period with ``SCHEDULE_NOT_A_TICK`` naming its pinned range and
    saying to set the schedule's ``start`` earlier, in ``rflow schedules
-   skip`` and ``rflow run --tick`` alike (W7, F9, F10);
+   skip`` and ``rflow run --tick`` alike;
 7. every other run a schedule started succeeded, ``rflow schedules show`` lists
    recent requests newest first and its evaluations, and ``ahead``'s next
    ticks carry the gap.

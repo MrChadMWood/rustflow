@@ -1,9 +1,9 @@
-"""The SDK and `rflow` CLI surface of the execution engine (migration stage 2).
+"""The SDK and `rflow` CLI surface of the execution engine.
 
 Request building is checked without a native build. With
 a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), the engine verbs run
 for real on SQLite: submit (``slots=0``), many runs per deployment, list,
-inspect, explain, cancel, the optional-input rule (D6), dispatch by legacy
+inspect, explain, cancel, the optional-input rule, dispatch by legacy
 facet, and the refusal of execution while the worker loop is not linked.
 """
 
@@ -82,7 +82,7 @@ class EngineRequests(unittest.TestCase):
 
     def test_only_optional_annotations_are_admitted(self):
         # A task's passive return annotation is admitted; parameter
-        # annotations remain the optional (D6) and dependency-default forms.
+        # annotations remain the optional and dependency-default forms.
         for signature in ("def c(x: int, y=None)", "def c(x: int = None, y=None)",
                           "def c(x, y: int) -> int", "def c(x, y) -> f()"):
             with self.subTest(signature=signature):
@@ -264,7 +264,7 @@ class EngineVerbs(unittest.TestCase):
         try:
             report = local.run(self.source, self.db, slots=2, run_id="executed")
         except local.LocalCommandError as error:
-            # Until the stage 2 worker loop is linked into this build.
+            # Until the engine worker loop is linked into this build.
             self.assertRegex(str(error), "^ENGINE_NOT_LINKED")
         except local.LocalRunIncomplete as incomplete:
             self.fail(f"engine run did not complete: {incomplete}")

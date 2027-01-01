@@ -45,7 +45,7 @@ The journey checks that:
    retries and fails with no record of any attempt; the asset's records
    are still the first run's;
 5. a recording task may declare ``loss_policy="retry_safe"`` beside
-   ``retry`` on a project target (R32-M4-01). In a third store, behind the
+   ``retry`` on a project target. In a third store, behind the
    project target ``shared``, ``fetch`` records ``history:raw`` for ``eu``
    and ``us`` with a check, and its body waits on a gate file. The whole
    ``rflow run --target shared history`` process group is killed (SIGKILL)

@@ -152,7 +152,7 @@ class ObjectTests(unittest.TestCase):
                 local._plan(prefix + source)
 
     def test_scope_rejections_and_max_attempts_happen_before_native(self):
-        # Stage 3: object values run on the execution engine on either backend,
+        # Object values run on the execution engine on either backend,
         # with or without a store (inline up to 16 KiB, otherwise
         # output_too_large), with any attempt bound and slot count.
         for call in (
@@ -320,7 +320,7 @@ class ObjectTests(unittest.TestCase):
                 self.assertEqual(args[:4], [command, "--postgres", "--object-store", str(config)])
                 self.assertNotIn("--artifact-root", args)
                 self.assertIs(json.loads(frame)["artifacts"], True)
-                # Stage 3: the engine publishes to S3 with an artifact root
+                # The engine publishes to S3 with an artifact root
                 # readable beside it, and on SQLite; only the old routes read
                 # an expected incarnation.
                 for extra in ({"artifact_root": self.root}, {"postgres": False, "db": self.db}):

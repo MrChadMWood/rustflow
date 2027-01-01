@@ -5,7 +5,7 @@ planning for ``rflow run``) and ``rflow.task``/``DAG`` (authoring). It
 lowers exactly as ``inputs={...}``. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE``, or the current debug build), a marker-wired DAG runs on SQLite through ``rflow run``
 (the old ordinary object route) and through the engine (``--slots``), including a
-tolerant join whose optional marker input receives None (D6).
+tolerant join whose optional marker input receives None.
 """
 
 import json
@@ -24,7 +24,7 @@ CONTEXT = {
     "environment_id": "environment", "policy_id": "policy", "resources": {},
 }
 
-# The user's example, verbatim apart from the import.
+# A JSON-returning producer and a consumer whose parameter default is its output.
 EXAMPLE = """\
 from rflow.local import task
 
@@ -287,7 +287,7 @@ class NativeRun(unittest.TestCase):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
 
     def test_flow_run_passes_the_upstream_value(self):
-        # The user's shape: a JSON object producer and a marker-wired consumer.
+        # A marker-wired JSON object producer and consumer.
         source = _write(self, """\
 from rflow.local import task
 
@@ -318,7 +318,7 @@ def count_orders(rows: list[dict] = captured.output) -> int:
         tasks = report["tasks"]
         self.assertEqual(tasks["a"]["value"], 1, report)
         self.assertEqual(tasks["fail_b"]["state"], "failed", report)
-        # D6: the failed producer's optional marker input arrives as None;
+        # The failed producer's optional marker input arrives as None;
         # the succeeded producer's value arrives as the value.
         self.assertEqual(tasks["j"]["value"], 101, report)
         # Without the optional annotation the engine refuses the plan.
