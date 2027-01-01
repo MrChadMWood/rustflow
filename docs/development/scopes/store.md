@@ -1315,6 +1315,14 @@ process) is passed: the waiter takes the lock if it is free. The turn is
 advisory; a process writing without it (an `sqlite3` shell) meets only
 SQLite's lock, and the writer lock remains the whole lock order.
 
+A commit group (`Store::group`; the worker's completions and claims of one loop pass,
+at most 16 commands) is one turn: its first write takes the turn and begins
+`BEGIN IMMEDIATE`, each command is a savepoint of that transaction, and `commit_group`
+commits them all at once. A write waiting meanwhile goes before the group's writer's next
+group (`a_waiting_write_goes_before_a_busy_writers_next_commit_group`). If SQLite rolls the
+group's transaction back on its own (an I/O error), no later command runs outside it and
+the group's commit is reported unknown. PostgreSQL does not group.
+
 `a_waiting_write_goes_before_a_busy_writer_writes_again` (flow-store
 `v2_conformance`) pauses one connection's write inside its COMMIT until a
 second connection's write has met the lock, lets the first ask for its next

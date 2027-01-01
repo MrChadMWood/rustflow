@@ -546,6 +546,49 @@ def double(value):
         # What reads it still does.
         self.assertIsInstance(local._distribution_version(), str)
 
+    def test_the_child_loads_no_public_export_it_does_not_use(self):
+        import subprocess
+
+        probe = (
+            "import sys, rflow._engine_worker; "
+            "print(sorted(m for m in ('rflow.authoring', 'rflow.client', "
+            "'rflow._protected_recovery', 'rflow._inbox_resolution') if m in sys.modules))"
+        )
+        loaded = subprocess.run(
+            [sys.executable, "-P", "-c", probe], env=self.env, capture_output=True, text=True,
+            check=True,
+        )
+        self.assertEqual(loaded.stdout.strip(), "[]")
+
+    def test_every_public_name_resolves_lazily_to_its_defining_object(self):
+        import subprocess
+
+        # A fresh interpreter: the names load on first use, each to the very
+        # object its module defines, and dir() lists them all beforehand.
+        probe = "\n".join([
+            "import importlib, sys, rflow",
+            "assert 'rflow.client' not in sys.modules",
+            "assert set(rflow.__all__) <= set(dir(rflow))",
+            "from rflow import task, reconcile_inbox, repeat_once, run",
+            "for name in rflow.__all__:",
+            "    module = importlib.import_module('rflow.' + rflow._EXPORTS[name])",
+            "    assert getattr(rflow, name) is getattr(module, name), name",
+            "assert set(rflow._EXPORTS) == set(rflow.__all__)",
+            "assert rflow.client is sys.modules['rflow.client']",
+            "assert rflow.authoring is sys.modules['rflow.authoring']",
+            "try:",
+            "    rflow.not_a_name",
+            "except AttributeError:",
+            "    pass",
+            "else:",
+            "    raise AssertionError('an unknown name resolved')",
+            "print('ok')",
+        ])
+        done = subprocess.run(
+            [sys.executable, "-P", "-c", probe], env=self.env, capture_output=True, text=True,
+        )
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "ok"), done.stderr)
+
     def test_a_traced_child_appends_its_phases_in_order(self):
         trace = self.directory / "trace.jsonl"
         self.child()

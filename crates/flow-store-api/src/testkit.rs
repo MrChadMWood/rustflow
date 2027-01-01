@@ -43,6 +43,29 @@ pub struct Controls {
     on_output_read: Arc<Mutex<Option<OutputReadHook>>>,
     /// Dependant edges returned by readiness loads so far.
     dependent_edge_reads: Arc<AtomicU64>,
+    /// Every durable write commit of any handle, in commit order.
+    durable: Arc<Mutex<Vec<DurableCommit>>>,
+}
+
+/// One durable write commit: a write transaction committed on its own, or
+/// a commit group ([`Store::group`]) with every transaction it kept. The
+/// counts are of the mutations those transactions applied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DurableCommit {
+    /// Write transactions made durable by this commit.
+    pub transactions: u32,
+    /// Attempts inserted: claims.
+    pub claims: u32,
+    /// Attempts given an outcome under a commit id: completions.
+    pub outcomes: u32,
+}
+
+impl DurableCommit {
+    fn add(&mut self, other: Self) {
+        self.transactions += other.transactions;
+        self.claims += other.claims;
+        self.outcomes += other.outcomes;
+    }
 }
 
 impl Default for Controls {
@@ -57,6 +80,7 @@ impl Default for Controls {
             limit_reads: Arc::default(),
             on_output_read: Arc::default(),
             dependent_edge_reads: Arc::default(),
+            durable: Arc::default(),
         }
     }
 }
@@ -132,6 +156,22 @@ impl Controls {
         self.dependent_edge_reads.load(Ordering::SeqCst)
     }
 
+    /// Every durable write commit any handle made so far, in order. A
+    /// commit reported `Unknown` is recorded only when it took effect.
+    pub fn durable_commits(&self) -> Vec<DurableCommit> {
+        self.durable
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn record(&self, commit: DurableCommit) {
+        self.durable
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(commit);
+    }
+
     fn read_dependents(&self, dependents: &[Dependent]) {
         let edges: usize = dependents.iter().map(|d| d.edges.len()).sum();
         self.dependent_edge_reads
@@ -142,6 +182,18 @@ impl Controls {
 pub struct Controlled<S> {
     pub inner: S,
     pub controls: Controls,
+    /// What the open commit group kept so far; `None` outside a group.
+    pub group: Option<Arc<Mutex<DurableCommit>>>,
+}
+
+impl<S> Controlled<S> {
+    pub fn new(inner: S, controls: Controls) -> Self {
+        Self {
+            inner,
+            controls,
+            group: None,
+        }
+    }
 }
 
 impl<S: Store> Store for Controlled<S> {
@@ -155,7 +207,50 @@ impl<S: Store> Store for Controlled<S> {
             inner: self.inner.begin(intent)?,
             controls: self.controls.clone(),
             wrote: false,
+            kept: DurableCommit::default(),
+            group: self.group.clone(),
         })
+    }
+
+    fn group(&mut self) -> StoreResult<bool> {
+        let grouped = self.inner.group()?;
+        if grouped && self.group.is_none() {
+            self.group = Some(Arc::default());
+        }
+        Ok(grouped)
+    }
+
+    /// The injected commit fault applies to the group's commit, not to the
+    /// savepoints of its transactions.
+    fn commit_group(&mut self) -> StoreResult<CommitOutcome> {
+        let Some(group) = self.group.take() else {
+            return self.inner.commit_group();
+        };
+        let kept = *group.lock().unwrap_or_else(|poison| poison.into_inner());
+        let fault = if kept.transactions > 0 {
+            self.controls.commit_fault.swap(0, Ordering::SeqCst)
+        } else {
+            0
+        };
+        let outcome = match fault {
+            1 => self.inner.commit_group().map(|_| CommitOutcome::Unknown),
+            2 => {
+                // Lost: the group is rolled back, as a process that stopped
+                // before its commit; the handle goes on with its next group.
+                self.inner.abandon_group()?;
+                return Ok(CommitOutcome::Unknown);
+            }
+            _ => self.inner.commit_group(),
+        }?;
+        if kept.transactions > 0 && (fault == 1 || outcome == CommitOutcome::Committed) {
+            self.controls.record(kept);
+        }
+        Ok(outcome)
+    }
+
+    fn abandon_group(&mut self) -> StoreResult<()> {
+        self.group = None;
+        self.inner.abandon_group()
     }
 }
 
@@ -163,6 +258,10 @@ pub struct ControlledTx<T> {
     inner: T,
     controls: Controls,
     wrote: bool,
+    /// What this transaction applied.
+    kept: DurableCommit,
+    /// The open commit group this transaction is part of.
+    group: Option<Arc<Mutex<DurableCommit>>>,
 }
 
 impl<T> ControlledTx<T> {
@@ -1043,19 +1142,48 @@ impl<T: Tx> Tx for ControlledTx<T> {
             mutations.retain(|mutation| !matches!(mutation, Mutation::PutPropagation(_)));
         }
         self.wrote = true;
+        for mutation in &mutations {
+            match mutation {
+                Mutation::InsertAttempt(_) => self.kept.claims += 1,
+                Mutation::UpdateAttempt { set, .. } if set.commit.is_some() => {
+                    self.kept.outcomes += 1;
+                }
+                _ => {}
+            }
+        }
         self.inner.apply(mutations)
     }
 
     fn commit(self) -> StoreResult<CommitOutcome> {
+        let kept = DurableCommit {
+            transactions: 1,
+            ..self.kept
+        };
+        // A transaction of a group is kept in the group; the fault is the
+        // group commit's.
+        if let Some(group) = &self.group {
+            let outcome = self.inner.commit()?;
+            if self.wrote {
+                group
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .add(kept);
+            }
+            return Ok(outcome);
+        }
         let fault = if self.wrote {
             self.controls.commit_fault.swap(0, Ordering::SeqCst)
         } else {
             0
         };
-        match fault {
+        let outcome = match fault {
             1 => self.inner.commit().map(|_| CommitOutcome::Unknown),
-            2 => Ok(CommitOutcome::Unknown), // dropping the inner transaction rolls back
+            2 => return Ok(CommitOutcome::Unknown), // dropping the inner transaction rolls back
             _ => self.inner.commit(),
+        }?;
+        if self.wrote && (fault == 1 || outcome == CommitOutcome::Committed) {
+            self.controls.record(kept);
         }
+        Ok(outcome)
     }
 }

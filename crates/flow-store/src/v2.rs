@@ -11,8 +11,10 @@ use flow_store_api::schema::{FORMAT, SQLITE_APPLICATION_ID, render_sqlite};
 use flow_store_api::*;
 use flow_store_api::{automation, retention, values};
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    Connection, DropBehavior, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params,
 };
+use std::cell::Cell;
 use std::{fs::OpenOptions, path::Path, time::Duration};
 
 fn db(error: rusqlite::Error) -> StoreError {
@@ -37,6 +39,89 @@ pub struct SqliteStore {
     /// `None` for a read-only store, which never writes.
     turns: Option<turns::Turns>,
     wait: Duration,
+    /// The commit group of [`Store::group`].
+    group: Cell<Group>,
+}
+
+/// Where a commit group ([`Store::group`]) stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    /// None: every transaction is its own `BEGIN IMMEDIATE` ... `COMMIT`.
+    Off,
+    /// Requested, nothing written yet: the first write transaction begins
+    /// the group's `BEGIN IMMEDIATE` in its turn.
+    Requested,
+    /// The group's transaction is open and holds the writer lock; each
+    /// command's transaction is a savepoint of it.
+    Open,
+    /// SQLite rolled the group's transaction back on its own (an I/O error,
+    /// a full disk): what it kept is gone. No command joins it, and its
+    /// commit is reported `Unknown`, so each command is resolved by
+    /// identity.
+    Broken,
+}
+
+/// The name of a command's savepoint inside a group. One command's
+/// transaction is open at a time (it borrows the store).
+const COMMAND: &str = "rflow_command";
+
+/// One command's transaction: its own, or a savepoint of the open group.
+/// Both read as the connection.
+pub(crate) enum Scope<'c> {
+    Own(Transaction<'c>),
+    Grouped(Savepoint<'c>),
+}
+
+/// A command's savepoint in the open group. Dropped without `commit`, it
+/// rolls back exactly what the command applied and leaves the group open.
+pub(crate) struct Savepoint<'c> {
+    conn: &'c Connection,
+    open: bool,
+}
+
+impl<'c> Scope<'c> {
+    fn savepoint(conn: &'c Connection) -> StoreResult<Self> {
+        conn.execute_batch(&format!("SAVEPOINT {COMMAND}"))
+            .map_err(db)?;
+        Ok(Self::Grouped(Savepoint { conn, open: true }))
+    }
+
+    /// Keep what the command applied: durable for its own transaction, in
+    /// the group (durable at [`Store::commit_group`]) for a savepoint.
+    fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Own(tx) => tx.commit(),
+            Self::Grouped(mut savepoint) => {
+                let released = savepoint.conn.execute_batch(&format!("RELEASE {COMMAND}"));
+                // A release that failed keeps nothing: the drop rolls the
+                // command back, so the group never holds a write its caller
+                // was told failed.
+                savepoint.open = released.is_err();
+                released
+            }
+        }
+    }
+}
+
+impl Drop for Savepoint<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self
+                .conn
+                .execute_batch(&format!("ROLLBACK TO {COMMAND}; RELEASE {COMMAND}"));
+        }
+    }
+}
+
+impl std::ops::Deref for Scope<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Own(tx) => tx,
+            Self::Grouped(savepoint) => savepoint.conn,
+        }
+    }
 }
 
 impl SqliteStore {
@@ -173,6 +258,7 @@ impl SqliteStore {
             conn,
             turns: Some(turns::Turns::open(path)?),
             wait: turns::WAIT_BOUND,
+            group: Cell::new(Group::Off),
         })
     }
 
@@ -188,6 +274,7 @@ impl SqliteStore {
             conn,
             turns: None,
             wait: turns::WAIT_BOUND,
+            group: Cell::new(Group::Off),
         })
     }
 
@@ -222,9 +309,37 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Begin a transaction of `intent`: a write waits for its turn.
-    fn transaction(&self, intent: Intent) -> StoreResult<Transaction<'_>> {
+    /// Begin a command's transaction of `intent`: a write waits for its
+    /// turn. In a commit group it is a savepoint of the group's
+    /// transaction, which the group's first write begins in its turn.
+    fn transaction(&self, intent: Intent) -> StoreResult<Scope<'_>> {
         turns::with_bound(self.wait);
+        match (self.group.get(), intent) {
+            (Group::Open, _) if self.conn.is_autocommit() => {
+                self.group.set(Group::Broken);
+                Err(StoreError::Transient(
+                    "the commit group's transaction was rolled back".into(),
+                ))
+            }
+            (Group::Open, _) => Scope::savepoint(&self.conn),
+            (Group::Broken, _) => Err(StoreError::Transient(
+                "the commit group's transaction was rolled back".into(),
+            )),
+            (Group::Requested, Intent::Write) => {
+                let mut tx = self.own(Intent::Write)?;
+                // Left open on the connection: the group's transaction,
+                // ended by `commit_group` (or rolled back by closing).
+                tx.set_drop_behavior(DropBehavior::Ignore);
+                drop(tx);
+                self.group.set(Group::Open);
+                Scope::savepoint(&self.conn)
+            }
+            _ => Ok(Scope::Own(self.own(intent)?)),
+        }
+    }
+
+    /// A transaction of its own, outside any group.
+    fn own(&self, intent: Intent) -> StoreResult<Transaction<'_>> {
         match (intent, &self.turns) {
             (Intent::Write, Some(turns)) => turns.begin(&self.conn, self.wait),
             (Intent::Write, None) => {
@@ -350,10 +465,49 @@ impl Store for SqliteStore {
             intent,
         })
     }
+
+    /// SQLite's writer lock is the whole lock order, so the commands of a
+    /// group keep their atomicity and order as savepoints of one
+    /// `BEGIN IMMEDIATE`. A read-only store does not group.
+    fn group(&mut self) -> StoreResult<bool> {
+        if self.turns.is_none() {
+            return Ok(false);
+        }
+        if self.group.get() == Group::Off {
+            self.group.set(Group::Requested);
+        }
+        Ok(true)
+    }
+
+    fn commit_group(&mut self) -> StoreResult<CommitOutcome> {
+        match self.group.replace(Group::Off) {
+            Group::Open if self.conn.is_autocommit() => return Ok(CommitOutcome::Unknown),
+            Group::Open => {}
+            Group::Broken => return Ok(CommitOutcome::Unknown),
+            Group::Off | Group::Requested => return Ok(CommitOutcome::Committed),
+        }
+        Ok(match self.conn.execute_batch("COMMIT") {
+            Ok(()) => CommitOutcome::Committed,
+            // A failed COMMIT does not say whether the group is durable.
+            Err(_) => {
+                if !self.conn.is_autocommit() {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                }
+                CommitOutcome::Unknown
+            }
+        })
+    }
+
+    fn abandon_group(&mut self) -> StoreResult<()> {
+        if self.group.replace(Group::Off) == Group::Open && !self.conn.is_autocommit() {
+            self.conn.execute_batch("ROLLBACK").map_err(db)?;
+        }
+        Ok(())
+    }
 }
 
 pub struct SqliteTx<'a> {
-    tx: Transaction<'a>,
+    tx: Scope<'a>,
     now_ms: i64,
     intent: Intent,
 }
@@ -2582,11 +2736,15 @@ impl Tx for SqliteTx<'_> {
     }
 
     fn commit(self) -> StoreResult<CommitOutcome> {
-        // A failed COMMIT does not say whether the transaction is durable.
-        Ok(match self.tx.commit() {
-            Ok(()) => CommitOutcome::Committed,
-            Err(_) => CommitOutcome::Unknown,
-        })
+        match self.tx {
+            // A failed COMMIT does not say whether the transaction is durable.
+            tx @ Scope::Own(_) => Ok(match tx.commit() {
+                Ok(()) => CommitOutcome::Committed,
+                Err(_) => CommitOutcome::Unknown,
+            }),
+            // A savepoint that could not be released was rolled back.
+            tx @ Scope::Grouped(_) => tx.commit().map(|()| CommitOutcome::Committed).map_err(db),
+        }
     }
 }
 

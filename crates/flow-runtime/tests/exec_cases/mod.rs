@@ -39,10 +39,10 @@ type E<D> = Engine<Controlled<<D as Deployment>::Store>>;
 
 impl<D: Deployment> Harness<'_, D> {
     pub fn engine(&self) -> E<D> {
-        Engine::open(Controlled {
-            inner: self.deployment.connect(),
-            controls: self.controls.clone(),
-        })
+        Engine::open(Controlled::new(
+            self.deployment.connect(),
+            self.controls.clone(),
+        ))
         .expect("open a v2 deployment")
     }
 }
@@ -117,6 +117,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
         (
             "an_idle_exit_of_zero_follows_the_store_not_a_timer",
             store_decided_exit,
+        ),
+        (
+            "each_completion_commits_with_the_claims_it_makes_possible",
+            grouped_commits,
         ),
     ]
 }
@@ -416,6 +420,76 @@ fn values<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.status.counts.failed, 1);
     assert_eq!(report.worker.succeeded, 3);
     assert_eq!(report.worker.failed, 1);
+}
+
+/// On a store that groups commits (SQLite), a serial chain makes each
+/// completion durable with its dependant's claim, one commit for the two,
+/// and a fan's first claims share one commit. On one that does not, every
+/// command is its own commit. Either way every task runs once and succeeds.
+fn grouped_commits<D: Deployment>(h: &Harness<D>) {
+    const CHAIN: usize = 12;
+    const FAN: usize = 16;
+    let names: Vec<String> = (0..CHAIN).map(|n| format!("c{n:02}")).collect();
+    let mut tasks = vec![task(&names[0])];
+    for pair in names.windows(2) {
+        tasks.push(after(&pair[1], &[pair[0].as_str()]));
+    }
+    let chain = submit(&mut h.engine(), &plan(tasks), "chain");
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        Outcome::value(b"1".to_vec())
+    });
+    let before = h.controls.durable_commits().len();
+    let report = execute(&mut h.engine(), &programs, &chain.run, &options(1)).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded);
+    assert_eq!(report.worker.succeeded, CHAIN as u64);
+    assert_eq!(ledger.total(), CHAIN);
+    let commits = h.controls.durable_commits()[before..].to_vec();
+    let total = |pick: fn(&flow_store_api::testkit::DurableCommit) -> u32| -> u32 {
+        commits.iter().map(pick).sum()
+    };
+    assert_eq!(total(|c| c.claims), CHAIN as u32);
+    assert_eq!(total(|c| c.outcomes), CHAIN as u32);
+    let grouped = commits.iter().any(|c| c.transactions > 1);
+    let shared = commits
+        .iter()
+        .filter(|c| c.claims > 0 && c.outcomes > 0)
+        .count();
+    if grouped {
+        // Every completion but the last shares its commit with the claim
+        // of its dependant, and no commit carries more than one of each.
+        assert_eq!(shared, CHAIN - 1, "{commits:?}");
+        assert!(commits.iter().all(|c| c.claims <= 1 && c.outcomes <= 1));
+    } else {
+        assert_eq!(shared, 0, "{commits:?}");
+        assert!(commits.iter().all(|c| c.transactions == 1));
+    }
+
+    let fan: Vec<TaskSpec> = (0..FAN).map(|n| task(&format!("f{n:02}"))).collect();
+    let fan = submit(&mut h.engine(), &plan(fan), "fan");
+    let before = h.controls.durable_commits().len();
+    let report = execute(&mut h.engine(), &programs, &fan.run, &options(4)).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded);
+    assert_eq!(report.worker.succeeded, FAN as u64);
+    assert_eq!(ledger.total(), CHAIN + FAN);
+    let commits = h.controls.durable_commits()[before..].to_vec();
+    let claims: u32 = commits.iter().map(|c| c.claims).sum();
+    let outcomes: u32 = commits.iter().map(|c| c.outcomes).sum();
+    assert_eq!((claims, outcomes), (FAN as u32, FAN as u32));
+    let carrying = commits
+        .iter()
+        .filter(|c| c.claims > 0 || c.outcomes > 0)
+        .collect::<Vec<_>>();
+    if grouped {
+        // The first pass claims four tasks in one group.
+        assert_eq!(carrying[0].claims, 4, "{commits:?}");
+        assert!(carrying.len() < 2 * FAN);
+        assert!(commits.iter().all(|c| c.transactions as usize <= 16));
+    } else {
+        assert_eq!(carrying.len(), 2 * FAN);
+    }
 }
 
 fn run_context<D: Deployment>(h: &Harness<D>) {
@@ -1057,6 +1131,17 @@ fn unknown_commit<D: Deployment>(h: &Harness<D>) {
     assert_eq!(report.worker.unknown_commits, 2);
     assert_eq!(report.worker.succeeded, 3);
     assert_eq!(report.worker.lost, 0);
+    // On a store that groups commits, each fault met a completion's group
+    // with the claim of its dependant: `dropped`'s claim, acknowledged
+    // late, is confirmed by its fence and started; `end`'s first claim was
+    // lost with its group and `end` is claimed again at the same epoch.
+    let grouped = h
+        .controls
+        .durable_commits()
+        .iter()
+        .any(|commit| commit.transactions > 1);
+    assert_eq!(report.worker.unknown_claims, if grouped { 2 } else { 0 });
+    assert_eq!(report.worker.claimed, 3);
     // Neither body ran again and each has exactly one attempt.
     assert_eq!(ledger.total(), 3);
     for name in ["acked", "dropped", "end"] {
@@ -1763,11 +1848,7 @@ pub fn killed_child<S: Store>(open: impl FnOnce(&str) -> S) {
     // parent finds both long attempts running. The parent's clock, read
     // later, has passed this frozen instant.
     let controls = Controls::default();
-    let mut engine = Engine::open(Controlled {
-        inner: open(&store),
-        controls: controls.clone(),
-    })
-    .unwrap();
+    let mut engine = Engine::open(Controlled::new(open(&store), controls.clone())).unwrap();
     controls.freeze_clock(engine.now_ms().unwrap());
     let options = ExecOptions {
         lease_ms: KILLED_LEASE_MS,
