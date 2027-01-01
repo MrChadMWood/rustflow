@@ -146,7 +146,7 @@ unrelated work continues. Decide with
 
 `rflow consumers show` lists the `operation` of every application, so you
 can look it up in the destination. A
-[recovery evaluator](../deploy/shared-deployment.md#recovery-evaluators)
+[recovery evaluator](../automate/recovery-evaluators.md)
 allowed `reconcile_completion` can do the lookup for you.
 
 ## Operate consumers
@@ -162,7 +162,7 @@ delivered, and the skipped rows record the gap. `reprocess` starts a new
 generation in which every retained version is pending again, to rebuild
 the destination; it is refused with `CONSUMER_BUSY` while a run holds
 versions. A version a consumer has not confirmed or skipped is kept by
-[retention](../deploy/retention.md#consumers), however old. A consumer the
+[retention](../deploy/retention.md), however old. A consumer the
 flow no longer declares is `removed` by the plan, which warns
 `CONSUMER_REMOVED`: its pending versions stay kept until you skip them.
 

@@ -1280,7 +1280,7 @@ The one PostgreSQL transport is `flow_store_postgres::transport`: a
 needs an explicit `sslmode=disable`, and modes that can downgrade are refused.
 There is no system trust store. Deployment profiles,
 `rflow worker`, roles and permissions are in the
-[shared deployments runbook](../../guides/deploy/shared-deployment.md). The earlier
+[Run workers](../../guides/deploy/workers.md) guide. The earlier
 operator-only TLS startup adapter, DB-host registration and the
 `flow-shared-worker` binary have been removed; the
 engine's leases use the database clock only.

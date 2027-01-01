@@ -86,9 +86,9 @@ that every worker can reach.
 
 ## Related
 
-- [Set up a first project target](../guides/deploy/scheduled-command.md)
-  and [Run workers on a shared deployment](../guides/deploy/shared-deployment.md)
-  are the matching guides.
+- [The one scheduled command](../guides/deploy/scheduled-command.md),
+  [Create a shared deployment](../guides/deploy/shared-deployment.md) and
+  [Run workers](../guides/deploy/workers.md) are the matching guides.
 - [Run flows on a schedule](../guides/automate/schedules.md) covers ticks
   and catch-up.
 - [How a run executes](execution.md) follows one task through a worker.

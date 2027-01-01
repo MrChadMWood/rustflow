@@ -939,7 +939,7 @@ lists the destination, as for a directory.
 OpenLineage records of the applied `lineage.imports` (design in
 [capture-consumption.md](../architecture/capture-consumption.md);
 operation in the
-[runbook](../guides/deploy/shared-deployment.md#import-openlineage-events)).
+[guide](../guides/observe/openlineage-import.md)).
 Each prints one JSON document:
 
 - `list`: per import `{name, applied, location, read_location, objects,

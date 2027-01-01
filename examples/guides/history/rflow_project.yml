@@ -1,0 +1,13 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend: {sqlite: .rflow/prod.db}
+destinations:
+  history:
+    kind: history
+    location: history
+retention:
+  runs:
+    keep-last: 1

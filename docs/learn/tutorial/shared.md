@@ -129,8 +129,10 @@ What you used to aim the work:
 In production a worker is usually `rflow worker --target shared` under
 systemd or in a container, or the scheduled `rflow run --target shared`
 from [step 8](schedule.md) on each machine.
-[Run workers on a shared deployment](../../guides/deploy/shared-deployment.md)
-covers TLS, passwords, database roles and worker placement.
+[Create a shared deployment](../../guides/deploy/shared-deployment.md)
+covers TLS and passwords, [Set up database roles](../../guides/deploy/database-roles.md)
+the roles, and [Choose which worker runs a task](../../guides/deploy/placement.md)
+worker placement.
 
 !!! warning
 

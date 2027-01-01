@@ -11,7 +11,7 @@ name, polls it without holding a worker, and leaves only one kind of hold,
 which code decides.
 
 It uses a project target; see [Lay out a project](../automate/projects.md) and
-[Run workers on a shared deployment](../deploy/shared-deployment.md) for both.
+[Create a shared deployment](../deploy/shared-deployment.md) for both.
 
 ## Example
 
@@ -102,8 +102,7 @@ you set it) and offers each matching hold once, and a worker with the
 `tasks` role runs the evaluator; `rflow run --target dev` has both roles,
 so a scheduled invocation that runs at or after the next scan decides the
 hold and then runs the task. See
-"Recovery evaluators" in
-[Run workers on a shared deployment](../deploy/shared-deployment.md) for its
+[Decide recovery automatically](../automate/recovery-evaluators.md) for its
 settings (`after`, `every`, `max-actions`, `paused`) and for
 `rflow recovery evaluate --dry-run`.
 

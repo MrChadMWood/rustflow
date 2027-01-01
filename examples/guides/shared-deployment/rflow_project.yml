@@ -1,0 +1,15 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend:
+      postgres:
+        url: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        schema: shop
+  staging:
+    backend:
+      postgres:
+        url: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        schema: shop_staging
+        create-schema: true

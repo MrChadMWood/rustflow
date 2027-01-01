@@ -29,9 +29,8 @@ its worker ran.
 A hold anywhere on the target gives exit `4` until it is resolved, also
 for an invocation that touched none of the held run's tasks. A scheduler
 therefore reports a hold the next time it runs the command.
-[Set up a first project target](../guides/deploy/scheduled-command.md)
-and [Run workers on a shared deployment](../guides/deploy/shared-deployment.md#the-single-scheduled-job-command)
-describe the command.
+[The one scheduled command](../guides/deploy/scheduled-command.md)
+describes the command.
 
 ## Other commands
 

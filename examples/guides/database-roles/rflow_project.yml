@@ -1,0 +1,10 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend:
+      postgres:
+        url: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        schema: sales
+    roles: true

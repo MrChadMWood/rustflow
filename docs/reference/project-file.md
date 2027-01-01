@@ -165,7 +165,7 @@ derived from whether a destination of that kind is declared, and the source
 is that destination's line.
 
 Applied with `rflow project apply`, `retention.runs` removes finished runs
-(see [the retention runbook](../guides/deploy/retention.md)). Only rules set in
+(see [Keep and remove old runs and values](../guides/deploy/retention.md)). Only rules set in
 the file count, and a run stays while any of `keep-for`, `keep-last` (per
 registered flow) or, for a failed run, `failed.keep-for` keeps it; a run no
 set rule covers, and every run while none is set, is kept forever. A removed
@@ -260,7 +260,7 @@ maintenance run`; it is on for a PostgreSQL target unless set to `false`.
 The `retention` rules still decide what may go. Catalog export and lineage
 emission run either way. A `{profile: NAME}` target shows `null` and takes
 the default of the backend it names. See
-[Clean up a local deployment](../guides/deploy/retention.md#clean-up-a-local-deployment).
+[Run maintenance](../guides/deploy/maintenance.md).
 
 `roles: true` makes the commands that run as the schema owner (`rflow deploy
 init`, `rflow restore activate`) create and grant two group roles, and
@@ -285,7 +285,7 @@ the setting: one that holds the deployment is used, one that holds anything
 else is refused with `DEPLOY_NOT_FOUND`, and an empty one owned by another
 role with `DEPLOY_NOT_OWNER`. A `{profile: NAME}` target takes
 it from its backend profile (`"create_schema": true`). See
-[Set up a first project target](../guides/deploy/scheduled-command.md).
+[Create a shared deployment](../guides/deploy/shared-deployment.md).
 
 ### Destinations
 
@@ -307,8 +307,7 @@ the project root, and any other URL is refused. `rflow project apply` stores
 each destination's `kind` and `location`, and either a directory
 destination's absolute `directory` or an `s3://` destination's `s3` value.
 The `catalog.export`, `lineage.emit` or `history.export` maintenance job
-writes there (see
-[Run workers on a shared deployment](../guides/deploy/shared-deployment.md)).
+writes there (see [Run maintenance](../guides/deploy/maintenance.md)).
 Lineage emission is off until a `lineage` destination is declared:
 `generate.lineage.emit: auto` is then true, and `false` turns it off with
 the destination kept. History export is the same with one `history`
@@ -369,7 +368,7 @@ S3 object is whole. An imported event is evidence only: it never triggers a
 run, satisfies a condition or changes a run's state, whatever its
 `eventType`. An import reads one location; to read another, name a new
 import. See
-[Import OpenLineage events](../guides/deploy/shared-deployment.md#import-openlineage-events).
+[Import OpenLineage events](../guides/observe/openlineage-import.md).
 
 ```yaml
 lineage:
@@ -429,8 +428,7 @@ By default a flow may have any number of runs at once: each `rflow run
 that are active (unfinished, including held, deferred and waiting runs);
 `on-limit` applies only with it, and is refused alone. Applied with `flow
 project apply`, the limit holds across every node of the deployment; see
-"Flows that must not run concurrently" in
-[Run workers on a shared deployment](../guides/deploy/shared-deployment.md).
+[Limit concurrent runs of a flow](../guides/deploy/run-concurrency.md).
 
 
 ## Schedules
@@ -691,8 +689,8 @@ A sensor is declared in code, not in the project file: each `@sensor`
 function of a Python flow file (`from rflow.local import sensor`) is a
 sensor named `FILE_FLOW.FUNCTION`, registered when the project is applied,
 like a flow. Its body looks for new work and returns an `Evaluation` of
-`RunRequest`s and a new cursor; see "Sensors" in
-[Run workers on a shared deployment](../guides/deploy/shared-deployment.md).
+`RunRequest`s and a new cursor; see
+[Start runs from a sensor](../guides/automate/sensors.md).
 `sensors.settings.NAME` only overrides what the code says:
 
 | Field | Accepts | Default | Meaning |
@@ -803,8 +801,8 @@ flows:
 A recovery evaluator is declared in code: each `@recovery` function of a
 Python flow file (`from rflow.local import recovery`) is an evaluator named
 `FILE_FLOW.FUNCTION` that is offered the matching open holds and may take
-one resolution action on each, or none; see "Recovery evaluators" in
-[Run workers on a shared deployment](../guides/deploy/shared-deployment.md).
+one resolution action on each, or none; see
+[Decide recovery automatically](../guides/automate/recovery-evaluators.md).
 The decorator says which holds it is offered (`flow` is required; `task`
 narrows it to one task and `reason` to a hold reason or a list of them). `recovery.settings.NAME` says
 what it may do, and must exist with `allow`:

@@ -201,5 +201,5 @@ plan with `--take-ownership` to move it to this project.
 - [Project plan file](../../reference/project-plan.md) describes the plan
   document and every command option.
 - [Run flows on a schedule](schedules.md) starts applied flows by the clock.
-- [Set up a first project target](../deploy/scheduled-command.md) runs the
-  same steps on SQLite and PostgreSQL.
+- [Create a shared deployment](../deploy/shared-deployment.md) runs the
+  same steps on PostgreSQL.

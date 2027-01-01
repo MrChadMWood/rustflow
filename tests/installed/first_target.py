@@ -1,12 +1,12 @@
-"""Run the first project target guide on an exact installed wheel.
+"""Set up a first project target on an exact installed wheel.
 
     python3 -B tests/installed/first_target.py WHEEL [--postgres]
 
-A fresh venv installs only the wheel. The journey writes the project that
-`docs/guides/deploy/scheduled-command.md` shows (its `orders.py` and
-`rflow_project.yml` blocks) and runs, verbatim through bash, every command
-of the page's SQLite tab or (``--postgres``) its PostgreSQL tab, in order;
-every command of that tab must run. On PostgreSQL the target's URL is the
+A fresh venv installs only the wheel. The journey writes a project (``FLOW``
+and ``PROJECT``, one SQLite and one PostgreSQL target) and runs, verbatim
+through bash, the ``SQLITE`` or (``--postgres``) the ``POSTGRES`` commands,
+in order. The create-schema lines it expects on standard error are the ones
+`docs/guides/deploy/shared-deployment.md` shows. On PostgreSQL the target's URL is the
 disposable socket-only 16.4 server's (trust authentication, no password),
 and the login ``rf_sales`` has ``CREATE`` on the database.
 
@@ -17,9 +17,8 @@ SQLite:
    to success; ``deploy submit`` records ``orders-2``, the next ``rflow run
    --target local`` runs it, and ``deploy inspect`` reports it succeeded;
 2. in a copy of the project without the file, ``rflow run --target local
-   orders --apply`` alone creates the file, applies and runs (the page's
-   "optional").
-3. the page's project file padded with a comment to ``project_yaml_bytes``
+   orders --apply`` alone creates the file, applies and runs.
+3. the project file padded with a comment to ``project_yaml_bytes``
    of ``rflow limits native`` is accepted by ``rflow deploy init``; one byte
    more is refused by ``deploy init``, ``rflow project plan --out`` and ``rflow
    run --target local orders --apply`` (exit 2) with
@@ -32,11 +31,11 @@ PostgreSQL (``create-schema``):
    and ``rflow project plan --target shared`` are refused with
    ``DEPLOY_SCHEMA_MISSING`` (exit 2), the message names the schema,
    ``rflow deploy init``, ``CREATE`` and ``create-schema: true`` and starts
-   as the page shows it, and no schema is created;
-2. the PostgreSQL tab: ``deploy init``, ``run --apply``, ``deploy submit``,
+   as ``SCHEMA_MISSING``, and no schema is created;
+2. the PostgreSQL commands: ``deploy init``, ``run --apply``, ``deploy submit``,
    ``run`` and ``deploy inspect``, as on SQLite;
-3. ``create-schema: true`` (the page's snippet) on a missing schema: ``rflow
-   run --target shared orders --apply`` prints the page's line, creates the
+3. ``create-schema: true`` (``SNIPPET``) on a missing schema: ``rflow
+   run --target shared orders --apply`` prints its line, creates the
    schema and deployment, applies and runs to success;
 4. ``create-schema: true`` on that existing deployment: the next ``run
    --apply`` creates nothing (no line, same incarnation) and runs;
@@ -46,9 +45,9 @@ PostgreSQL (``create-schema``):
    schema's ``AUTHORIZATION``, and no schema exists;
 6. an empty schema an administrator created for ``rf_plain`` (``CREATE
    SCHEMA ... AUTHORIZATION rf_plain``), in a database where it has no
-   ``CREATE``: the page's PostgreSQL tab runs as on step 2 (``deploy init``
+   ``CREATE``: the PostgreSQL commands run as on step 2 (``deploy init``
    reports ``"adopted": true``), and ``create-schema: true`` with ``run
-   --apply`` prints the page's line for an existing empty schema,
+   --apply`` prints the line for an existing empty schema,
    initialises another such schema, applies and runs;
 7. refusals that change nothing: a schema that holds a table (``deploy
    init``: ``DEPLOY_EXISTS`` naming it; ``run --apply`` with create-schema:
@@ -73,7 +72,7 @@ from urllib.parse import quote
 from local_preview import ROOT, require
 from postgres_preview import Journey
 
-PAGE = ROOT / "docs/guides/deploy/scheduled-command.md"
+PAGE = ROOT / "docs/guides/deploy/shared-deployment.md"
 DATABASE, AUTO_DATABASE = "rflow", "rflow_auto"
 DOCUMENTED_URL = "postgresql://rf_sales@db.internal:5432/rflow?sslrootcert=/etc/rustflow/ca.pem"
 CREATED = "rflow: created PostgreSQL schema and the deployment of target shared (create-schema)"
@@ -82,23 +81,61 @@ ADOPTED = ("rflow: created the deployment of target shared in its existing empty
 OWNED_DATABASE = "rflow_owned"
 
 
-def blocks(kind):
-    """The page's fenced ``kind`` blocks, less their fence's indent (a tab's)."""
-    text = PAGE.read_text(encoding="utf-8")
-    found = re.findall(rf"^( *)```{kind}\n(.*?)^\1```$", text, re.MULTILINE | re.DOTALL)
-    return ["".join(f"{line[len(indent):]}\n" for line in body.splitlines())
-            for indent, body in found]
+def shown(line):
+    """Whether the guide shows ``line``, for its target ``staging``."""
+    return line.replace("target shared", "target staging") in PAGE.read_text(encoding="utf-8")
 
 
-def tab(name):
-    """The commands of the page's ``=== "name"`` tab, in order."""
-    text = PAGE.read_text(encoding="utf-8")
-    match = re.search(rf'^=== "{name}"\n\n((?:    .*\n|\n)*)', text, re.MULTILINE)
-    require(match is not None, f"the page has no {name} tab")
-    body = textwrap.dedent(match[1])
-    commands = re.search(r"^```sh\n(.*?)^```$", body, re.MULTILINE | re.DOTALL)
-    require(commands is not None, f"the {name} tab has no sh block")
-    return [line for line in commands[1].splitlines() if line.strip()]
+FLOW = """\
+from rflow.local import task
+
+
+@task
+def extract():
+    return [1, 2, 3]
+
+
+@task(inputs={"rows": "extract"})
+def load(rows):
+    return len(rows)
+"""
+PROJECT = f"""\
+version: 1
+name: sales
+default-target: local
+targets:
+  local:
+    backend: {{sqlite: .rflow/local.db}}
+  shared:
+    backend:
+      postgres:
+        url: {DOCUMENTED_URL}
+        schema: sales
+        password: {{env: RFLOW_PG_PASSWORD}}
+"""
+SNIPPET = f"""\
+  shared:
+    backend:
+      postgres:
+        url: {DOCUMENTED_URL}
+        schema: sales
+        password: {{env: RFLOW_PG_PASSWORD}}
+        create-schema: true
+"""
+SCHEMA_MISSING = ("rflow: DEPLOY_SCHEMA_MISSING: PostgreSQL schema sales does not exist, so "
+                  "there is no deployment to open; nothing was written; create it with "
+                  "`rflow deploy init`")
+
+
+def commands(target):
+    """The first-target commands, in order, on ``target``."""
+    return [
+        f"rflow deploy init --target {target}",
+        f"rflow run --target {target} orders --apply",
+        f"rflow deploy submit --flow orders --run-id orders-2 --target {target}",
+        f"rflow run --target {target}",
+        f"rflow deploy inspect --run-id orders-2 --target {target}",
+    ]
 
 
 class Case:
@@ -106,18 +143,14 @@ class Case:
         self.journey, self.postgres = journey, postgres
         self.root = journey.root / "first-target"
         self.root.mkdir()
-        python, = blocks("python")
-        project, snippet = blocks("yaml")
-        self.flow_file, self.project_text, self.snippet = python, project, snippet
-        require(DOCUMENTED_URL in project and DOCUMENTED_URL in snippet,
-                "the page's PostgreSQL URL changed; update DOCUMENTED_URL")
+        self.flow_file, self.project_text, self.snippet = FLOW, PROJECT, SNIPPET
         self.socket = quote(str(journey.socket), safe="") if postgres else None
 
     def url(self, login="rf_sales", database=DATABASE):
         return f"postgresql://{login}@{self.socket}/{database}"
 
     def project(self, name, text):
-        """A project directory with the page's flow and ``text`` as its file."""
+        """A project directory with the flow and ``text`` as its file."""
         directory = self.root / name
         (directory / "flows").mkdir(parents=True)
         (directory / "flows" / "orders.py").write_text(self.flow_file)
@@ -125,7 +158,7 @@ class Case:
         return directory
 
     def socket_text(self, text, login="rf_sales", database=DATABASE, schema="sales"):
-        """The page's YAML on the socket server: its URL replaced, the
+        """The project YAML on the socket server: its URL replaced, the
         password reference dropped (trust authentication)."""
         require("        password: {env: RFLOW_PG_PASSWORD}\n" in text, "no password line")
         text = text.replace("        password: {env: RFLOW_PG_PASSWORD}\n", "")
@@ -144,7 +177,7 @@ class Case:
         return result.stdout, result.stderr
 
     def flow(self, label, *args, cwd, code=0, error=None):
-        """A check the page does not show verbatim."""
+        """A check beyond the first-target commands."""
         return self.journey.command(label, [self.journey.flow, *map(str, args)], cwd=cwd,
                                     code=code, error=error)
 
@@ -172,17 +205,8 @@ class Case:
                                 ).strip()
 
     def page_tab(self, name, target, cwd, adopted=False):
-        """Every command of the tab, in order, with what the page says of each."""
-        commands = tab(name)
-        expected = [
-            f"rflow deploy init --target {target}",
-            f"rflow run --target {target} orders --apply",
-            f"rflow deploy submit --flow orders --run-id orders-2 --target {target}",
-            f"rflow run --target {target}",
-            f"rflow deploy inspect --run-id orders-2 --target {target}",
-        ]
-        require(commands == expected, f"the {name} tab changed: {commands}")
-        init, apply, submit, drain, inspect = commands
+        """Every first-target command, in order, with what each must do."""
+        init, apply, submit, drain, inspect = commands(target)
         created = json.loads(self.shell(name, init, cwd)[0])
         require(created["created"] is True, f"{name}: deploy init: {created}")
         if self.postgres:
@@ -206,7 +230,7 @@ def sqlite(case):
     project = case.project("sqlite", case.project_text)
     case.page_tab("SQLite", "local", project)
     require((project / ".rflow/local.db").is_file(), "no SQLite deployment file")
-    # The page's "optional": run --apply alone creates the missing file.
+    # run --apply alone creates the missing file.
     fresh = case.project("sqlite-fresh", case.project_text)
     stdout, stderr = case.shell("fresh", "rflow run --target local orders --apply", fresh)
     require("created the deployment of target local" in stderr, f"fresh: {stderr}")
@@ -244,10 +268,9 @@ def postgres(case):
 
     # 1. Default: a missing schema is refused by name and nothing is created.
     project = case.project("postgres", case.socket_text(case.project_text))
-    shown = next(block for block in blocks("text") if "DEPLOY_SCHEMA_MISSING" in block)
-    shown = shown.strip().removesuffix("...").rstrip()
+    expected = SCHEMA_MISSING
     _, stderr = case.shell("default", apply, project, code=2, error="DEPLOY_SCHEMA_MISSING")
-    require(stderr.startswith(shown), f"not as the page shows it:\n{stderr}\n{shown}")
+    require(stderr.startswith(expected), f"not as expected:\n{stderr}\n{expected}")
     for text in ("PostgreSQL schema sales does not exist", "`rflow deploy init`",
                  "CREATE on the database", "`create-schema: true`", "nothing was written"):
         require(text in stderr, f"the refusal does not say {text!r}: {stderr}")
@@ -255,16 +278,16 @@ def postgres(case):
               cwd=project, code=2, error="DEPLOY_SCHEMA_MISSING")
     require(case.schemas(DATABASE, "sales") == "0", "a refused run created the schema")
 
-    # 2. The page's PostgreSQL tab.
+    # 2. The first-target commands.
     case.page_tab("PostgreSQL", "shared", project)
 
     # 3. create-schema on a missing schema: created, applied, run.
     page_yaml = case.project_text.split("  shared:\n")[0]
     auto_text = case.socket_text(page_yaml + case.snippet, database=AUTO_DATABASE)
-    require("create-schema: true" in auto_text, "the page's snippet lost create-schema")
+    require("create-schema: true" in auto_text, "the snippet lost create-schema")
     auto = case.project("postgres-auto", auto_text)
     stdout, stderr = case.shell("create-schema", apply, auto)
-    require(CREATED in stderr and CREATED in PAGE.read_text(), f"create-schema: {stderr}")
+    require(CREATED in stderr and shown(CREATED), f"create-schema: {stderr}")
     case.ran(stdout, "create-schema run --apply")
     require(case.schemas(AUTO_DATABASE, "sales") == "1", "the schema was not created")
     status = json.loads(case.flow("status", "deploy", "status", "--target", "shared", cwd=auto))
@@ -310,7 +333,7 @@ def postgres(case):
                   adopted=True)
     adopting = owned("postgres-premade", "premade", page_yaml + case.snippet)
     stdout, stderr = case.shell("create-schema premade", apply, adopting)
-    require(ADOPTED in stderr and ADOPTED in PAGE.read_text(), f"premade: {stderr}")
+    require(ADOPTED in stderr and shown(ADOPTED), f"premade: {stderr}")
     require(CREATED not in stderr, f"premade: said it created the schema: {stderr}")
     case.ran(stdout, "create-schema run --apply on the empty schema")
     owner = journey.sql(OWNED_DATABASE, "SELECT pg_get_userbyid(relowner) FROM pg_class "

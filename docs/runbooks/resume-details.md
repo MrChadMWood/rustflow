@@ -72,7 +72,7 @@ runs once. A joiner can consume built-in JSON objects and named JSON slots
 produced by another participant. Every participant waits for the whole run
 and returns the same final report. A `resume` after every task has succeeded
 returns the retained report without registering a worker. Workers on other
-nodes join a [shared deployment](../guides/deploy/shared-deployment.md#run-workers) with
+nodes join a [shared deployment](../guides/deploy/workers.md) with
 `rflow worker`.
 
 ### What a runner crash cannot lose

@@ -61,7 +61,7 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | [Triggers](../guides/automate/triggers.md) | Start a flow when another flow finishes, when assets change or when a backlog builds up. | Available |
 | [Sensors](../guides/automate/sensors.md) | A function you write looks for new work and requests runs for it. | Available |
 | [Backfills](../guides/automate/backfills.md) | Run a flow over a range of partitions or schedule ticks, by hand or automatically for missing ones. | Available |
-| [Recovery rules](../guides/deploy/shared-deployment.md) | A function you write decides what to do with a held task, so that nobody is woken for the known cases. | Available |
+| [Recovery rules](../guides/automate/recovery-evaluators.md) | A function you write decides what to do with a held task, so that nobody is woken for the known cases. | Available |
 | [Limits and pacing](../guides/automate/limits.md) | Bound how many tasks run at once under a named limit, and pace calls to a rate-limited service. | Available |
 
 ## Deploy and operate
@@ -70,20 +70,20 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | --- | --- | --- |
 | [One scheduled command](../guides/deploy/scheduled-command.md) | rflow run --target does the due and unfinished work of a target and exits, with an exit status for the scheduler. | Available |
 | [Shared deployment on PostgreSQL](../guides/deploy/shared-deployment.md) | Many workers on many machines share one PostgreSQL schema. | Available |
-| [Workers](../guides/deploy/shared-deployment.md) | Long-running or bounded workers, with roles, drain and a list of who is alive. | Available |
-| [Choose which worker runs a task](../guides/deploy/shared-deployment.md) | Requirements, groups, queues, pools and ownership domains decide where a task may run, and a command explains why. | Available |
+| [Workers](../guides/deploy/workers.md) | Long-running or bounded workers, with roles, drain and a list of who is alive. | Available |
+| [Choose which worker runs a task](../guides/deploy/placement.md) | Requirements, groups, queues, pools and ownership domains decide where a task may run, and a command explains why. | Available |
 | [Artifact storage](../guides/deploy/storage.md) | Large values go to a local directory or an S3-compatible object store. | Available |
 | [Retention and cleanup](../guides/deploy/retention.md) | Keep runs, values and artifacts for a set time, and remove them with a maintenance job or on demand. | Available |
-| Restore a deployment | Copy a deployment from a backup, check it while inactive, and activate it as a new incarnation. | Available |
+| [Restore a deployment](../guides/deploy/restore.md) | Copy a deployment from a backup, check it while inactive, and activate it as a new incarnation. | Available |
 
 ## Observe
 
 | Feature | What it does | Status |
 | --- | --- | --- |
-| [Inspect runs and tasks](../learn/tutorial/observe.md) | Read a run's state, values, attempts and failures without importing your code. | [Available, with refused combinations](#refused-combinations) |
-| [Catalog and web UI](../learn/tutorial/observe.md) | Export a static catalog of runs and assets, and browse it with the optional rflow-ui package. | Available |
-| OpenLineage | Emit OpenLineage events for runs, and import events from other tools. | Available |
-| History export | Export finished runs to files and compact them. | Available |
+| [Inspect runs and tasks](../guides/observe/inspect.md) | Read a run's state, values, attempts and failures without importing your code. | [Available, with refused combinations](#refused-combinations) |
+| [Catalog and web UI](../guides/observe/catalog.md) | Export a static catalog of runs and assets, and browse it with the optional rflow-ui package. | Available |
+| [OpenLineage](../guides/observe/openlineage.md) | Emit OpenLineage events for runs, and import events from other tools. | Available |
+| [History export](../guides/observe/history.md) | Export finished runs to files and compact them. | Available |
 
 ## Platform and packaging
 
@@ -114,10 +114,10 @@ These work today on an earlier implementation. Each has its own commands and dat
 | Mapped weekly and monthly windows | Bind and run a flow over a registered calendar window. | `rflow mapped` | [Partitions](../guides/data/partitions.md) |
 | Approved runs on a provisioned PostgreSQL database | Submit a run, approve it and let workers take only approved runs. | `provision_postgres`, `submit_run`, `approve_run`, `revoke_run`, `approved_runs`, `work_approved_runs` | [Shared deployment on PostgreSQL](../guides/deploy/shared-deployment.md) |
 | Capture workspaces | Capture outside data into a workspace prepared by its owner, and deliver it in order. | `rflow capture` | [Sources](../guides/data/sources.md) |
-| Observation workspaces | Record lineage events from other tools in a workspace of its own. | `rflow observation` | OpenLineage |
+| Observation workspaces | Record lineage events from other tools in a workspace of its own. | `rflow observation` | [OpenLineage](../guides/observe/openlineage.md) |
 | Approved SQLite text check | Run one approved check against a SQLite table. | `rflow check` | [Asset checks](../guides/data/checks.md) |
 | Schedules, sensors and backfills on one database file | The forms of schedules, sensors and backfill campaigns that are registered on a single database, outside a project. |  | [Projects, plan and apply](../guides/automate/projects.md) |
-| History, catalog and recovery of earlier databases | The history, catalog, materialization and recovery commands that read databases written by the earlier implementation. |  | [Inspect runs and tasks](../learn/tutorial/observe.md) |
+| History, catalog and recovery of earlier databases | The history, catalog, materialization and recovery commands that read databases written by the earlier implementation. |  | [Inspect runs and tasks](../guides/observe/inspect.md) |
 
 ## Planned
 

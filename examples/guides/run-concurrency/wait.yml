@@ -1,0 +1,11 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend: {sqlite: .rflow/prod.db}
+flows:
+  settings:
+    orders:
+      max-active-runs: 1
+      on-limit: wait
