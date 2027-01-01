@@ -102,7 +102,7 @@
 
 use super::RETURN_SLOT;
 use super::child::{ChildCommand, Exchange, exchange};
-use super::program::{Attempt, Outcome, Program, Programs, Stop, class, worker_note};
+use super::program::{Attempt, Outcome, Program, Programs, Stop, StopReason, class, worker_note};
 use flow_engine::{BodyStarted, Evaluation, EvaluationRequest, Evaluator, PlanSpec, ReportedCheck};
 use flow_model::identity::blob_digest;
 use flow_model::native_lifecycle::{AttemptReport, redact_failure};
@@ -1612,6 +1612,10 @@ impl PythonTasks {
         let reply = match exchanged {
             Exchange::Reply(reply) => reply,
             Exchange::Stopped(reason) => return Outcome::Stopped(reason),
+            Exchange::StoppedBeforeSpawn(StopReason::LeaseLost) => {
+                return Outcome::LeaseEndedBeforeStart;
+            }
+            Exchange::StoppedBeforeSpawn(reason) => return Outcome::Stopped(reason),
             Exchange::NotStarted(why) => return Outcome::not_started(class::LAUNCH, &why),
             Exchange::Broken(why) => return broken(&why),
         };

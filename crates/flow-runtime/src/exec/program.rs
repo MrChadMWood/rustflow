@@ -273,6 +273,10 @@ pub enum Outcome {
     /// `Deadline` are recorded as failures of those classes; after
     /// `LeaseLost` or `Interrupted` nothing is completed.
     Stopped(StopReason),
+    /// The attempt's lease ended before its body started: the worker ran
+    /// no task code and started no process for it, and releases the
+    /// attempt unstarted. Only the worker reports it, never a program.
+    LeaseEndedBeforeStart,
 }
 
 impl Outcome {

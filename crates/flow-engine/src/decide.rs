@@ -1948,6 +1948,70 @@ pub fn decide_return(
     Ok(ReturnDecision::Record(mutations))
 }
 
+/// `failure_class` of an attempt its worker released because the attempt's
+/// lease ended before the worker could start its body.
+pub const FAILURE_NEVER_STARTED: &str = "never_started";
+
+/// A worker releases an admitted attempt whose body it never started: the
+/// attempt's lease ended first (its claim's commit, or the preparation,
+/// took longer than the lease). Accepted while the attempt is still the
+/// invocation's current, unsettled one under `fence`, lease ended or not:
+/// no recovery, hold or later fence has taken it, so no other body can
+/// have started for it. The attempt ends `never_started` and the
+/// invocation is ready again, with its checkpoint if it has one (cancelled
+/// when cancellation was requested); no retry budget and no loss policy is
+/// involved. After a recovery settled the attempt the fence is stale, as for
+/// any late write.
+pub fn decide_release_unstarted(
+    ctx: &CompletionContext,
+    pinned: &Deployment,
+    fence: &Fence,
+) -> Result<ReturnDecision, Rejection> {
+    if let Some(attempt) = &ctx.attempt
+        && attempt.fence(&pinned.namespace) == *fence
+        && attempt.state == AttemptState::Failed
+        && attempt.commit.is_none()
+        && attempt.failure_class.as_deref() == Some(FAILURE_NEVER_STARTED)
+    {
+        return Ok(ReturnDecision::Replay);
+    }
+    let (row, attempt) = current(ctx, pinned, fence)?;
+    let now_ms = ctx.now_ms;
+    let cancelled = row.cancel_requested
+        || ctx
+            .run
+            .as_ref()
+            .is_some_and(|run| run.cancel_requested_at_ms.is_some());
+    let mut mutations = vec![update_attempt(attempt, |set| {
+        set.state = AttemptState::Failed;
+        set.ended_at_ms = Some(now_ms);
+        set.failure_class = Some(FAILURE_NEVER_STARTED.to_owned());
+    })];
+    if cancelled {
+        // Nothing of it ran: a requested cancellation takes effect at once.
+        let mut settled = settle(row, InvocationState::Cancelled, None, now_ms);
+        if let Some(Mutation::UpdateInvocation { set, .. }) = settled.first_mut() {
+            set.cancel_requested = true;
+        }
+        mutations.extend(settled);
+    } else {
+        mutations.extend([
+            update(row, |set| {
+                set.state = InvocationState::Ready;
+                set.not_before_ms = now_ms;
+            }),
+            event(&row.id, row.epoch, EventKind::Recovered, None, now_ms),
+        ]);
+    }
+    let unstarted = Status::failed(FAILURE_NEVER_STARTED, BodyStarted::No);
+    mutations.extend(
+        protect::settle_outcome(row, attempt.started_at_ms, &unstarted)
+            .map_err(|_| Rejection::Conflict)?,
+    );
+    mutations.extend(crate::limits::release(&row.id, attempt, now_ms));
+    Ok(ReturnDecision::Record(mutations))
+}
+
 /// Lease expiry never proves that work stopped: the loss policy decides.
 /// `checkpointed` says whether the invocation has a committed checkpoint.
 pub fn decide_recover(

@@ -79,7 +79,8 @@ pub struct RunStatus { pub run: String, pub revision: String, pub state: RunStat
 pub enum RunState { Active, Succeeded, Failed, Cancelled, Blocked }
 pub enum Exit { Settled, Deadline, Interrupted, Idle, AttemptLimit, Drained, Bounded }
 pub struct WorkerReport { pub incarnation: String, pub claimed: u64, pub succeeded: u64,
-                          pub failed: u64, pub lost: u64, pub abandoned: u64,
+                          pub failed: u64, pub lost: u64, pub released: u64,
+                          pub abandoned: u64,
                           pub renewals: u64, pub recovered_ready: u64,
                           pub recovered_held: u64, pub unknown_commits: u64,
                           pub unknown_claims: u64 }   // of this call only
@@ -284,6 +285,12 @@ most 1 MiB.
   fan-in), and each such read, each claim of a pass and each completion of a batch first
   renews what is due, this attempt included, so neither preparing a wide fan-in nor a pass
   that claims or completes many attempts outlasts a lease.
+- A lease can still end before the body starts, when a commit (the claim's, or its group's)
+  or the preparation took longer than the lease. The worker then starts no body (and no
+  process) and calls `Engine::release_unstarted` under the attempt's fence: the task is
+  ready again with no hold (`WorkerReport::released`). When a recovery settled the attempt
+  first the release is `Stale` and the attempt counts in `lost`. An unknown commit of the
+  release is simply repeated; it is idempotent per fence.
 - `rflow restore deactivate` (and `recovery-deactivate` on an engine deployment) refuses
   every later write as `Inactive`. The worker's next renewal stops the body as above; a
   control step refused first ends the loop with `ExecError::Inactive`, which interrupts

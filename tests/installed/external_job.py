@@ -41,11 +41,10 @@ Each wait blocks on a FIFO or a process, never on a time.
 
 The one-second lease of the killed commands can end before a dispatch's
 body reaches its first hook, when a store commit takes longer than that (a
-busy host). Such a dispatch logs nothing and is recovered as
-``docs/runbooks/shared-deployments.md`` and the guide say: a re-entry gets a
-new attempt, and a lost first dispatch is held and closed by the evaluator,
-whose resolution moves the epoch on. Its attempt number is then missing from
-the log; the order of the logged steps is what each case checks.
+busy host). Such a dispatch starts no body and logs nothing: its worker
+releases it as never started (``docs/runbooks/shared-deployments.md``) and
+the task runs again under the next attempt. Its attempt number is then
+missing from the log; the order of the logged steps is what each case checks.
 """
 
 import argparse

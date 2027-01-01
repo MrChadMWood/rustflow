@@ -78,6 +78,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             wide_preparation,
         ),
         (
+            "a_lease_that_ends_before_the_body_starts_releases_the_attempt_unstarted",
+            late_start,
+        ),
+        (
             "an_unknown_completion_commit_is_decided_by_lookup",
             unknown_commit,
         ),
@@ -1102,6 +1106,56 @@ fn wide_preparation<D: Deployment>(h: &Harness<D>) {
     assert!(report.worker.renewals >= 5, "{report:?}");
     let join = row(&mut engine, &run, "join");
     assert_eq!((join.state, join.epoch), (InvocationState::Succeeded, 1));
+}
+
+/// The worker prepares an attempt for longer than its lease (one read of
+/// its input takes a lease and a half, with nothing renewed meanwhile), so
+/// the lease has ended before the body could start. The body is not
+/// started; the store accepts the release because nothing settled the
+/// attempt, and the task runs once at the next epoch, with no hold though
+/// its loss policy holds and no retry spent.
+fn late_start<D: Deployment>(h: &Harness<D>) {
+    const LEASE_MS: u32 = 600;
+    let mut consumer = task("consumer");
+    consumer.after = vec![data("producer", "x", false)];
+    let mut engine = h.engine();
+    let run = submit(&mut engine, &plan(vec![consumer, task("producer")]), "late");
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let lease_clock = LeaseClock::manual();
+    let (clock, controls) = (lease_clock.clone(), h.controls.clone());
+    let once = AtomicBool::new(false);
+    h.controls.on_output_read(move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            let late = u64::from(LEASE_MS) * 3 / 2;
+            clock.advance(Duration::from_millis(late));
+            controls.advance(late as i64);
+        }
+    });
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        Outcome::value(b"1".to_vec())
+    });
+    let options = ExecOptions {
+        lease_ms: LEASE_MS,
+        lease_clock,
+        ..options(1)
+    };
+    let report = execute(&mut h.engine(), &programs, &run.run, &options).unwrap();
+    assert_eq!(report.status.state, RunState::Succeeded, "{report:?}");
+    assert_eq!(
+        (report.worker.released, report.worker.lost),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(ledger.count(&format!("{}/consumer", run.run)), 1);
+    let consumer = row(&mut engine, &run, "consumer");
+    assert_eq!(
+        (consumer.state, consumer.epoch, consumer.retries_used),
+        (InvocationState::Succeeded, 2, 0)
+    );
+    assert!(engine.holds(None, 10).unwrap().is_empty());
 }
 
 fn unknown_commit<D: Deployment>(h: &Harness<D>) {

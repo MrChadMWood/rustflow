@@ -36,6 +36,8 @@ pub enum Exchange {
     Reply(Vec<u8>),
     /// The stop signal fired and the process group was killed.
     Stopped(StopReason),
+    /// The stop signal had fired before the process was started: none was.
+    StoppedBeforeSpawn(StopReason),
     /// The process could not be started; no task code ran.
     NotStarted(String),
     /// The child started but did not end with a usable reply.
@@ -90,7 +92,7 @@ pub fn exchange(
     stop: &Stop,
 ) -> Exchange {
     if let Some(reason) = stop.reason() {
-        return Exchange::Stopped(reason);
+        return Exchange::StoppedBeforeSpawn(reason);
     }
     let mut spawn = Command::new(&command.program);
     spawn

@@ -336,6 +336,17 @@ renewal and completion carry the old fence and are refused; nothing it sends
 changes the run (counted as `lost`, and as `rejected` when the completion
 itself was refused).
 
+Every write past a lease is refused, with one exception: a worker whose
+lease ended before it started the attempt's body (its claim took longer to
+commit than the lease, on a busy database host for example) starts nothing
+and releases the attempt as never started. The database accepts the release
+only while, in the same transaction, the attempt is still the task's current
+one and nothing has settled it: no recovery, hold or later claim. The task is
+then ready again at once, with no hold and no retry spent, whatever its loss
+policy (a cancellation requested meanwhile cancels it). When a recovery came
+first, the release is refused like any late write and the recovery's outcome
+stands.
+
 When the database cannot be reached, a worker keeps its running bodies,
 retries with backoff and publishes nothing. A completion whose commit reply was
 lost is decided by looking up its commit identity on a new session, never by

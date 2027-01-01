@@ -2143,6 +2143,28 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Release an admitted attempt whose body this worker never started,
+    /// because the attempt's lease ended before the body could start
+    /// ([`decide::decide_release_unstarted`]). Accepted, in the one
+    /// transaction that reads it, only while the attempt is still current
+    /// and unsettled; after a recovery, hold or later claim took it the
+    /// fence is stale. The task is ready again at once and spends no retry.
+    /// Repeating the call with the same fence is a no-op, so an unknown
+    /// commit is resolved by calling it again.
+    pub fn release_unstarted(&mut self, fence: &Fence) -> Result<()> {
+        require(envelope::valid_fence(fence))?;
+        let mut tx = self.store.begin(Intent::Write)?;
+        let ctx = tx.load_completion_context(fence, None, 0)?;
+        Self::active(&self.deployment, &ctx.deployment)?;
+        match decide::decide_release_unstarted(&ctx, &self.deployment, fence)? {
+            decide::ReturnDecision::Replay => Ok(()),
+            decide::ReturnDecision::Record(mutations) => {
+                tx.apply(mutations)?;
+                committed(tx)
+            }
+        }
+    }
+
     /// Record that the bytes of an output were verified present again, so
     /// its consumers may be dispatched. The caller verifies first (read the
     /// bytes back from the artifact store against the row's size and
