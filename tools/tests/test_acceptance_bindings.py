@@ -330,25 +330,37 @@ _POSTGRES = ('native PostgreSQL store or CLI proof below the installed journeys;
 _FOCUSED = ('focused native proof of a component the installed journeys rely on; '
             'no acceptance command names its test')
 
-_FIRST_TARGET = ('the first-target guide and the opt-in PostgreSQL create-schema (user '
-                 'feedback W10, decision D5); no r3.2 acceptance case states first-run '
-                 'deployment creation')
+_FIRST_TARGET = ('the first-target guide and the opt-in PostgreSQL create-schema, which '
+                 'otherwise refuses a missing schema; no r3.2 acceptance case states '
+                 'first-run deployment creation')
 
 _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` continues the '
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
 
-_BI_DEVOPS = ('the standing regression of a user\'s proof of concept (user feedback W13): '
-              'its graph shapes, schedules, external jobs, lost workers and concurrent first '
-              'applies on the merged fixes; no r3.2 acceptance case states the proof of concept')
-_RETRY_ON = ('retry on named exception types (user feedback W11, decision D6): a raised listed '
-             'type or subclass retries, an unlisted one fails at once, a lost attempt is still '
-             'held; the r3.2 review asks for retryable error classification in RetryPolicy but '
-             'no acceptance case states how a raised exception is classified')
+_WIDE_FLOWS = ('flows of 6 to 636 operations under named task caps applied with no barrier '
+               'tasks, 64- and 65-way fan-in, bounded and concurrent workers, a worker '
+               'restricted to one task behind 520 it may not run, and queues of 33, 65 and 90 '
+               'waiting runs that keep progressing; no r3.2 acceptance case states these '
+               'graph widths or queue depths')
+_DEFERRED_JOBS = ('deferred external-job stages under a two-slot limit with no worker alive '
+                  'while the remote system works, one acceptance per key across a SIGKILL, '
+                  'and a lost submission held with exit 4 for every later run until it is '
+                  'reconciled; no r3.2 acceptance case states this combination')
+_CALENDARS = ('Pacific daily schedule ticks across DST changes and leap days, a schedule '
+              'backfill inside the calendar a start extends, an early start that still fires, '
+              'and a sequential key backfill that rflow backfills wait takes to the end; no '
+              'r3.2 acceptance case states these calendars')
+_CONCURRENT_APPLY = ('four simultaneous first rflow run --apply commands on PostgreSQL create '
+                     'one deployment, apply once and run the work once, against a missing '
+                     'schema and an administrator-made one; no r3.2 acceptance case states '
+                     'concurrent first-run deployment creation')
+_RETRY_ON = ('retry on named exception types: a raised listed type or subclass retries, an '
+             'unlisted one fails at once, a lost attempt is still held; no r3.2 acceptance '
+             'case states how a raised exception is classified for RetryPolicy')
 
-_PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineage (user '
-             'feedback W8, decision D8); no r3.2 acceptance case states the declared '
-             'dataset identity')
+_PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineage; no r3.2 '
+             'acceptance case states the declared dataset identity')
 
 _RUN_TARGET_WORKER = ('a project target\'s declared artifact store reaching every worker of '
                       'the target, and `rflow run --target` exiting on what is stored rather '
@@ -366,9 +378,13 @@ UNBOUND_LANES = {
     'installed/postgres-first_target': _FIRST_TARGET,
     'installed/run_target_worker': _RUN_TARGET_WORKER,
     'installed/postgres-run_target_worker': _RUN_TARGET_WORKER,
-    **{f'installed/{prefix}bi_devops_{name}': _BI_DEVOPS
-       for prefix in ('', 'postgres-') for name in ('graphs', 'external', 'history')},
-    'installed/postgres-bi_devops_concurrent_apply': _BI_DEVOPS,
+    'installed/wide_flow_graphs': _WIDE_FLOWS,
+    'installed/postgres-wide_flow_graphs': _WIDE_FLOWS,
+    'installed/deferred_job_recovery': _DEFERRED_JOBS,
+    'installed/postgres-deferred_job_recovery': _DEFERRED_JOBS,
+    'installed/schedule_calendar_history': _CALENDARS,
+    'installed/postgres-schedule_calendar_history': _CALENDARS,
+    'installed/postgres-concurrent_first_apply': _CONCURRENT_APPLY,
     'installed/engine_retry_on': _RETRY_ON,
     'installed/postgres-engine_retry_on': _RETRY_ON,
     'installed/physical_datasets': _PHYSICAL,
@@ -574,8 +590,8 @@ UNBOUND_LANES = {
         'verify ambiguous ordinary body loss across installed CLI processes',
     'installed/postgres-control_dag':
         'verify static plans and required-success control edges in an installed wheel',
-    # W5 (user feedback): wide joins apply and run without barrier tasks, and
-    # `rflow plan` refuses the same tasks as apply; no r3.2 case states it.
+    # Wide joins apply and run without barrier tasks, and `rflow plan`
+    # refuses the same tasks as apply; no r3.2 case states it.
     'installed/engine_fan_in':
         'run 65- and 1,000-wide joins and data-input fan-ins from an installed wheel',
     'installed/postgres-engine_fan_in':

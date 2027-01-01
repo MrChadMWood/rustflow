@@ -9,7 +9,7 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
 files that only the journey completes, while no worker process is alive.
 Through the installed ``rflow``:
 
-1. ``chains`` (the regression of the BI devops feedback, F4): two entities
+1. ``chains`` (deferral with predecessors): two entities
    by three deferred stages in one flow. Each stage takes its parent's
    value as an input, submits one job on its first dispatch and defers
    with the job id as its checkpoint, then polls by deferring until the
