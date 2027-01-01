@@ -86,6 +86,8 @@ PAGES = {
     f"{TUTORIAL}/backfill.md": "orders",
     f"{TUTORIAL}/shared.md": "orders",
     f"{TUTORIAL}/observe.md": "orders",
+    "guides/run/once-only.md": "once-only",
+    "guides/run/deadlines.md": "deadlines",
     "guides/automate/projects.md": "project",
     "guides/automate/plan-apply.md": "plan-apply",
     "guides/automate/schedules.md": "schedules",

@@ -63,6 +63,8 @@ PUBLIC_PAGES = {
     "Resume a run": "guides/run/resume.md",
     "Retry failed tasks": "guides/run/retry.md",
     "Resolve a held task": "guides/run/held-task.md",
+    "Protect an effect that must happen once": "guides/run/once-only.md",
+    "Set deadlines and budgets": "guides/run/deadlines.md",
     "Start an external job and wait for it": "guides/run/external-jobs.md",
     "Rerun selected tasks": "guides/run/rerun.md",
     "Cancel work": "guides/run/cancel.md",
@@ -149,7 +151,9 @@ NAV_SECTIONS = {
             "guides/run/rerun.md",
             "guides/run/cancel.md",
             "guides/run/held-task.md",
+            "guides/run/once-only.md",
             "guides/run/external-jobs.md",
+            "guides/run/deadlines.md",
         ]),
         ("Automate", [
             "guides/automate/projects.md",
