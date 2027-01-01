@@ -111,9 +111,10 @@ fn job(kind: MaintenanceKind, removed: Vec<String>, more: bool, skip: Option<Val
 pub(super) fn command(mut options: Options) -> Result<u8> {
     let kinds = kinds(&options.jobs)?;
     let dry_run = options.dry_run;
-    let artifacts = Stores::configured(
+    let artifacts = super::engine::configured_stores(
         options.artifact_root.as_deref(),
         options.object_store.as_deref(),
+        options.artifact_s3.as_deref(),
     )
     .map_err(|error| {
         refused(
@@ -206,6 +207,7 @@ fn run(
         sweep_interval_ms: options.sweep_interval_ms,
         artifact_root: options.artifact_root.take(),
         object_store: options.object_store.take(),
+        artifact_s3: options.artifact_s3.take(),
         roles: kinds
             .iter()
             .map(|kind| format!("maintenance:{}", kind.as_str()))

@@ -21,6 +21,7 @@ then does the work available; the reply is the new run's report after it.
 import argparse
 import contextlib
 import json
+import os
 import sys
 
 from . import local
@@ -66,14 +67,15 @@ def owns(argv):
 
 @contextlib.contextmanager
 def _deployment(db, postgres, target, project):
-    """``(backend, check, postgres)`` for the length of the block: the native
-    backend arguments, the ``--db``/``--postgres`` arguments the plan check
-    reads, and whether the deployment is PostgreSQL."""
+    """``(backend, check, postgres, stores)`` for the length of the block:
+    the native backend arguments, the ``--db``/``--postgres`` arguments the
+    plan check reads, whether the deployment is PostgreSQL, and the native
+    arguments of a target's artifact store (none without a target)."""
     if target is None:
         if project is not None:
             raise ValueError("project requires target")
         backend = local._backend_args(db, postgres)
-        yield backend, backend, postgres
+        yield backend, backend, postgres, []
         return
     if type(postgres) is not bool:
         raise ValueError("postgres must be True or False")
@@ -83,15 +85,15 @@ def _deployment(db, postgres, target, project):
         raise ValueError("target must be a target name of the project")
     from . import _local_deployment
 
-    with _local_deployment.target_deployment(target, project) as (backend, on_postgres):
+    with _local_deployment.target_deployment(target, project) as (backend, on_postgres, stores):
         # The plan check reads only which backend kind it is.
         check = ["--postgres"] if on_postgres else ["--db", backend[-1]]
-        yield backend, check, on_postgres
+        yield backend, check, on_postgres, stores
 
 
 def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstream, upstream,
              dry_run, slots, yaml, assets=None, artifact_root=None, object_store=None,
-             trust_codecs=False, partition=(), partitions=(), select_assets=()):
+             trust_codecs=False, partition=(), partitions=(), select_assets=(), stores=()):
     if not local._native_key(parent):
         raise ValueError("parent must be a native run key")
     if any(not local._identifier(task) for task in tasks) or len(set(tasks)) != len(tasks):
@@ -119,6 +121,9 @@ def _request(source, parent, tasks, *, run_id, backend, check, postgres, downstr
     )
     args, frame = local._admitted(local._NATIVE, request)
     args = [args[0], *backend, *args[1 + len(check):]]
+    if artifact_root is None and object_store is None:
+        # On a target: the store its workers publish values to.
+        args.extend(stores)
     if trust_codecs:
         args.append("--trust-codecs")
     selection = ["--parent", parent]
@@ -188,14 +193,14 @@ def rerun(source, parent, tasks, *, run_id=None, db=None, postgres=False, target
 def _rerun(source, parent, tasks, *, run_id, db, postgres, target, project, slots, dry_run,
            **selection):
     """The engine's ``(returncode, stdout, stderr)``-like result of one rerun."""
-    with _deployment(db, postgres, target, project) as (backend, check, on_postgres):
+    with _deployment(db, postgres, target, project) as (backend, check, on_postgres, stores):
         on_target = target is not None
         if on_target and (type(slots) is not int or not 0 <= slots <= local._ENGINE_SLOTS):
             raise ValueError(f"slots must be an integer from 0 to {local._ENGINE_SLOTS}")
         request = _request(
             source, parent, tasks, run_id=run_id, backend=backend, check=check,
             postgres=on_postgres, dry_run=dry_run, slots=0 if on_target else slots,
-            **selection,
+            stores=stores, **selection,
         )
         result = local._native(request, capture=True, diagnostic=True)
         if not on_target or dry_run or slots == 0 or result.returncode != 0:
@@ -206,8 +211,17 @@ def _rerun(source, parent, tasks, *, run_id, db, postgres, target, project, slot
             raise local.LocalCommandError("local engine returned an invalid rerun report")
         # The target's own worker does the work available, as `rflow run
         # --target T` does; its events go to stderr.
+        given = selection.get("artifact_root"), selection.get("object_store")
+        worker_stores = list(stores)
+        if given != (None, None):
+            worker_stores = []
+            if given[0] is not None:
+                worker_stores += ["--artifact-root", os.path.abspath(given[0])]
+            if given[1] is not None:
+                worker_stores += ["--object-store", os.path.abspath(given[1])]
         worker = local._native(
-            (["worker", *backend, "--python", sys.executable, "--once", "--slots", str(slots)],
+            (["worker", *backend, *worker_stores, "--python", sys.executable, "--once",
+              "--slots", str(slots)],
              None),
             capture=True, diagnostic=True,
         )
@@ -265,7 +279,9 @@ def _restore(argv):
         print(f"rflow: {exc}", file=sys.stderr)
         return 2
     if target is not None:
-        return _local_deployment._on_target(["restore", *rest], target, project)
+        # validate and activate verify external values in the target's store.
+        return _local_deployment._on_target(["restore", *rest], target, project,
+                                            stores=rest[:1] in (["validate"], ["activate"]))
     try:
         status = local._native((["restore", *_local_deployment._profile_args(argv[1:])], None),
                                capture=False).returncode
@@ -357,7 +373,8 @@ def main(argv):
     )
     parser.add_argument(
         "--artifact-root", metavar="PATH",
-        help="the parent run's private local artifact store, for values above the inline limit",
+        help="the parent run's private local artifact store, for values above the inline limit "
+             "(with --target, default: the target's artifacts)",
     )
     parser.add_argument(
         "--object-store", metavar="FILE",

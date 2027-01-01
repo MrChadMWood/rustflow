@@ -84,6 +84,21 @@ pub(crate) fn open(location: &Location) -> Result<Target, Failure> {
     }
 }
 
+/// The artifact store of a target's `artifacts: {s3: ...}`: `value` is its
+/// location as [`flow_engine::destination::s3_location`] reads it, with
+/// the credentials reference resolved in this process. No secret is ever
+/// passed on a command line or written for it.
+pub(crate) fn artifact_store(value: &str) -> Result<S3Store, &'static str> {
+    let value: serde_json::Value =
+        serde_json::from_str(value).map_err(|_| "the s3 artifact store is not valid")?;
+    let location = flow_engine::destination::s3_location(&value)
+        .ok_or("the s3 artifact store is not valid")?;
+    match open(&Location::S3(location)) {
+        Ok(Target::S3(store)) => Ok(*store),
+        _ => Err("the s3 artifact store cannot be opened (its credentials are not readable)"),
+    }
+}
+
 /// A command form's destination: a directory (made absolute), or an
 /// `s3://` URL with the endpoint and keys of the object store
 /// configuration `object_store`.

@@ -79,7 +79,11 @@ pub enum ExecError { Options(&'static str), RunNotFound(String), RunNotSealed(St
   engine's recovery rule once its lease has ended (`RetrySafe` returns to `ready`, the
   default `Hold` becomes `held`). Resume therefore waits up to one lease for such attempts.
 - `serve` is the loop without a followed run, for a resident worker: until `stop`,
-  `deadline` or `idle_exit`.
+  `deadline` or `idle_exit`. An idle exit also needs the store to show nothing the
+  worker may do: after a due automation's pass, one control step and then one claim,
+  each with a definite answer (a busy store, an unknown commit or a claim scan that passed
+  a task another transaction was deciding is looked at again).
+  `idle_exit: Some(ZERO)` (`rflow worker --once`) exits on that look alone.
 - The registered `capability` is parsed as a `WorkerProfile` (an unreadable one is
   `ExecError::Options`). A worker without the `tasks` role claims no task. Its `bounds`
   stop claiming: at `max_wall_ms` since the loop started, or after `max_items` claims

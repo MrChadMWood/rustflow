@@ -431,8 +431,9 @@ worker options:
                         never run these tasks or groups
   --artifact-root DIR, --object-store CONFIG
                         the artifact stores this worker reads and writes
-                        large values to; the orphan sweep (artifacts.sweep)
-                        runs only on a worker with one
+                        large values to (on --target T, default: the
+                        target's artifacts); the orphan sweep
+                        (artifacts.sweep) runs only on a worker with one
   --no-maintenance      claim no maintenance job (by default an idle worker
                         takes one due job before it exits; the jobs that
                         delete, such as removing worker registrations
@@ -451,10 +452,11 @@ worker options:
                         (`rflow project apply`): its roles, bounds, pools,
                         queues, capabilities, allow and exclude lists, slots
                         and idle exit; flags may only narrow it
-  --once                do the work available now and exit; with none, exit
-                        without registering (what `rflow run --target` runs);
-                        with --idle-exit, wait up to that long for work, such
-                        as a schedule's next tick, before exiting
+  --once                do the work available now and exit as soon as the
+                        store shows nothing this worker may run; with none,
+                        exit without registering (what `rflow run --target`
+                        runs); with --idle-exit, wait up to that long for
+                        work, such as a schedule's next tick, before exiting
   Options followed by ... repeat. Roles and bounds are stored in the
   worker's capability; flags may only narrow the worker's profile, never
   widen it. Roles route work; they are not isolation.
@@ -533,9 +535,11 @@ A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
 With on-limit: wait (the default) a new run is created and none of its tasks
 starts until fewer than N earlier runs of the flow are active; the command
-then waits like any worker, until its idle exit (1 s for --once, or
---idle-exit) or --max-wall. With on-limit: skip a new run at the limit is not
-started: the command prints RUN_LIMIT_REACHED, writes nothing and exits 3.
+then waits like any worker: --once exits as soon as nothing it may run is
+claimable, --idle-exit waits up to that long, --max-wall bounds either; a
+later invocation or a resident worker starts the waiting run once it may.
+With on-limit: skip a new run at the limit is not started: the command
+prints RUN_LIMIT_REACHED, writes nothing and exits 3.
 Held, deferred and waiting runs count as active.
 
 Before it writes anything, rflow run --target plans the project against the
@@ -806,10 +810,11 @@ def _worker_command(argv):
     with _project.scratch("worker") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
+            stores = _artifact_args(target_name, target, root, argv)
         except (OSError, ValueError) as exc:
             print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
             return 2
-        return _worker([*backend, *argv])
+        return _worker([*backend, *stores, *argv])
 
 
 # `rflow run --target` options passed on to `rflow worker --once`.
@@ -856,6 +861,40 @@ def _target_profile(target, root, temp):
     return ["--profile", str(profile)], fresh
 
 
+_STORE_FLAGS = ("--artifact-root", "--object-store", "--artifact-s3")
+
+
+def _artifact_args(name, target, root, argv=()):
+    """The native arguments of target ``name``'s ``artifacts``, the store
+    every worker of the target reads and publishes values above the inline
+    limit to: ``--artifact-root DIR`` for ``{local: PATH}`` (relative to the
+    project root), ``--artifact-s3 LOCATION`` for ``{s3: ...}`` (bucket,
+    prefix, endpoint, region and the credentials reference, never a
+    secret). None when ``argv`` names a store itself. Raises ValueError for
+    an s3 store the project cannot use."""
+    artifacts = target["artifacts"]["value"]
+    if artifacts is None or any(arg.partition("=")[0] in _STORE_FLAGS for arg in argv):
+        return []
+    if "local" in artifacts:
+        local_root = Path(artifacts["local"])
+        return ["--artifact-root",
+                str(local_root if local_root.is_absolute() else Path(root) / local_root)]
+    s3 = artifacts["s3"]
+    source = target["artifacts"]["source"]
+    prefix = s3.get("prefix", "").strip("/")
+    fields = {
+        "location": {"value": f"s3://{s3['bucket']}" + (f"/{prefix}" if prefix else ""),
+                     "source": source},
+        **{field: {"value": s3.get(field), "source": source}
+           for field in ("region", "endpoint", "credentials")},
+    }
+    try:
+        location = _project._s3_location(f"targets.{name}.artifacts.s3", fields, root)
+    except _project.ProjectError as exc:
+        raise ValueError(str(exc)) from None
+    return ["--artifact-s3", json.dumps(location, separators=(",", ":"), sort_keys=True)]
+
+
 def _may_create_schema(target):
     """Whether ``rflow run --apply`` may create the target's missing schema:
     a PostgreSQL backend with ``create-schema: true``, or a named profile,
@@ -899,14 +938,15 @@ def target_backend(name, project=None):
     project found from ``project`` (default: the current directory), for the
     length of the block, as every ``--target`` command resolves it. Raises
     ``ValueError`` for a project or target that cannot be used."""
-    with target_deployment(name, project) as (backend, _postgres):
+    with target_deployment(name, project) as (backend, _postgres, _stores):
         yield backend
 
 
 @contextlib.contextmanager
 def target_deployment(name, project=None):
     """As ``target_backend``, with whether the target declares a PostgreSQL
-    backend (a named ``profile`` backend is read only by the engine)."""
+    backend (a named ``profile`` backend is read only by the engine) and
+    the native arguments of its artifact store (``_artifact_args``)."""
     root = _project.find_root(project if project is not None else os.getcwd())
     document = _project.load(root, target=name)
     _target_warnings(document, name)
@@ -914,9 +954,10 @@ def target_deployment(name, project=None):
     with _project.scratch("target") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
+            stores = _artifact_args(name, target, root)
         except (OSError, ValueError) as exc:
             raise ValueError(f"target {name}: {exc}") from None
-        yield backend, "postgres" in target["backend"]["value"]
+        yield backend, "postgres" in target["backend"]["value"], stores
 
 
 def _split_target(argv):
@@ -949,9 +990,11 @@ def on_target(argv):
     return _on_target(argv, target, project)
 
 
-def _on_target(argv, target_name, project):
+def _on_target(argv, target_name, project, stores=False):
     """One profile command (``deploy init|status|grants|check``, ...) on a
-    project target instead of ``--backend``/``--profile``."""
+    project target instead of ``--backend``/``--profile``. With ``stores``,
+    the command reads values in the target's artifact store unless it names
+    one (``_artifact_args``)."""
     if "--backend" in argv or "--profile" in argv:
         print("rflow: name the deployment with one of --target, --backend and --profile",
               file=sys.stderr)
@@ -967,6 +1010,8 @@ def _on_target(argv, target_name, project):
     with _project.scratch("target") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
+            if stores:
+                backend += _artifact_args(target_name, target, root, argv)
         except (OSError, ValueError) as exc:
             print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
             return 2
@@ -1114,6 +1159,7 @@ def _run_target(argv):
     with _project.scratch("run") as temp:
         try:
             backend, fresh = _target_profile(target, root, temp)
+            stores = _artifact_args(options.target, target, root)
         except (OSError, ValueError) as exc:
             print(f"rflow: target {options.target}: {exc}", file=sys.stderr)
             return 2
@@ -1165,7 +1211,7 @@ def _run_target(argv):
             return 2
         exited = []
         report = [] if started is None else ["--report-run", started]
-        code = _worker([*backend, "--once", *report, *worker], exited)
+        code = _worker([*backend, *stores, "--once", *report, *worker], exited)
         if code != 0 or not exited:
             return code
         return _runs_status(exited[-1].get("runs"), options.target, exited[-1].get("pending"))
@@ -1295,10 +1341,11 @@ def _backfills_wait(argv):
     with _project.scratch("wait") as temp:
         try:
             backend, _fresh = _target_profile(target, root, temp)
+            stores = _artifact_args(target_name, target, root)
         except (OSError, ValueError) as exc:
             print(f"rflow: target {target_name}: {exc}", file=sys.stderr)
             return 2
-        return _wait_on(options.name, backend, worker, target_name)
+        return _wait_on(options.name, backend, [*stores, *worker], target_name)
 
 
 def _backfill_show(name, backend):
@@ -1388,13 +1435,9 @@ def _maintenance_run(argv):
         return 2
     _target_warnings(document, target_name)
     target = document["settings"]["targets"][target_name]
-    artifacts = target["artifacts"]["value"]
-    if (artifacts is not None and "local" in artifacts
-            and "--artifact-root" not in argv and "--object-store" not in argv):
-        local_root = Path(artifacts["local"])
-        args += ["--artifact-root", str(local_root if local_root.is_absolute() else root / local_root)]
     with _project.scratch("target") as temp:
         try:
+            args += _artifact_args(target_name, target, root, argv)
             backend, _fresh = _target_profile(target, root, temp)
         except (OSError, ValueError) as exc:
             print(f"rflow: target {target_name}: {exc}", file=sys.stderr)

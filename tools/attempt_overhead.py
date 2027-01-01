@@ -66,9 +66,8 @@ WORKLOADS = {
     "payload_chain": ("payload", 20, 1, False, 4),
     "renew": ("sleep", 4, 4, False, 2),
 }
-# About 14 KiB encoded: inside the 16 KiB inline bound. `rflow run --target`
-# does not pass a target's `artifacts` to its worker, so a larger value
-# fails there with output_too_large.
+# About 14 KiB encoded: inside the 16 KiB inline bound, so the bench
+# target needs no artifact store.
 PAYLOAD_ITEMS = 3_000
 SLEEP_S = 5.0
 

@@ -137,6 +137,29 @@ with `ARTIFACTS_UNREACHABLE` before the run starts. If the bucket refuses a
 write, the attempt fails with `artifact_store`. Give the same store options to
 every later `resume` and `rerun` of the run.
 
+On a project target, declare the store once on the target and every
+worker of it uses it: `rflow run --target T`, `rflow worker --target T`,
+`rflow backfills wait --target T`, `rflow maintenance run --target T`,
+`rflow rerun --parent RUN --target T` and `rflow restore validate|activate
+--target T`. An explicit `--artifact-root` or `--object-store` replaces it:
+
+```yaml title="rflow_project.yml"
+targets:
+  dev:
+    backend: {sqlite: .rflow/dev.db}
+    artifacts: {local: .rflow/artifacts}     # relative to the project root
+  prod:
+    backend: {postgres: {url: "postgresql://rf@db.internal/rflow", schema: sales}}
+    artifacts:
+      s3: {bucket: acme-rflow, prefix: sales, credentials: {env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]}}
+```
+
+An `s3` store names its credentials by reference (`{env: [ID_VAR,
+SECRET_VAR]}`, the default, or `{file: PATH}` to a private JSON file with
+`access_key_id` and `secret_access_key`); each worker resolves them itself
+and no secret is written for it. `endpoint` defaults from `region`
+(`https://s3.REGION.amazonaws.com`, region `us-east-1`).
+
 Values are addressed by content and verified when they are read. If a stored
 value is missing or damaged, the consumer waits and `rflow inspect` reports the
 missing input. It does not run on bad bytes. The rest of the run goes on;

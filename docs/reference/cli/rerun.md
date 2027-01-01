@@ -96,7 +96,8 @@ options:
   --yaml DAG.yaml       YAML DAG used with SOURCE
   --assets FILE         asset roles (an assets: mapping) used with SOURCE
   --artifact-root PATH  the parent run's private local artifact store, for
-                        values above the inline limit
+                        values above the inline limit (with --target, default:
+                        the target's artifacts)
   --object-store FILE   the parent run's S3-compatible bucket configuration
                         (keep it mode 0600; one other users can read is used
                         after a warning)

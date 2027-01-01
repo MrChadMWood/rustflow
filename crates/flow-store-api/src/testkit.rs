@@ -33,6 +33,9 @@ pub struct Controls {
     /// 0 none, 1 acknowledgement lost, 2 commit lost; consumed by the next write commit.
     commit_fault: Arc<AtomicU8>,
     lose_propagation: Arc<AtomicBool>,
+    /// The next admission-anchor read that does not wait finds the anchor
+    /// taken by another transaction; consumed by that read.
+    admission_busy: Arc<AtomicBool>,
     /// Expiring-lease reads begun so far: an ordering hook for recovery.
     expiry_scans: Arc<AtomicU64>,
     /// Named-limit loads so far, of every kind.
@@ -49,6 +52,7 @@ impl Default for Controls {
             frozen_at_ms: Arc::new(AtomicI64::new(i64::MIN)),
             commit_fault: Arc::default(),
             lose_propagation: Arc::default(),
+            admission_busy: Arc::default(),
             expiry_scans: Arc::default(),
             limit_reads: Arc::default(),
             on_output_read: Arc::default(),
@@ -88,6 +92,12 @@ impl Controls {
     }
 
     /// While set, propagation rows are silently not written.
+    /// Make the next [`Tx::load_run_admission`] that does not wait report
+    /// the flow's admission anchor as taken by another transaction.
+    pub fn admission_busy_once(&self) {
+        self.admission_busy.store(true, Ordering::SeqCst);
+    }
+
     pub fn lose_propagation(&self, lose: bool) {
         self.lose_propagation.store(lose, Ordering::SeqCst);
     }
@@ -392,6 +402,9 @@ impl<T: Tx> Tx for ControlledTx<T> {
         run: Option<&RunRow>,
         wait: bool,
     ) -> StoreResult<Option<RunAdmission>> {
+        if !wait && self.controls.admission_busy.swap(false, Ordering::SeqCst) {
+            return Ok(None);
+        }
         self.inner.load_run_admission(flow, run, wait)
     }
 

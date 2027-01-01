@@ -548,9 +548,17 @@ fn lost_attempts<B: Backend>(h: &mut Harness<B>) {
     let r = run(&mut e, ORDERS, "r1");
     let (safe, held, next) = (id(&r, "safe"), id(&r, "held"), id(&r, "next"));
     // retry_safe: the lost attempt's slot is released with its recovery.
-    admit(&mut e, &worker, &safe);
+    let first = admit(&mut e, &worker, &safe);
     assert_eq!(usage(&mut e, "db"), (1, 0, 0));
+    // A worker that awaits the run waits for the running attempt's lease
+    // end, when a lost attempt is recovered.
+    let waits = e.run_due(&r.run).unwrap().expect("the run exists");
+    assert_eq!(waits.due_ms, Some(first.lease_until_ms));
     h.controls.advance(i64::from(LEASE) + 1);
+    // Once the lease has ended there is no later time to wait for: the
+    // next control step recovers the attempt.
+    let waits = e.run_due(&r.run).unwrap().expect("the run exists");
+    assert_eq!(waits.due_ms, None);
     assert_eq!(e.recover_expired(&safe).unwrap(), Recovery::Ready);
     assert_eq!(usage(&mut e, "db"), (0, 0, 0));
     let again = admit(&mut e, &worker, &safe);

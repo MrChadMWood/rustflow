@@ -168,6 +168,9 @@ LATEST_JOURNEYS = {
     "project prune, adoption and drift": ("project_prune", "postgres-project_prune"),
     "runs need an applied project": ("run_applied", "postgres-run_applied"),
     "first project target and create-schema": ("first_target", "postgres-first_target"),
+    "a target's artifacts on its workers, and run --target's exit": (
+        "run_target_worker", "postgres-run_target_worker",
+    ),
     "schedules as project resources": ("project_schedules", "postgres-project_schedules"),
     "backfill campaigns": (
         "engine_backfill", "postgres-engine_backfill",

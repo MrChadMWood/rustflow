@@ -529,6 +529,23 @@ struct Worker<'a, S: Store> {
     task_done: Option<Instant>,
     /// Kinds whose step, taken while about to exit, left no work.
     exit_taken: Vec<MaintenanceKind>,
+    /// A claim or control step since this was cleared met a busy store or
+    /// an unknown commit: its "nothing" proves nothing about what is
+    /// stored.
+    unsure: bool,
+    /// Since the worker last made progress, it has already run the
+    /// automation pass an idle exit asks for when an automation is due.
+    exit_automated: bool,
+}
+
+/// What the look at the store before an idle exit found.
+enum IdleCheck {
+    /// Nothing this worker may do is claimable now.
+    Confirmed,
+    /// It claimed or moved something, or asked for an automation pass.
+    Moved,
+    /// A step met a busy store or an unknown commit: look again later.
+    Unsure,
 }
 
 /// What the stall guard sees of the coordinator: when it last began a step
@@ -816,6 +833,8 @@ pub(super) fn run<S: Store>(
         history_probed: None,
         task_done: None,
         exit_taken: Vec::new(),
+        unsure: false,
+        exit_automated: false,
     };
     let mut quit_guard = None;
     if let Some(hook) = options.on_stall.clone() {
@@ -1056,6 +1075,7 @@ impl<S: Store> Worker<'_, S> {
             if progressed {
                 idle_since = None;
                 idle_wait = MIN_IDLE;
+                self.exit_automated = false;
                 continue;
             }
             if await_until.is_some_and(|until| Instant::now() >= until) {
@@ -1085,6 +1105,21 @@ impl<S: Store> Worker<'_, S> {
                         }
                         continue;
                     }
+                    // The exit is decided from the store, not from how long
+                    // the worker has waited: nothing it may run is
+                    // claimable now, read after the last control step.
+                    match self.idle_check()? {
+                        IdleCheck::Confirmed => {}
+                        IdleCheck::Moved => {
+                            idle_since = None;
+                            idle_wait = MIN_IDLE;
+                            continue;
+                        }
+                        IdleCheck::Unsure => {
+                            self.wait_idle(&mut idle_wait, await_until)?;
+                            continue;
+                        }
+                    }
                     if let Some(run) = self.options.await_run.clone()
                         && let Some(waits) = patient(|| self.engine.run_due(&run))?
                     {
@@ -1107,12 +1142,22 @@ impl<S: Store> Worker<'_, S> {
                             .due_ms
                             .filter(|due| self.evaluates || *due > waits.now_ms);
                         if let Some(due) = due {
-                            if due <= waits.now_ms {
-                                self.automation_at = None;
-                            }
                             let ahead =
                                 u64::try_from(due.saturating_sub(waits.now_ms)).unwrap_or(0);
-                            await_until = Some(Instant::now() + Duration::from_millis(ahead));
+                            let mut until = Instant::now() + Duration::from_millis(ahead);
+                            if due <= waits.now_ms {
+                                if self.exit_automated {
+                                    // The pass it asked for left the time
+                                    // reached: wait for the next pass.
+                                    until = self
+                                        .automation_at
+                                        .unwrap_or_else(|| Instant::now() + AUTOMATION_INTERVAL);
+                                } else {
+                                    self.exit_automated = true;
+                                    self.automation_at = None;
+                                }
+                            }
+                            await_until = Some(until);
                             self.report.awaits += 1;
                             continue;
                         }
@@ -1124,34 +1169,82 @@ impl<S: Store> Worker<'_, S> {
             } else {
                 idle_since = None;
             }
-            // Wait for a finished body, the next renewal or the poll bound.
-            let mut wait = idle_wait.min(self.options.poll.max(MIN_IDLE));
-            if let Some(until) = await_until {
-                wait = wait.min(until.saturating_duration_since(Instant::now()));
-            }
-            idle_wait = (idle_wait * 2).min(self.options.poll.max(MIN_IDLE));
-            if let Some(next) = self
-                .running
-                .values()
-                .filter(|running| !running.capped)
-                .map(|running| running.renew_at)
-                .min()
-            {
-                wait = wait.min(next.saturating_duration_since(self.options.lease_clock.now()));
-            }
-            if self.undecided() {
-                wait = wait.min(Duration::from_millis(10));
-            }
-            if self.evaluates
-                && let Some(at) = self.automation_at
-            {
-                wait = wait.min(at.saturating_duration_since(Instant::now()));
-            }
-            if let Ok(done) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
-                self.finished(done)?;
-                idle_wait = MIN_IDLE;
+            self.wait_idle(&mut idle_wait, await_until)?;
+        }
+    }
+
+    /// Wait for a finished body, the next renewal, the awaited time or the
+    /// poll bound, backing off while nothing happens.
+    fn wait_idle(
+        &mut self,
+        idle_wait: &mut Duration,
+        await_until: Option<Instant>,
+    ) -> Result<(), ExecError> {
+        let mut wait = (*idle_wait).min(self.options.poll.max(MIN_IDLE));
+        if let Some(until) = await_until {
+            wait = wait.min(until.saturating_duration_since(Instant::now()));
+        }
+        *idle_wait = (*idle_wait * 2).min(self.options.poll.max(MIN_IDLE));
+        if let Some(next) = self
+            .running
+            .values()
+            .filter(|running| !running.capped)
+            .map(|running| running.renew_at)
+            .min()
+        {
+            wait = wait.min(next.saturating_duration_since(self.options.lease_clock.now()));
+        }
+        if self.undecided() {
+            wait = wait.min(Duration::from_millis(10));
+        }
+        if self.evaluates
+            && let Some(at) = self.automation_at
+        {
+            wait = wait.min(at.saturating_duration_since(Instant::now()));
+        }
+        if let Ok(done) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
+            self.finished(done)?;
+            *idle_wait = MIN_IDLE;
+        }
+        Ok(())
+    }
+
+    /// Before an idle exit: whether the store shows nothing this worker
+    /// may do now. A due automation gets one pass first (the pass is
+    /// otherwise spaced by `automation_at`); then one control step and,
+    /// after it, one claim, each of which must end with a definite
+    /// answer. A claim that admits starts its body.
+    fn idle_check(&mut self) -> Result<IdleCheck, ExecError> {
+        if self.evaluates && !self.exit_automated {
+            match busy(self.engine.automation_work())? {
+                None => return Ok(IdleCheck::Unsure),
+                Some(work) if work.due() => {
+                    self.exit_automated = true;
+                    self.automation_at = None;
+                    return Ok(IdleCheck::Moved);
+                }
+                Some(_) => {}
             }
         }
+        self.unsure = false;
+        if self.control()? {
+            return Ok(IdleCheck::Moved);
+        }
+        let may_claim = self.claims_tasks
+            && !self.bounded()
+            && self.running.len() < self.options.slots
+            && self
+                .options
+                .max_attempts
+                .is_none_or(|limit| self.report.claimed < limit);
+        if !self.unsure && may_claim && self.claim()? {
+            return Ok(IdleCheck::Moved);
+        }
+        Ok(if self.unsure {
+            IdleCheck::Unsure
+        } else {
+            IdleCheck::Confirmed
+        })
     }
 
     /// One automation pass ([`Engine::automation_pass`]): evaluate due
@@ -1806,7 +1899,9 @@ impl<S: Store> Worker<'_, S> {
 
     fn control_traced(&mut self) -> Result<bool, ExecError> {
         let mut changed = false;
-        for id in busy(self.engine.expired(CONTROL_RECOVERIES))?.unwrap_or_default() {
+        let expired = busy(self.engine.expired(CONTROL_RECOVERIES))?;
+        self.unsure |= expired.is_none();
+        for id in expired.unwrap_or_default() {
             if self.reports_deadline(&id) {
                 continue;
             }
@@ -1821,13 +1916,14 @@ impl<S: Store> Worker<'_, S> {
                     self.report.recovered_held += 1;
                     changed = true;
                 }
-                Ok(_) | Err(Error::CommitUnknown) => {}
+                Ok(Some(_)) => {}
+                Ok(None) | Err(Error::CommitUnknown) => self.unsure = true,
                 Err(error) => return Err(error.into()),
             }
         }
         match busy(self.engine.propagate(CONTROL_PROPAGATION)) {
             Ok(Some(more)) => changed |= more,
-            Ok(None) | Err(Error::CommitUnknown) => {}
+            Ok(None) | Err(Error::CommitUnknown) => self.unsure = true,
             Err(error) => return Err(error.into()),
         }
         Ok(changed)
@@ -1912,11 +2008,19 @@ impl<S: Store> Worker<'_, S> {
             Ok(Some(admission)) => trace::end(span, "claim", Some(&admission.fence.attempt)),
             _ => trace::end(span, "claim_none", None),
         }
+        // A scan that passed a task another transaction was deciding
+        // (its flow's admission, a limit or a scope) proves nothing about it.
+        self.unsure |= self.engine.take_contended();
         let admission = match claimed {
             Ok(Some(admission)) => admission,
-            Ok(None) | Err(Error::Store(StoreError::Transient(_))) => return Ok(false),
+            Ok(None) => return Ok(false),
+            Err(Error::Store(StoreError::Transient(_))) => {
+                self.unsure = true;
+                return Ok(false);
+            }
             Err(Error::CommitUnknown) => {
                 self.report.unknown_claims += 1;
+                self.unsure = true;
                 return Ok(false);
             }
             // The worker is not registered under the active incarnation.

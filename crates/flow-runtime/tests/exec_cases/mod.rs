@@ -114,6 +114,10 @@ pub fn cases<D: Deployment>() -> Vec<Case<D>> {
             "a_worker_holding_automation_runs_a_sensor_evaluation_and_the_run_it_requests",
             sensor_pass,
         ),
+        (
+            "an_idle_exit_of_zero_follows_the_store_not_a_timer",
+            store_decided_exit,
+        ),
     ]
 }
 
@@ -2187,8 +2191,10 @@ fn sensor_pass<D: Deployment>(h: &Harness<D>) {
             report: Default::default(),
         }
     });
+    // No idle wait: the request the evaluation made is due at once, so the
+    // store shows work until its run is done.
     let options = ExecOptions {
-        idle_exit: Some(Duration::from_millis(300)),
+        idle_exit: Some(Duration::ZERO),
         ..options(1)
     };
     let (exit, report) = serve_with_exit(&mut engine, &body, &options).unwrap();
@@ -2209,4 +2215,84 @@ fn sensor_pass<D: Deployment>(h: &Harness<D>) {
         (Some(r#""a.csv""#), 1)
     );
     assert_eq!(row.evaluation, 1);
+}
+
+/// `idle_exit: Some(ZERO)` (`rflow worker --once`): the worker exits as
+/// soon as the store shows nothing it may run, not after a wait. The
+/// store clock stands still, so a task that is not due yet never becomes
+/// due: a worker that waited for it would never return.
+fn store_decided_exit<D: Deployment>(h: &Harness<D>) {
+    use std::sync::mpsc;
+
+    let mut engine = h.engine();
+    h.controls.freeze_clock(engine.now_ms().unwrap());
+    let mut later = task("later");
+    later.retry = Some(RetryPolicy::fixed(1, 60_000));
+    let waits = submit(&mut engine, &plan(vec![later]), "waits");
+    submit(
+        &mut engine,
+        &plan(vec![task("a"), after("b", &["a"])]),
+        "now",
+    );
+    // While `now/a` runs, another process submits a run: it is claimable
+    // before this worker looks for the last time, so the worker runs it.
+    let (asked, ask) = mpsc::channel::<()>();
+    let (answer, answered) = mpsc::channel::<()>();
+    let answered = Mutex::new(answered);
+    let ledger = Ledger::default();
+    let seen = ledger.clone();
+    let programs = program(move |attempt, _| {
+        seen.note(attempt);
+        match (attempt.run(), attempt.task()) {
+            ("now", "a") => {
+                asked.send(()).unwrap();
+                answered.lock().unwrap().recv().unwrap();
+                Outcome::value(b"1".to_vec())
+            }
+            ("waits", "later") => Outcome::failed(class::RETRYABLE),
+            _ => Outcome::value(b"1".to_vec()),
+        }
+    });
+    let options = ExecOptions {
+        idle_exit: Some(Duration::ZERO),
+        ..options(1)
+    };
+    let (exit, report) = thread::scope(|scope| {
+        let worker = scope.spawn(|| serve_with_exit(&mut h.engine(), &programs, &options));
+        ask.recv().unwrap();
+        submit(&mut h.engine(), &plan(vec![task("c")]), "during");
+        answer.send(()).unwrap();
+        worker.join().unwrap().unwrap()
+    });
+    assert_eq!(exit, Exit::Idle);
+    assert_eq!(report.claimed, 4, "{report:?}");
+    for run in ["now", "during"] {
+        let status = run_status(&mut engine, run).unwrap().unwrap();
+        assert_eq!(status.state, RunState::Succeeded, "{status:?}");
+    }
+    // The retry is not due: left waiting, with its run active.
+    assert_eq!(ledger.count("waits/later"), 1);
+    assert_eq!(
+        row(&mut engine, &waits, "later").state,
+        InvocationState::RetryWait
+    );
+    assert_eq!(
+        run_status(&mut engine, "waits").unwrap().unwrap().state,
+        RunState::Active
+    );
+
+    // A run submitted after the exit is left ready for the next worker,
+    // which runs it and nothing else.
+    let after_exit = submit(&mut engine, &plan(vec![task("d")]), "after");
+    assert_eq!(
+        row(&mut engine, &after_exit, "d").state,
+        InvocationState::Ready
+    );
+    let (exit, next) = serve_with_exit(&mut h.engine(), &programs, &options).unwrap();
+    assert_eq!((exit, next.claimed), (Exit::Idle, 1), "{next:?}");
+    assert_eq!(
+        run_status(&mut engine, "after").unwrap().unwrap().state,
+        RunState::Succeeded
+    );
+    assert_eq!(ledger.count("waits/later"), 1);
 }
