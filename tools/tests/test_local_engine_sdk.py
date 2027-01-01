@@ -488,6 +488,85 @@ def plain():
         self.assertEqual(tasks["report"].keys(), tasks["plain"].keys())
 
 
+class EngineWorkerChild(unittest.TestCase):
+    """The attempt child: what it loads, and its opt-in phase trace
+    (``RUSTFLOW_ATTEMPT_TRACE``, benchmarks/attempt-overhead.md)."""
+
+    SOURCE = """\
+from rflow.local import task
+
+@task
+def double(value):
+    return value * 2
+"""
+
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.env = {
+            key: value for key, value in os.environ.items()
+            if key not in ("RUSTFLOW_ATTEMPT_TRACE", "PYTHONPATH")
+        }
+        self.env["PYTHONPATH"] = str(Path(local.__file__).resolve().parents[1])
+
+    def child(self, trace=None):
+        import subprocess
+        from rflow import _values
+
+        bundle = self.directory / "bundle"
+        bundle.mkdir(exist_ok=True)
+        (bundle / "doubling.py").write_text(self.SOURCE, encoding="utf-8")
+        values = Path(tempfile.mkdtemp(dir=self.directory))
+        (values / "in-0").write_bytes(_values.encode(21, _values.DEFAULT))
+        request = {
+            "version": 1, "task": "double", "retry": False, "trusted": False,
+            "inputs": {"value": {"file": "in-0", "codec": _values.DEFAULT}},
+            "outputs": {"return": {"file": "out-0", "codec": _values.DEFAULT}},
+            "dir": str(values), "code": {"kind": "bundle", "path": str(bundle), "module": "doubling"},
+            "identity": {"run": "r1", "flow": None, "task": "double", "attempt": 3},
+        }
+        env = dict(self.env)
+        if trace is not None:
+            env["RUSTFLOW_ATTEMPT_TRACE"] = str(trace)
+        done = subprocess.run(
+            [sys.executable, "-P", "-m", "rflow._engine_worker"], input=local._encode(request),
+            env=env, capture_output=True, check=True,
+        )
+        self.assertEqual(json.loads(done.stdout), {"version": 1, "status": "succeeded"})
+        self.assertEqual(_values.decode((values / "out-0").read_bytes(), _values.DEFAULT), 42)
+
+    def test_the_child_does_not_load_distribution_metadata(self):
+        import subprocess
+
+        probe = "import sys, rflow._engine_worker; print('importlib.metadata' in sys.modules)"
+        loaded = subprocess.run(
+            [sys.executable, "-P", "-c", probe], env=self.env, capture_output=True, text=True,
+            check=True,
+        )
+        self.assertEqual(loaded.stdout.strip(), "False")
+        # What reads it still does.
+        self.assertIsInstance(local._distribution_version(), str)
+
+    def test_a_traced_child_appends_its_phases_in_order(self):
+        trace = self.directory / "trace.jsonl"
+        self.child()
+        self.assertFalse(trace.exists())
+        self.child(trace)
+        lines = [json.loads(line) for line in trace.read_text().splitlines()]
+        self.assertEqual(
+            [line["p"] for line in lines],
+            ["py_ready", "py_identity", "py_request", "py_inputs", "py_import", "py_body",
+             "py_encode", "py_reply"],
+        )
+        self.assertEqual(len({line["pid"] for line in lines}), 1)
+        self.assertEqual(
+            {key: lines[1][key] for key in ("run", "flow", "task", "attempt")},
+            {"run": "r1", "flow": None, "task": "double", "attempt": 3},
+        )
+        for before, after in zip(lines, lines[1:]):
+            self.assertLessEqual(before["t"], after["t"])
+            self.assertLessEqual(before["c"], after["c"])
+
+
 class RunSelection(unittest.TestCase):
     """``partition_keys`` in any task of a partitioned run: the child's
     ``"selection"``, the run's keys resolved at its pins."""

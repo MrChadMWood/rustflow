@@ -57,6 +57,8 @@ TARGET = "bench"
 
 # name: (shape, tasks, slots, named limit, repetitions)
 WORKLOADS = {
+    # The fixed cost of one `rflow run --apply`, subtracted from nothing.
+    "single": ("fan", 1, 1, False, 6),
     "chain": ("chain", 40, 1, False, 6),
     "chain_limit": ("chain", 40, 1, True, 4),
     "fan": ("fan", 160, 8, False, 4),
@@ -73,9 +75,10 @@ def flow_source(shape, count):
     parts = ["import time\n\nfrom rflow.local import task\n"]
     for index, name in enumerate(names):
         if shape == "fan" or shape == "sleep" or index == 0:
-            head, arg = f"def {name}():", None
+            head, arg = f"@task\ndef {name}():", None
         else:
-            head, arg = f"def {name}({names[index - 1]}):", names[index - 1]
+            head, arg = (f"@task(inputs={{'value': '{names[index - 1]}'}})\n"
+                         f"def {name}(value):"), "value"
         if shape == "payload":
             body = (f"    return list(range({PAYLOAD_ITEMS}))" if arg is None
                     else f"    return [item + 1 for item in {arg}]")
@@ -83,7 +86,7 @@ def flow_source(shape, count):
             body = f"    time.sleep({SLEEP_S})\n    return {index}"
         else:
             body = "    return 0" if arg is None else f"    return {arg} + 1"
-        parts.append(f"\n\n@task\n{head}\n{body}\n")
+        parts.append(f"\n\n{head}\n{body}\n")
     return "".join(parts), names
 
 
@@ -259,14 +262,17 @@ def chain_gaps(phases):
 
 
 class Bench:
-    def __init__(self, journey, scratch, postgres, quiet_load, load_wait):
+    def __init__(self, journey, scratch, postgres, quiet_load, load_wait, traced, sqlite_dir):
         self.journey, self.scratch, self.postgres = journey, scratch, postgres
+        self.sqlite_dir = sqlite_dir
+        self.traced = traced
         self.quiet_load, self.load_wait = quiet_load, load_wait
         self.count = 0
 
     def backend(self, postgres, name):
         if not postgres:
-            return f"{{sqlite: {json.dumps(str(self.scratch / name / 'deployment.db'))}}}"
+            database = (self.sqlite_dir or self.scratch / name) / f"{name}.db"
+            return f"{{sqlite: {json.dumps(str(database))}}}"
         self.journey.sql("postgres", f"CREATE DATABASE {name}")
         url = f"postgresql://postgres@{quote(str(self.journey.socket), safe='')}/{name}"
         return f"{{postgres: {{url: {json.dumps(url)}, schema: rf_bench, create-schema: true}}}}"
@@ -283,7 +289,7 @@ class Bench:
         (directory / "rflow_project.yml").write_text(
             project_text(self.backend(postgres, name), flow, names, limit, slots))
         trace = directory / "trace.jsonl"
-        env = {**self.journey.env, TRACE_ENV: str(trace)}
+        env = {**self.journey.env, **({TRACE_ENV: str(trace)} if self.traced else {})}
         load = wait_quiet(self.quiet_load, self.load_wait)
         stat, cpu, wall = cpu_times(), children_cpu(), time.perf_counter()
         result = subprocess.run(
@@ -294,10 +300,10 @@ class Bench:
         if result.returncode != 0:
             raise AssertionError(f"{workload} {name}: exit {result.returncode}\n"
                                  f"{result.stdout[-3000:]}\n{result.stderr[-3000:]}")
-        attempts, identity, loop = parse_trace(trace)
+        attempts, identity, loop = parse_trace(trace) if self.traced else ({}, {}, {})
         phases = [phase for phase in (attempt_phases(spans, identity)
                                       for spans in attempts.values()) if phase]
-        if len(phases) != count:
+        if self.traced and len(phases) != count:
             raise AssertionError(f"{workload} {name}: {len(phases)} complete traces of {count}")
         row = {
             "workload": workload, "backend": "postgres" if postgres else "sqlite",
@@ -309,9 +315,12 @@ class Bench:
                      for phase, lines in loop.items()},
             "phases": phases,
         }
-        if shape in ("chain", "payload"):
+        if shape in ("chain", "payload") and phases:
             row["chain_spawn_gap"], row["chain_claim_gap"] = chain_gaps(phases)
         shutil.rmtree(directory)
+        if self.sqlite_dir and not postgres:
+            for path in self.sqlite_dir.glob(f"{name}.db*"):
+                path.unlink()
         if postgres:
             self.journey.sql("postgres", f"DROP DATABASE {name}")
         return row
@@ -327,6 +336,8 @@ def aggregate(rows):
            "wall_per_attempt_ms": summary([row["wall_s"] * 1000 / row["attempts"] for row in quiet]),
            "cpu_per_attempt_ms": summary([row["cpu_s"] * 1000 / row["attempts"] for row in quiet])}
     phases = [phase for row in quiet for phase in row["phases"]]
+    if not phases:
+        return out
     out["wall_ms"] = {key: summary([phase["wall"][key] for phase in phases])
                       for key in phases[0]["wall"]}
     out["cpu_ms"] = {key: summary([phase["cpu"][key] for phase in phases])
@@ -365,7 +376,7 @@ TABLE_PHASES = (
 def table(report):
     cells = [(backend, workload, summary_)
              for backend, workloads in report["runs"].items()
-             for workload, summary_ in workloads.items()]
+             for workload, summary_ in workloads.items() if "wall_ms" in summary_]
     fmt = lambda s: "-" if s is None else f"{s['median']:.2f} / {s['p90']:.2f}"  # noqa: E731
     lines = ["| phase (wall ms, median / p90) | " + " | ".join(
         f"{backend} {workload}" for backend, workload, _ in cells) + " |",
@@ -407,6 +418,10 @@ def main():
     parser.add_argument("--starts", type=int, default=40, help="interpreter starts per case")
     parser.add_argument("--quiet-load", type=float, default=8.0)
     parser.add_argument("--load-wait", type=float, default=300.0)
+    parser.add_argument("--untraced", action="store_true",
+                        help="leave the trace off: whole-run wall and CPU only (the trace's own cost)")
+    parser.add_argument("--sqlite-dir", type=Path,
+                        help="put the SQLite files here (for example on tmpfs) instead of the scratch")
     parser.add_argument("--table", type=Path)
     parser.add_argument("--raw", type=Path, help="also write every repetition's rows here")
     args = parser.parse_args()
@@ -416,7 +431,11 @@ def main():
     args.scratch.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="overhead-", dir=args.scratch)).resolve()
     workloads = [name for name in args.workloads.split(",") if name]
-    report = {"wheel": wheel.name, "host": host_info(), "quiet_load": args.quiet_load, "runs": {}}
+    report = {"wheel": wheel.name, "traced": not args.untraced,
+              "sqlite_dir": None if args.sqlite_dir is None else str(args.sqlite_dir),
+              "filesystems": subprocess.run(["df", "-T", str(args.scratch)] + (
+                  [str(args.sqlite_dir)] if args.sqlite_dir else []),
+                  capture_output=True, text=True).stdout, "host": host_info(), "quiet_load": args.quiet_load, "runs": {}}
     raw = []
     try:
         journey = Journey(scratch, shutil.which("docker") if args.postgres else None)
@@ -424,7 +443,8 @@ def main():
         python = str(journey.flow.with_name("python"))
         report["interpreter"] = interpreter(python, args.starts, journey.env)
         print("interpreter done", file=sys.stderr, flush=True)
-        bench = Bench(journey, scratch / "runs", args.postgres, args.quiet_load, args.load_wait)
+        bench = Bench(journey, scratch / "runs", args.postgres, args.quiet_load, args.load_wait,
+                      not args.untraced, args.sqlite_dir)
         with journey.server(args.image) if args.postgres else nullcontext():
             backends = [False, True] if args.postgres else [False]
             rows = {}
