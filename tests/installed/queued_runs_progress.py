@@ -16,9 +16,11 @@ PostgreSQL 16.4 deployment, and through the installed ``rflow``:
    claim six tasks (the second is not an idle exit with work left; its
    ``exited`` event's ``pending`` counts the waiting runs' ready roots and
    nothing held). A third ``rflow run --target T --slots 4`` drains the
-   backlog, and a run submitted while it works is accepted (on SQLite too:
-   a busy worker does not keep the file from another writer), answers that
-   it waits and joins the end of the queue. The worker loses no attempt, and
+   backlog. The first body it runs tells the journey so through a FIFO and
+   blocks on another, so the worker provably holds a claimed attempt while
+   the journey submits one more run: the submission is accepted, answers
+   that it waits and joins the end of the queue, and only then is the body
+   released. The worker loses no attempt, and
    with a last ``rflow run`` every task is claimed exactly once, leaving
    ``pending`` all zero there and in ``rflow deploy status``. Every run
    succeeds, one run after another in creation order, never two at once;
@@ -39,12 +41,14 @@ every task ``succeeded`` with the one attempt number its body read from
 ``run_context()``, and ``rflow runs list --newest`` lists the runs
 succeeded in the creation order the bodies ran in.
 
-Every wait is the exit of a process this journey started.
+Every wait is the exit of a process this journey started, or a FIFO a task
+body of such a process opens; none is a time.
 """
 
 import argparse
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -79,7 +83,9 @@ limits:
 """
 # Each body appends a line when it starts (with its attempt number) and one
 # when it ends, each in one O_APPEND write, so the order and the overlap of
-# runs can be checked across worker processes.
+# runs can be checked across worker processes. The one body that finds and
+# removes the ARMED file writes a line to the SIGNAL FIFO and blocks reading
+# the GATE FIFO until the journey has opened and closed it.
 QUEUE = """\
 import os
 from pathlib import Path
@@ -87,6 +93,9 @@ from pathlib import Path
 from rflow.local import run_context, task
 
 MARKS = Path({marks!r})
+ARMED = MARKS.with_name("armed")
+SIGNAL = MARKS.with_name("signal")
+GATE = MARKS.with_name("gate")
 
 
 def mark(name):
@@ -94,6 +103,15 @@ def mark(name):
     fd = os.open(MARKS, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         os.write(fd, f"start {{context.run}} {{name}} {{context.attempt}}\\n".encode())
+        try:
+            ARMED.unlink()
+        except FileNotFoundError:
+            pass
+        else:
+            with open(SIGNAL, "w") as fifo:
+                fifo.write("held\\n")
+            with open(GATE) as fifo:
+                fifo.read()
         os.write(fd, f"end {{context.run}} {{name}} {{context.attempt}}\\n".encode())
     finally:
         os.close(fd)
@@ -173,6 +191,8 @@ class Case:
         (self.project / "rflow_project.yml").write_text(PROJECT.format(backend=backend))
         self.marks = self.root / "queue.marks"
         (self.project / "flows" / "queue.py").write_text(QUEUE.format(marks=str(self.marks)))
+        for fifo in ("signal", "gate"):
+            os.mkfifo(self.root / fifo, 0o600)
         self.wide_marks = self.root / "wide.marks"
         (self.project / "flows" / "wide.py").write_text(
             WIDE_HEAD.format(marks=str(self.wide_marks))
@@ -198,19 +218,58 @@ class Case:
         runs; its ``exited`` event."""
         return exited(self.command(label, "run", "--target", "shared", *options))
 
-    def together(self, label, count, *options, meanwhile=None):
-        """``count`` ``rflow run --target shared OPTIONS`` started together,
-        and ``meanwhile()`` called while they work: the ``exited`` event of
-        each. Every one exits 0, and none gave an attempt up as lost nor
-        recovered one of another's: a busy worker does not starve another
-        writer."""
-        workers = [subprocess.Popen(
+    def start(self, *options):
+        return subprocess.Popen(
             [self.journey.flow, "run", "--target", "shared", *options], cwd=self.project,
             env=self.journey.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True) for _ in range(count)]
+            stderr=subprocess.PIPE, text=True)
+
+    def holding(self, label, *options, meanwhile):
+        """One ``rflow run --target shared OPTIONS`` whose first ``queue``
+        body blocks until ``meanwhile()`` has returned: its ``exited``
+        event. ``meanwhile`` runs while the worker holds that body's claimed
+        attempt. The worker exits 0 having lost no attempt."""
+        (self.root / "armed").write_text("")
+        # Open for reading before the worker starts, so the body's open to
+        # write never waits for the journey.
+        signalled = os.open(self.root / "signal", os.O_RDWR | os.O_NONBLOCK)
+        worker = self.start(*options)
+        ended = os.pidfd_open(worker.pid)
         try:
-            if meanwhile is not None:
+            ready = select.poll()
+            ready.register(signalled, select.POLLIN)
+            ready.register(ended, select.POLLIN)
+            if signalled not in dict(ready.poll()):
+                require(False, f"{label}: the worker exited before a body ran: "
+                               f"{worker.communicate()}")
+            os.read(signalled, 64)
+            try:
                 meanwhile()
+            finally:
+                # Opening to write waits for the blocked body's open to read.
+                with open(self.root / "gate", "w"):
+                    pass
+            out, err = worker.communicate()
+        finally:
+            os.close(signalled)
+            os.close(ended)
+            if worker.poll() is None:
+                worker.kill()
+                worker.communicate()
+        require(worker.returncode == 0,
+                f"{label}: the worker exited {worker.returncode}\n{out[-2000:]}\n{err[-2000:]}")
+        event = exited(out)
+        require(not event["lost"] and not event["recovered_held"],
+                f"{label}: the worker lost or recovered an attempt: {event}")
+        return event
+
+    def together(self, label, count, *options):
+        """``count`` ``rflow run --target shared OPTIONS`` started together:
+        the ``exited`` event of each. Every one exits 0, and none gave an
+        attempt up as lost nor recovered one of another's: a busy worker
+        does not starve another writer."""
+        workers = [self.start(*options) for _ in range(count)]
+        try:
             results = [(worker, *worker.communicate()) for worker in workers]
         finally:
             for worker in workers:
@@ -265,14 +324,18 @@ def queued(case):
             and pending["blocked_runs"] == 0 and pending["oldest_ready_at_ms"] is not None,
             f"pending after the second bounded run: {pending}")
 
-    # A worker drains the backlog; a submission made while it works is
-    # accepted, and its reply says the worker was still busy: it waits.
+    # A worker drains the backlog. While it holds its first body (blocked
+    # until this returns) a submission is accepted and waits.
     def late():
         reply = case.flow("deploy", "submit", "--flow", "queue", "--run-id", "q-late")
         require(reply["run"] == "q-late" and reply["run_limit"]["waiting"],
-                f"submit q-late beside a busy worker: {reply}")
+                f"submit q-late beside a worker holding a task: {reply}")
+        running = [name for run in runs
+                   for name, task in case.inspect(run)["tasks"].items()
+                   if task["state"] == "running"]
+        require(len(running) >= 1, "no task was running while q-late was submitted")
 
-    drained = case.together("drain", 1, "--slots", "4", meanwhile=late)
+    drained = [case.holding("drain", "--slots", "4", meanwhile=late)]
     runs.append("q-late")
     # A last run finds nothing pending.
     last = case.run("after the drain", "--slots", "4")

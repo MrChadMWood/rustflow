@@ -3,9 +3,13 @@
     python3 -B tests/installed/engine_schedules.py WHEEL [--postgres]
 
 A fresh venv installs only the wheel. The journey writes a project with the
-flow ``orders`` and seven schedules, five of whose ``start`` lies in the past, so the
-deployment's first worker finds the ticks it missed while nothing ran (the
-downtime). Its target ``shared`` is a SQLite deployment or (``--postgres``)
+flows ``orders``, ``hours``, ``grid`` and ``civil`` and eleven schedules.
+Eight have a ``start`` in the past (``spring``, ``autumn``, ``latest``,
+``none``, ``deadline``, ``parts``, ``grid`` and ``history``), so the
+deployment's first worker finds the ticks they missed while nothing ran (the
+downtime); ``ahead`` and ``fall`` start the day before the next spring and
+autumn clock change; and ``days`` is paused, so only an operator starts its
+ticks. Its target ``shared`` is a SQLite deployment or (``--postgres``)
 a disposable socket-only PostgreSQL 16.4 deployment. No step waits for a
 tick: the installed engine reads the host's (SQLite) or the database's
 (PostgreSQL) clock, and every expectation is computed from the ``through``
