@@ -172,7 +172,6 @@ maintenance-only job on its own schedule is
 | Message or code | Cause | What to do |
 | --- | --- | --- |
 | `PROJECT_NOT_APPLIED` (exit 2) | the project file changed since the target applied it | `rflow project plan` and `rflow project apply`, or `--apply` |
-| `DEPLOY_NOT_FOUND` from `rflow project plan` | a SQLite target that does not exist yet | `rflow deploy init --target T`, or `--apply` |
 | exit `4` with a run you did not touch | a task is held somewhere on the target | `rflow recovery list --target T`; [Resolve a held task](../run/held-task.md) |
 
 ## Related

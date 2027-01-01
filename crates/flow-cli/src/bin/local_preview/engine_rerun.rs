@@ -406,6 +406,7 @@ fn rerun(args: Vec<OsString>, stdin: impl Read, linked: Option<&dyn Executor>) -
                 artifacts: options.storage.stores()?,
                 trusted: options.storage.trusted,
                 lease_ms: super::lease_ms(&plan),
+                stop: None,
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }

@@ -837,16 +837,16 @@ def printed(main, argv):
             pass
     return out.getvalue()
 
+# An argparse command that a delegated command of the same name replaces
+# parses an older form, which is not documented.
+delegated = {words[0] for words, _owner, _summary in _local_cli.DELEGATED if len(words) == 1}
 walk(_local_cli.build_parser(), [], None)
+pages = [page for page in pages if page["path"][:1] == [] or page["path"][0] not in delegated]
 for words, owner, summary in _local_cli.DELEGATED:
     page = {"path": list(words), "summary": summary, "delegated": True, "help": None}
     if owner != "native":
         main = importlib.import_module("rflow." + owner).main
-        # A second word is an option, such as `rerun SOURCE --parent RUN`.
-        argv = [*words, "--help"] if len(words) == 1 else [
-            words[0], "SOURCE", words[1], "VALUE", "--help"
-        ]
-        page["help"] = printed(main, argv)
+        page["help"] = printed(main, [*words, "--help"])
     pages.append(page)
 json.dump(pages, sys.stdout)
 """
@@ -866,14 +866,13 @@ CLI_GROUPS = (
             "inspect",
             "resume",
             "rerun",
-            "rerun --parent",
             "cancel",
             "resume-linked",
             "runs",
         ),
     ),
     ("Check and explain", ("validate-asset-yaml", "environment", "explain")),
-    ("Projects", ("project", "limits")),
+    ("Projects", ("project", "run --target", "limits")),
     (
         "Automate a project",
         (
@@ -1020,7 +1019,7 @@ def cli_reference(root):
         first = entry["path"][0]
         page = f"{CLI_DIR}/{first}.md"
         if page in argparse_pages:
-            # A delegated form of an argparse command, such as `rerun --parent`.
+            # A delegated form of an argparse command, such as `run --target`.
             pages[page].extend(section(entry, 2))
             link = f"{first}.md#{heading_anchor(title(entry))}"
         elif entry["help"] in shared:

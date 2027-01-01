@@ -540,6 +540,12 @@ fn base(
     )
 }
 
+/// Whether a plan base is that of a deployment where no project was applied
+/// and no routing policy was published.
+fn new_base(base: &Json) -> bool {
+    base["project_generation"] == json!(0) && base["policy_generation"] == json!(0)
+}
+
 fn managed(project: &str) -> String {
     format!("project:{project}")
 }
@@ -653,6 +659,20 @@ impl<S: Store> Engine<S> {
     /// The plan of `desired` against what this deployment applied, from one
     /// read. Writes nothing.
     pub fn plan_project(&mut self, desired: &Desired) -> Result<ProjectPlan> {
+        self.plan_project_at(desired, false)
+    }
+
+    /// The plan of `desired` for a target that has no deployment yet,
+    /// computed on this deployment, which must be new (nothing applied or
+    /// published): every flow and resource is `create`, and the document's
+    /// `target.incarnation` is null, so it applies to the deployment later
+    /// created for the target, whatever its incarnation, while nothing has
+    /// been applied or published there. Writes nothing.
+    pub fn plan_project_for_new_deployment(&mut self, desired: &Desired) -> Result<ProjectPlan> {
+        self.plan_project_at(desired, true)
+    }
+
+    fn plan_project_at(&mut self, desired: &Desired, new_deployment: bool) -> Result<ProjectPlan> {
         require(
             valid_key(&desired.project)
                 && valid_key(&desired.target)
@@ -1013,6 +1033,17 @@ impl<S: Store> Engine<S> {
             &domains,
             &bindings,
         );
+        if new_deployment && !new_base(&base) {
+            return Err(refusal(
+                "PROJECT_PLAN_STALE",
+                "the deployment a plan for a new target is computed on must be new",
+            ));
+        }
+        let incarnation = if new_deployment {
+            Json::Null
+        } else {
+            incarnation
+        };
         let changes = planned
             .iter()
             .filter(|entry| entry.action() != "none")
@@ -1086,7 +1117,12 @@ impl<S: Store> Engine<S> {
             &domains,
             &bindings,
         );
-        if incarnation != parsed.incarnation || base != parsed.base {
+        // A plan for a target that had no deployment (null incarnation)
+        // applies to whichever deployment was created for it, while nothing
+        // has been applied or published there.
+        let same_deployment = incarnation == parsed.incarnation
+            || (parsed.incarnation.is_null() && new_base(&parsed.base));
+        if !same_deployment || base != parsed.base {
             return Err(refusal(
                 "PROJECT_PLAN_STALE",
                 "the deployment changed since this plan was computed; plan again",

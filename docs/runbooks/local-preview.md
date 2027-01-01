@@ -50,7 +50,7 @@ Running `rflow run` against `run.sqlite` again continues the run if it is
 unfinished and otherwise starts a second run; `rflow run --new-run` always
 starts one. Once the database holds several runs, `inspect`, `resume` and `cancel` need
 `--run-id NAME` to choose one; without it they refuse with
-`ENGINE_RUN_REQUIRED` and list the most recent runs.
+`ENGINE_RUN_REQUIRED` and list the newest runs first.
 `rflow runs list --db run.sqlite` lists them all. `rflow resume` continues a run
 of the same plan without rerunning the tasks that succeeded.
 

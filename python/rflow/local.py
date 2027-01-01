@@ -20,6 +20,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import tokenize
 from types import CodeType, FunctionType, MappingProxyType
 import warnings
@@ -6516,6 +6517,9 @@ def _native(request, *, capture, diagnostic=False, _engine=None):
         request = _admitted(_NATIVE if _engine is None else _engine, request)
     args, frame = request
     stderr = subprocess.PIPE if diagnostic else subprocess.DEVNULL if capture else None
+    if frame is not None and args[:1] in (["run"], ["resume"]):
+        return _watched([_NATIVE if _engine is None else _engine, *args, "--control-stdin"],
+                        frame, stdout=subprocess.PIPE if capture else None, stderr=stderr)
     try:
         return subprocess.run(
             [_NATIVE if _engine is None else _engine, *args],
@@ -6527,6 +6531,42 @@ def _native(request, *, capture, diagnostic=False, _engine=None):
         )
     except OSError:
         raise LocalCommandError("cannot launch the bundled local engine") from None
+
+
+def _watched(command, frame, *, stdout, stderr):
+    """Run the engine's ``run`` or ``resume`` with the plan frame as the first
+    line of its standard input, and hold that pipe open while this process
+    lives. When this process ends first, killed or not, the pipe ends and the
+    engine stops its worker loop: it does not go on with the run unobserved."""
+    read, write = os.pipe()
+    try:
+        child = subprocess.Popen(command, stdin=read, stdout=stdout, stderr=stderr)
+    except OSError:
+        os.close(write)
+        raise LocalCommandError("cannot launch the bundled local engine") from None
+    finally:
+        os.close(read)
+
+    def feed():
+        try:
+            with open(write, "wb", closefd=False) as pipe:
+                pipe.write(frame)
+                pipe.write(b"\n")
+        except OSError:
+            pass  # the engine exited without reading it
+
+    feeder = threading.Thread(target=feed, daemon=True)
+    feeder.start()
+    try:
+        out, err = child.communicate()
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    finally:
+        feeder.join()
+        os.close(write)
+    return subprocess.CompletedProcess(command, child.returncode, out, err)
 
 
 def _native_key(value):

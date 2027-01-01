@@ -55,7 +55,7 @@ options:
                         worked on failed, 4 when one is blocked, 5 when one
                         was cancelled); maintenance that deletes runs only
                         where the target's auto-maintenance is on (off for
-                        SQLite; see `rflow deploy --help` and `rflow
+                        SQLite; see `rflow run --target T --help` and `rflow
                         maintenance run`)
   --new-run             start a new run even when an unfinished run of this
                         plan exists (without it, run continues that run and
@@ -106,5 +106,154 @@ Runs with --postgres and --artifact-root support built-in JSON v1 task
 objects. The project form is rflow run --target T [FLOW] [--run-id RUN]
 [--param KEY=VALUE]... [--project DIR] [--apply] [worker options such as
 --idle-exit SECONDS, --max-wall DURATION, --max-items N and --role R]; `rflow
-deploy --help` describes it.
+run --target T --help` describes it.
+```
+
+## rflow run --target
+
+The single scheduled-job command: run a flow of a project on target T, then work its deployment and exit.
+
+```text
+usage:
+  rflow run --target T [FLOW] [--run-id RUN] [--param KEY=VALUE]...
+           [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
+           [--asset KEY]... [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
+           [worker options]
+
+The single scheduled-job command: run a flow of a project on target T, then work its deployment and exit.
+
+commands:
+  run --target          the single scheduled-job command: check that the
+                        target applied the project (its flows, settings
+                        and schedules; a changed schedules: section is
+                        PROJECT_NOT_APPLIED until applied, and --apply
+                        never retires a removed schedule), start a new run
+                        of FLOW, then run one worker that works on every
+                        unfinished run, does due maintenance and exits once
+                        nothing it may do is left; the worker also
+                        evaluates the target's due schedules and runs the
+                        ticks they request (unless --role leaves out
+                        automation), so a scheduled job that runs
+                        `rflow run --target T` every few minutes is the
+                        schedules' only evaluator; without FLOW it starts
+                        no run of its own
+
+worker options:
+  --slots N             concurrent task bodies (1-64, default 1)
+  --queue Q             serve only these queues (default: every queue)
+  --logical-id ID       stable name of this logical worker slot; a second
+                        live incarnation is refused (WORKER_SLOT_LIVE)
+                        (default: host, no slot)
+  --lease-ms MS         attempt lease (1000-600000 ms)
+  --idle-exit SECONDS   exit after this long with nothing to do
+  --replace INCARNATION register and drain the named incarnation in one
+                        commit (the takeover of a live slot)
+  --pool P              join a worker pool that policy routes name
+  --capability FACT     declare a capability fact, such as gpu
+  --allow-task T, --allow-group G
+                        run only these tasks and groups (default: every task)
+  --exclude-task T, --exclude-group G
+                        never run these tasks or groups
+  --artifact-root DIR, --object-store CONFIG
+                        the artifact stores this worker reads and writes
+                        large values to (on --target T, default: the
+                        target's artifacts); the orphan sweep
+                        (artifacts.sweep) runs only on a worker with one
+  --no-maintenance      claim no maintenance job (by default an idle worker
+                        takes one due job before it exits; the jobs that
+                        delete, such as removing worker registrations
+                        unseen for a day, only when the deployment's
+                        maintenance is automatic (auto-maintenance: on for
+                        PostgreSQL, off for SQLite by default) or the
+                        worker declares a role that holds them)
+  --role R              claim only this kind of work (default: every role):
+                        tasks, automation, maintenance (retention, history,
+                        lineage, catalog), maintenance:KIND, all
+  --max-wall DURATION   stop claiming after this long (90s, 14m, 1h), finish
+                        what it holds, and exit 0 with exit "bounded"
+  --max-items N         stop claiming after N claims (tasks and maintenance
+                        jobs), and examine at most N rows per maintenance step
+  --profile-name P      start from worker profile P of the applied project
+                        (`rflow project apply`): its roles, bounds, pools,
+                        queues, capabilities, allow and exclude lists, slots
+                        and idle exit; flags may only narrow it
+  --once                do the work available now and exit as soon as the
+                        store shows nothing this worker may run; with none,
+                        exit without registering (what `rflow run --target`
+                        runs); with --idle-exit, wait up to that long for
+                        work, such as a schedule's next tick, before exiting
+  Options followed by ... repeat. Roles and bounds are stored in the
+  worker's capability; flags may only narrow the worker's profile, never
+  widen it. Roles route work; they are not isolation.
+
+rflow run --target T [FLOW] reads target T of the project at or above the
+current directory (or --project DIR). With FLOW, each invocation starts a new
+run of the flow under a generated run id, also while other runs of it are
+unfinished; with --run-id RUN, that run is submitted, or replayed with
+nothing written. --param KEY=VALUE (with FLOW) gives the new run parameters,
+as for deploy submit. --schedule S --tick INSTANT (with FLOW) runs the flow
+at one tick of schedule S, as the schedule would, for example to fill a gap
+an ordered stream waits on. Without FLOW, repeated on a deployment with nothing left
+to do, it writes nothing. Schedule it as one job, for example:
+  */15 * * * *  cd /srv/project && rflow run --target prod orders --max-wall 14m
+
+Its output is JSON lines on stdout: with FLOW, first the new run's report (its
+"run" is the run id; --run-id RUN names it in advance), then the worker's
+"registered" and "exited" events; with nothing to do, one "exited" event.
+What --apply created and applied (or found already applied by a concurrent
+--apply), warnings and refusals go to stderr. The
+"exited" event's "runs" counts the runs the worker worked on (and the run
+the command started) by their state when it exited, and names the first
+unsuccessful ones; its "pending" counts the whole deployment's unfinished
+tasks by why they are not running (ready, named_limit, not_before, waiting,
+running, deferred, held, and blocked_runs). The exit status says how the
+runs it worked on ended, so a scheduler sees a failure:
+  0  each of them succeeded or is still active (waiting for the run limit
+     or another worker; without FLOW also for a retry, a deferral or a
+     named limit), or there was nothing to do
+  1  RUN_FAILED: one of them failed
+  2  a usage error or a refusal, such as PROJECT_NOT_APPLIED or a partition
+     key outside its domain (PARTITION_KEY_INVALID); nothing was started
+  3  RUN_LIMIT_REACHED (nothing was started), or the worker was stopped by
+     a second signal
+  4  RUN_BLOCKED: none failed and one is blocked: held work (or an input
+     whose bytes are gone) waits for an operator (`rflow recovery list`);
+     or any run of the deployment has held work, also one this command did
+     not touch ("pending" "blocked_runs"); or the run FLOW started is still
+     active and waits for a named limit that is paused until
+     `rflow limits resume`, which stderr names
+  5  RUN_CANCELLED: none failed or is blocked, no run of the deployment is
+     blocked, and one was cancelled
+Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
+`rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
+next due tick, pass --idle-exit SECONDS.
+With FLOW the command works until the run it started is finished: while a
+task of that run waits for a stored time (a retry, a wait after `Throttled`,
+a deferral, or a named limit's slot, rate or timed pause) it sleeps until
+the earliest and goes on, however long that is. Stopped meanwhile, it leaves
+the run active and the next `rflow run --target T` goes on with it. Without
+FLOW it does the work that is due now and exits.
+A flow may limit its active runs in the project file
+(flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
+With on-limit: wait (the default) a new run is created and none of its tasks
+starts until fewer than N earlier runs of the flow are active; the command
+then waits like any worker: --once exits as soon as nothing it may run is
+claimable, --idle-exit waits up to that long, --max-wall bounds either; a
+later invocation or a resident worker starts the waiting run once it may.
+With on-limit: skip a new run at the limit is not started: the command
+prints RUN_LIMIT_REACHED, writes nothing and exits 3.
+Held, deferred and waiting runs count as active.
+Before it writes anything, rflow run --target plans the project against the
+target, as rflow project plan does, and refuses with PROJECT_NOT_APPLIED (exit
+2, nothing written) when the plan has a change: the target never applied the
+project, or the project changed since it was applied, also a flow setting
+such as max-active-runs. Apply it with `rflow project plan --target T --out
+plan.json` and `rflow project apply plan.json`. With --apply the command
+applies that plan itself, through the same checks (RESOURCE_OWNED_ELSEWHERE,
+FLOW_PROTECTED, PROJECT_PLAN_STALE), prints what it applied on stderr and
+then runs; it initializes a SQLite target that does not exist yet. --apply
+never retires a flow (a plan that would is refused with PROJECT_NOT_APPLIED)
+and never takes ownership: use rflow project plan --prune or --take-ownership
+and rflow project apply for those. A routing policy published over the
+project's own with --override-project is not a pending change.
 ```

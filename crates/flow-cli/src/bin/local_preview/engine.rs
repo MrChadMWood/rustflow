@@ -39,7 +39,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// PostgreSQL schema of the local execution deployment, beside the old schema.
@@ -1192,6 +1192,9 @@ pub struct Job<'a> {
     /// The claim lease of this worker, from the plan's budgets
     /// ([`lease_ms`]); `None` keeps the worker loop's default.
     pub lease_ms: Option<u32>,
+    /// Set when the command that started this one is gone
+    /// (`--control-stdin`): the worker loop stops its bodies and returns.
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// The claim lease the worker of a `run`/`resume` (or linked rerun) of
@@ -1228,6 +1231,7 @@ impl Executor for WorkerLoop {
                 .lease_ms
                 .unwrap_or_else(|| ExecOptions::default().lease_ms),
             max_attempts: job.stop_after_attempts.map(u64::from),
+            stop: job.stop.clone(),
             // A store that stops answering (a frozen backend) blocks the
             // coordinator in a call nothing can interrupt. Each body has
             // stopped at its lease end; end the command as a failure without
@@ -1576,12 +1580,12 @@ pub(crate) fn all_runs<S: Store>(engine: &mut Engine<S>) -> Result<Vec<RunRow>> 
 }
 
 /// The coded refusal of an old command form (no `--run`) against a
-/// deployment whose runs it cannot choose between; lists the recent runs.
+/// deployment whose runs it cannot choose between; lists the newest runs.
 fn ambiguous(rows: &[RunRow], what: &str) -> Error {
     let rule = wire::rules::run_required();
     let mut recent: Vec<RunRow> = rows.to_vec();
     newest_first(&mut recent);
-    let mut listed = String::new();
+    let (mut listed, mut named) = (String::new(), 0);
     for row in recent.iter().take(LISTED_RUNS) {
         if listed.len() + row.run.len() > 280 {
             break;
@@ -1590,13 +1594,15 @@ fn ambiguous(rows: &[RunRow], what: &str) -> Error {
             listed.push_str(", ");
         }
         listed.push_str(&row.run);
+        named += 1;
     }
     Error::Engine(format!(
-        "{}: {}: {} runs {what}; recent: {listed}; {}",
+        "{}: {}: {} runs {what}; newest first: {listed}{more}; {}",
         rule.code,
         rule.message,
         rows.len(),
         rule.hint,
+        more = if rows.len() > named { ", ..." } else { "" },
     ))
 }
 
@@ -2220,6 +2226,54 @@ pub fn dispatch(
     }
 }
 
+/// The plan frame of a `run` or `resume`: all of standard input, or with
+/// `--control-stdin` its first line.
+fn read_frame(stdin: impl Read, control: bool) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let limited = stdin.take(wire::MAX_RUN_BYTES as u64 + 1);
+    if control {
+        io::BufReader::new(limited)
+            .read_until(b'\n', &mut raw)
+            .map_err(|_| Error::Contract)?;
+        if raw.pop() != Some(b'\n') {
+            return Err(Error::Contract);
+        }
+    } else {
+        let mut limited = limited;
+        limited.read_to_end(&mut raw).map_err(|_| Error::Contract)?;
+    }
+    Ok(raw)
+}
+
+/// A flag set once standard input ends after the plan frame: the `rflow`
+/// command that started this process holds its other end as long as it
+/// lives, so a killed command stops the worker loop with it (its bodies are
+/// stopped and their attempts go to the loss policy), as the end of a
+/// worker's control input does.
+fn caller_watch() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::os::fd::AsFd;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    // A duplicate of the descriptor: the frame's reader may still hold the
+    // standard input lock.
+    match io::stdin().as_fd().try_clone_to_owned() {
+        Ok(fd) => {
+            std::thread::spawn(move || {
+                let mut input = std::fs::File::from(fd);
+                let mut sink = [0u8; 64];
+                while matches!(input.read(&mut sink), Ok(read) if read > 0) {}
+                flag.store(true, Ordering::SeqCst);
+            });
+        }
+        Err(_) => flag.store(true, Ordering::SeqCst),
+    }
+    stop
+}
+
 fn execute(
     args: impl Iterator<Item = OsString>,
     stdin: impl Read,
@@ -2227,6 +2281,13 @@ fn execute(
     linked: Option<&dyn Executor>,
 ) -> Result<Outcome> {
     let args: Vec<OsString> = args.collect();
+    // `--control-stdin`: the plan frame is the first line of standard input,
+    // and the caller keeps the rest of it open while it lives.
+    let control = args.iter().any(|arg| arg == "--control-stdin");
+    let args: Vec<OsString> = args
+        .into_iter()
+        .filter(|arg| arg != "--control-stdin")
+        .collect();
     // `--partition`, `--partitions` and `--dry-run` (engine runs only).
     let (selection, args) = if matches!(mode, JobMode::Execute) {
         partitions::Selection::take(args)?
@@ -2260,11 +2321,7 @@ fn execute(
         Ok(options) => options,
         // The PreviewStore route parses its own command line (and refuses it).
         Err(Error::Usage) if !explicit => {
-            let mut raw = Vec::new();
-            stdin
-                .take(wire::MAX_RUN_BYTES as u64 + 1)
-                .read_to_end(&mut raw)
-                .map_err(|_| Error::Contract)?;
+            let raw = read_frame(stdin, control)?;
             let mut facets = Vec::new();
             let mut window = false;
             let _ = Plan::read_ordinary_routed(
@@ -2285,11 +2342,7 @@ fn execute(
         Err(error) => return Err(error),
     };
     let postgres = options.postgres;
-    let mut raw = Vec::new();
-    stdin
-        .take(wire::MAX_RUN_BYTES as u64 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| Error::Contract)?;
+    let raw = read_frame(stdin, control)?;
     let mut facets = Vec::new();
     let mut partitioned = false;
     let mut window = false;
@@ -2508,6 +2561,7 @@ fn execute(
                 artifacts,
                 trusted: options.storage.trusted,
                 lease_ms: lease_ms(&plan),
+                stop: control.then(caller_watch),
             })
             .map_err(|message| Error::Engine(format!("ENGINE_EXECUTION: {message}")))?;
     }

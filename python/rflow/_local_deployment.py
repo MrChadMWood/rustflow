@@ -62,29 +62,33 @@ _USAGE = """usage:
            [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
            [--asset KEY]... [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
            [worker options]
-  rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
-                    [--limit N]
-  rflow workers drain INCARNATION (--backend NAME | --profile FILE)
-  rflow workers inspect INCARNATION (--backend NAME | --profile FILE)
+  rflow workers list (--backend NAME | --profile FILE | --target T)
+                    [--after INCARNATION] [--limit N]
+  rflow workers drain INCARNATION (--backend NAME | --profile FILE | --target T)
+  rflow workers inspect INCARNATION (--backend NAME | --profile FILE | --target T)
                        [--run-id RUN] [--after TASK] [--limit N]
-  rflow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
+  rflow tasks explain --run-id RUN --task TASK
+                     (--backend NAME | --profile FILE | --target T)
                      [--after INCARNATION] [--limit N]
-  rflow policy publish POLICY.json (--backend NAME | --profile FILE)
+  rflow policy publish POLICY.json (--backend NAME | --profile FILE | --target T)
                       [--expect-generation N] [--override-project]
-  rflow policy show (--backend NAME | --profile FILE)
-  rflow domains list (--backend NAME | --profile FILE)
-  rflow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
-  rflow domains release NAME (--backend NAME | --profile FILE)
+  rflow policy show (--backend NAME | --profile FILE | --target T)
+  rflow domains list (--backend NAME | --profile FILE | --target T)
+  rflow domains assign NAME --owner INCARNATION
+                      (--backend NAME | --profile FILE | --target T)
+  rflow domains release NAME (--backend NAME | --profile FILE | --target T)
   rflow maintenance status (--backend NAME | --profile FILE | --target T) [--json]
   rflow maintenance run (--backend NAME | --profile FILE | --target T)
                        [--job KIND]... [--dry-run] [--json]
                        [--artifact-root DIR | --object-store CONFIG]
-  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
-                         [--after RUN_ID] [--limit N]
-  rflow retention explain-automation NAME (--backend NAME | --profile FILE)
+  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE | --target T)
+                         [--json] [--after RUN_ID] [--limit N]
+  rflow retention explain-automation NAME
+                         (--backend NAME | --profile FILE | --target T)
                          [--after KEY] [--limit N]
-  rflow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
-  rflow retention unpin RUN_ID (--backend NAME | --profile FILE)
+  rflow retention pin RUN_ID [--reason TEXT]
+                         (--backend NAME | --profile FILE | --target T)
+  rflow retention unpin RUN_ID (--backend NAME | --profile FILE | --target T)
   rflow schedules list (--backend NAME | --profile FILE | --target T)
                       [--after NAME] [--limit N]
   rflow schedules show NAME (--backend NAME | --profile FILE | --target T)
@@ -155,6 +159,13 @@ _USAGE = """usage:
   rflow sources reset NAME (--cursor TEXT | --clear) --expect-revision N
                     [--actor NAME] [--reason TEXT]
                     (--backend NAME | --profile FILE | --target T)
+  rflow consumers list [--after NAME] [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow consumers show NAME [--limit N] (--backend NAME | --profile FILE | --target T)
+  rflow consumers pending NAME [--limit N]
+                    (--backend NAME | --profile FILE | --target T)
+  rflow consumers reprocess NAME (--backend NAME | --profile FILE | --target T)
+  rflow consumers skip NAME [--limit N] (--backend NAME | --profile FILE | --target T)
   rflow limits list (--backend NAME | --profile FILE | --target T)
   rflow limits show NAME (--backend NAME | --profile FILE | --target T)
   rflow limits pause NAME [--for DURATION] [--reason TEXT]
@@ -380,6 +391,23 @@ commands:
                         running across the reset fails without writing
                         (source_superseded) and its retry reads the new
                         cursor
+  consumers list        list the deployment's consumers: the asset each
+                        consumes, the task and parameter it feeds, its
+                        generation and how many versions are pending,
+                        admitted, confirmed and skipped (JSON)
+  consumers show        one consumer with its newest applications (--limit N,
+                        default 20): each version it was given, admitted,
+                        confirmed, void (its run failed; pending again) or
+                        skipped
+  consumers pending     the oldest versions it has not consumed (--limit N,
+                        default 20)
+  consumers reprocess   start a new generation in which every retained
+                        version is pending again, to rebuild the
+                        destination; refused (CONSUMER_BUSY) while a run
+                        holds versions
+  consumers skip        record the oldest pending versions (--limit N,
+                        default 1) skipped: they are never delivered, and
+                        the skipped rows record the gap
   limits list           list the deployment's named limits: slots, rate,
                         members (groups and tasks), how many slots are
                         running, held by a recovery hold, free and waited
@@ -460,7 +488,12 @@ worker options:
   Options followed by ... repeat. Roles and bounds are stored in the
   worker's capability; flags may only narrow the worker's profile, never
   widen it. Roles route work; they are not isolation.
+"""
 
+# What `rflow NOUN --help` prints after the commands of NOUN: (nouns, text).
+# The note on backend profiles follows every noun whose commands take one.
+_NOTES = (
+    (("run",), """\
 rflow run --target T [FLOW] reads target T of the project at or above the
 current directory (or --project DIR). With FLOW, each invocation starts a new
 run of the flow under a generated run id, also while other runs of it are
@@ -502,14 +535,16 @@ runs it worked on ended, so a scheduler sees a failure:
 Each run of exit 1, 4 or 5 is named on stderr with its code; read it with
 `rflow deploy inspect --run-id RUN --target T`. To keep it waiting for the
 next due tick, pass --idle-exit SECONDS.
-
+"""),
+    (("run",), """\
 With FLOW the command works until the run it started is finished: while a
 task of that run waits for a stored time (a retry, a wait after `Throttled`,
 a deferral, or a named limit's slot, rate or timed pause) it sleeps until
 the earliest and goes on, however long that is. Stopped meanwhile, it leaves
 the run active and the next `rflow run --target T` goes on with it. Without
 FLOW it does the work that is due now and exits.
-
+"""),
+    (("backfills",), """\
 rflow backfills wait NAME runs one worker (`rflow worker --once` with the
 worker options, such as --max-wall) that works until campaign NAME ends: a
 member run's end makes the campaign due in the same commit, so the next
@@ -530,7 +565,8 @@ line with the campaign's state, outcome and coverage. Exit status:
   6  BACKFILL_ACTIVE: it is still running when the worker stopped (its
      --max-wall, a drain, or member work this worker may not take); run
      the command again to go on
-
+"""),
+    (("run",), """\
 A flow may limit its active runs in the project file
 (flows.settings.FLOW.max-active-runs: N, applied with `rflow project apply`).
 With on-limit: wait (the default) a new run is created and none of its tasks
@@ -541,7 +577,8 @@ later invocation or a resident worker starts the waiting run once it may.
 With on-limit: skip a new run at the limit is not started: the command
 prints RUN_LIMIT_REACHED, writes nothing and exits 3.
 Held, deferred and waiting runs count as active.
-
+"""),
+    (("run",), """\
 Before it writes anything, rflow run --target plans the project against the
 target, as rflow project plan does, and refuses with PROJECT_NOT_APPLIED (exit
 2, nothing written) when the plan has a change: the target never applied the
@@ -555,7 +592,8 @@ never retires a flow (a plan that would is refused with PROJECT_NOT_APPLIED)
 and never takes ownership: use rflow project plan --prune or --take-ownership
 and rflow project apply for those. A routing policy published over the
 project's own with --override-project is not a pending change.
-
+"""),
+    (("deploy", "worker", "tasks", "policy", "domains"), """\
 Tasks declare requirements and groups with @task(requires=[...],
 groups=[...]); `rflow deploy submit` sends them with the plan. A worker runs a
 task only if it has every required capability, its allow/exclude lists and
@@ -565,10 +603,14 @@ the domain's owner. A route may also `prefer` some of its eligible workers:
     "prefer": {"pools": ["warm"], "fallback_after_ms": 30000}}}}
 A ready task then waits up to fallback_after_ms (database clock) for a
 preferred worker before any other eligible worker may claim it.
-
+"""),
+    (("deploy", "worker"), """\
 Holds of a shared deployment are resolved with `rflow recovery list|inspect|
-resolve (--backend NAME | --profile FILE)`.
+resolve (--backend NAME | --profile FILE | --target T)`.
+"""),
+)
 
+_PROFILE_NOTE = """\
 --backend NAME reads $RUSTFLOW_PROFILE_DIR/NAME.json (default
 $XDG_CONFIG_HOME/rustflow/backends, else ~/.config/rustflow/backends).
 --profile FILE reads that file. A profile is JSON, version 1; keep it and
@@ -583,15 +625,17 @@ needs none). "roles": true (optional "role_prefix", default the schema)
 makes deploy init and restore activate keep the group roles; a SQLite
 profile ignores it with a warning. "create_schema": true (PostgreSQL) lets
 rflow run --apply create the deployment when its schema does not exist
-or is empty and owned by the login, as deploy init would. --target T [--project DIR] uses target T
-of the project instead of a profile.
+or is empty and owned by the login, as deploy init would. --target T
+[--project DIR] uses target T of the project instead of a profile.
 """
 
 
 class _Parser(argparse.ArgumentParser):
+    """A parser whose usage error prints its command's usage lines: its
+    ``prog`` is ``rflow NOUN [VERB]``."""
+
     def error(self, _message):
-        print(_USAGE, file=sys.stderr, end="")
-        sys.exit(2)
+        sys.exit(_usage_error(*self.prog.split()[1:3]))
 
 
 def _profile_args(argv):
@@ -681,8 +725,7 @@ def _submit(argv):
         (options.schedule is None) != (options.tick is None)
         or (options.schedule is not None and options.flow is None)
     ) or (options.run_id is None and not options.dry_run):
-        print(_USAGE, file=sys.stderr, end="")
-        return 2
+        return _usage_error("deploy", "submit")
     try:
         params = _param_args(options.param)
     except _Usage as exc:
@@ -1478,8 +1521,7 @@ def _sensor_evaluate(argv):
     try:
         options = parser.parse_args(argv)
     except SystemExit:
-        print(_USAGE, file=sys.stderr, end="")
-        return 2
+        return _usage_error("sensors", "evaluate")
     if not options.dry_run:
         if options.target is None or options.cursor is not None:
             print("rflow: sensors evaluate needs --target T (or --dry-run); --cursor is only "
@@ -1629,8 +1671,7 @@ def _recovery_dry_run(argv):
     try:
         options = parser.parse_args(argv)
     except SystemExit:
-        print(_USAGE, file=sys.stderr, end="")
-        return 2
+        return _usage_error("recovery", "evaluate")
     hold = (options.run, options.task, options.epoch)
     live = options.target is not None and all(part is not None for part in hold)
     offline = options.context is not None and options.target is None and all(
@@ -1721,8 +1762,7 @@ def _recovery_dry_run(argv):
 
 def _publish_policy(argv):
     if not argv or argv[0].startswith("-"):
-        print(_USAGE, file=sys.stderr, end="")
-        return 2
+        return _usage_error("policy", "publish")
     try:
         with open(argv[0], "rb") as file:
             document = file.read(256 * 1024 + 1)
@@ -1744,31 +1784,73 @@ def owns(argv):
     )
 
 
+def _entries(section):
+    """The entries of the usage text's ``usage`` or ``commands`` section:
+    (words, lines), continuation lines included. A usage entry's words
+    follow ``rflow``; a command entry's are its command words."""
+    lines = _USAGE.splitlines()
+    split = lines.index("commands:")
+    body = lines[1:split] if section == "usage" else itertools.takewhile(
+        str.strip, lines[split + 1:])
+    entries = []
+    for line in body:
+        if section == "usage" and line.startswith("  rflow "):
+            entries.append((line.split()[1:], [line]))
+        elif section == "commands" and not line.startswith(" " * 3):
+            entries.append((line.split(), [line]))
+        elif entries:
+            entries[-1][1].append(line)
+    return entries
+
+
+def _of(section, noun, verb=None):
+    """The lines of the ``section`` entries of ``rflow NOUN [VERB]``: a verb
+    matches the entry's verb or one of its ``a|b`` alternatives."""
+    return [line for words, lines in _entries(section)
+            if words[:1] == [noun]
+            and (verb is None or (len(words) > 1 and verb in words[1].split("|")))
+            for line in lines]
+
+
 def _command_help(noun, verb):
     """The usage lines and the description of ``rflow NOUN VERB`` in the
     usage text, or None when it has none."""
-    lines = _USAGE.splitlines()
-    usage, described = [], []
-    taking = False
-    for line in lines[1:lines.index("commands:")]:
-        words = line.split()
-        if line.startswith("  rflow "):
-            taking = len(words) > 2 and words[1] == noun and verb in words[2].split("|")
-        if taking:
-            usage.append(line)
-    taking = False
-    for line in lines[lines.index("commands:") + 1:]:
-        if not line.strip():
-            break
-        if not line.startswith(" " * 3):
-            words = line.split()
-            taking = (len(words) > 1 and words[0] == noun
-                      and verb in words[1].split("|"))
-        if taking:
-            described.append(line)
+    usage = _of("usage", noun, verb)
     if not usage:
         return None
-    return "\n".join(["usage:", *usage, "", *described, ""]) + "\n"
+    return "\n".join(["usage:", *usage, "", *_of("commands", noun, verb), ""]) + "\n"
+
+
+def _noun_help(noun):
+    """``rflow NOUN --help``: the usage of each NOUN command, its summary,
+    what each command does, the worker options where a command takes them,
+    and the notes on NOUN; None for a noun the usage text does not list."""
+    usage = _of("usage", noun)
+    if not usage:
+        return None
+    from ._local_cli import DELEGATED
+
+    parts = ["usage:", *usage, ""]
+    summary = next((summary for words, _owner, summary in DELEGATED if words[0] == noun), None)
+    if summary is not None:
+        parts += [summary[0].upper() + summary[1:] + ".", ""]
+    parts += ["commands:", *_of("commands", noun), ""]
+    if noun == "worker" or any("[worker options]" in line for line in usage):
+        lines = _USAGE.splitlines()
+        parts += lines[lines.index("worker options:"):] + [""]
+    parts += [note for nouns, note in _NOTES if noun in nouns]
+    if any("--profile FILE" in line for line in usage):
+        parts.append(_PROFILE_NOTE)
+    return "\n".join(part.rstrip("\n") for part in parts).rstrip("\n") + "\n"
+
+
+def _usage_error(noun, verb=None):
+    """Print the usage of ``rflow NOUN [VERB]`` on stderr, naming its help;
+    the exit status of a usage error."""
+    usage = _of("usage", noun, verb) or _of("usage", noun)
+    print("\n".join(["usage:", *usage, f"`rflow {noun} --help` describes each command", ""]),
+          file=sys.stderr, end="")
+    return 2
 
 
 def main(argv):
@@ -1776,14 +1858,19 @@ def main(argv):
         return _run_target(argv[1:])
     if "--help" in argv or "-h" in argv:
         # `rflow NOUN VERB --help`: that command's usage and description;
-        # `rflow NOUN --help`: the whole text.
+        # `rflow NOUN --help` (or an unknown VERB): every NOUN command.
         words = list(itertools.takewhile(lambda word: not word.startswith("-"), argv))
         text = _command_help(*words[:2]) if len(words) >= 2 else None
-        print(_USAGE if text is None else text, end="")
+        if text is None:
+            text = _noun_help(argv[0])
+        if text is None:
+            print(f"rflow: no help for `rflow {argv[0]}`; `rflow --help` lists the commands",
+                  file=sys.stderr)
+            return 2
+        print(text, end="")
         return 0
     if len(argv) < 2 and argv[:1] != ["worker"]:
-        print(_USAGE, end="")
-        return 2
+        return _usage_error(argv[0]) if argv else 2
     if argv[0] == "worker":
         return _worker_command(argv[1:])
     if argv[:2] == ["deploy", "submit"]:

@@ -1376,6 +1376,41 @@ fn a_plain_run_continues_the_one_unfinished_run_and_otherwise_starts_the_next() 
         (only["run"].as_str(), only["action"].as_str()),
         (Some(key(3).as_str()), Some("continued"))
     );
+
+    // `inspect` without `--run` does not pick one of several runs: it
+    // refuses, naming the runs newest first, and writes nothing.
+    let (list, _) = reply(dispatch(args(&["runs", "list"], &db), &b""[..], None));
+    let mut runs: Vec<(i64, String)> = list["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| {
+            (
+                run["created_at_ms"].as_i64().unwrap(),
+                run["run"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    runs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let newest: Vec<&str> = runs.iter().take(5).map(|(_, run)| run.as_str()).collect();
+    let before = std::fs::read(&db).unwrap();
+    let message = failure(dispatch(args(&["inspect"], &db), &b""[..], None));
+    assert!(message.starts_with("ENGINE_RUN_REQUIRED: "), "{message}");
+    assert!(
+        message.contains(&format!(
+            "{} runs in this deployment; newest first: {}{};",
+            runs.len(),
+            newest.join(", "),
+            if runs.len() > newest.len() {
+                ", ..."
+            } else {
+                ""
+            }
+        )),
+        "{message}"
+    );
+    assert!(message.contains("--run-id RUN"), "{message}");
+    assert_eq!(std::fs::read(&db).unwrap(), before);
 }
 
 /// A held task keeps the run unfinished: a plain run moves the other work,
@@ -1530,6 +1565,7 @@ fn postgres_engine_surface_submits_lists_inspects_explains_cancels_and_executes(
         artifacts: Default::default(),
         trusted: false,
         lease_ms: None,
+        stop: None,
     };
     Scripted.run(&job).unwrap();
     let done = report(&target, "pg-a").unwrap();
@@ -2714,5 +2750,22 @@ fn a_one_asset_task_passes_its_asset_value_on_the_engine() {
             .err()
             .unwrap()
             .contains(&"RECORDED_ASSETS_TASK")
+    );
+}
+
+#[test]
+fn a_controlled_run_reads_its_plan_frame_from_the_first_line() {
+    // The rest of standard input is the caller's to hold open.
+    assert_eq!(
+        read_frame(&b"{\"a\":1}\nlater"[..], true).unwrap(),
+        b"{\"a\":1}"
+    );
+    assert!(matches!(
+        read_frame(&b"{\"a\":1}"[..], true),
+        Err(Error::Contract)
+    ));
+    assert_eq!(
+        read_frame(&b"{\"a\":\n1}"[..], false).unwrap(),
+        b"{\"a\":\n1}"
     );
 }

@@ -41,11 +41,17 @@ HIDDEN = frozenset({
 # Commands that the argparse tree does not parse: (command words, owner,
 # summary). The owner is a `rflow` module whose `main` parses the command
 # (and whose `owns`, when present, may decline it), or "native" for the
-# bundled engine. `main` dispatches on the first word; the reference
-# generator reads the same table.
+# bundled engine. `main` dispatches on the first word; `rflow --help` lists
+# them and the reference generator reads the same table. An argparse
+# command of the same name (`rflow rerun --from-db`) parses an older form
+# that the owner declines: it still runs, and its help and the reference
+# describe the owner's form.
 DELEGATED = (
-    (("rerun", "--parent"), "_local_engine_rerun",
-     "rerun selected tasks of an execution-engine run as a new linked run"),
+    (("rerun",), "_local_engine_rerun",
+     "rerun selected tasks of a run as a new linked run"),
+    (("run", "--target"), "_local_deployment",
+     "the single scheduled-job command: run a flow of a project on target T, then work "
+     "its deployment and exit"),
     (("restore",), "_local_engine_rerun",
      "check, deactivate, copy, validate or activate an execution-engine deployment"),
     (("deploy",), "_local_deployment",
@@ -65,7 +71,7 @@ DELEGATED = (
     (("triggers",), "_local_deployment",
      "list, show, pause or resume the triggers a project applied"),
     (("backfills",), "_local_deployment",
-     "create, list, show, pause, resume, cancel, repair or wait for backfill campaigns"),
+     "create, list, show, pause, resume, cancel, repair or wait for backfills"),
     (("sensors",), "_local_deployment",
      "list, show, pause, resume, reset or dry-run the sensors a project applied"),
     (("partitions",), "_local_deployment",
@@ -166,8 +172,9 @@ One Python file on a local SQLite database:
   rflow run flow.py --db run.sqlite      run it, or continue its unfinished run
   rflow inspect --db run.sqlite          the stored report
 
-More: 'rflow deploy --help' (shared deployments, workers, schedules and run
---target), 'rflow recovery --help' (held tasks), 'rflow --version'."""
+More: 'rflow COMMAND --help' describes each command, for example
+'rflow deploy --help' (shared deployments) or 'rflow recovery --help' (held
+tasks); 'rflow --version'."""
 
 
 # argparse's messages for a missing argument name only declared arguments
@@ -952,7 +959,7 @@ def build_parser():
                 "objects. The project form is rflow run --target T [FLOW] [--run-id RUN] "
                 "[--param KEY=VALUE]... [--project DIR] [--apply] [worker options such as "
                 "--idle-exit SECONDS, --max-wall DURATION, --max-items N and --role R]; "
-                "`rflow deploy --help` describes it."
+                "`rflow run --target T --help` describes it."
             )
             backend.add_argument(
                 "--retained", metavar="NAME", action="append",
@@ -979,7 +986,7 @@ def build_parser():
                 "started or worked on failed, 4 when one is blocked, 5 when one was "
                 "cancelled); maintenance that deletes "
                 "runs only where the target's auto-maintenance is on (off for SQLite; see "
-                "`rflow deploy --help` and `rflow maintenance run`)",
+                "`rflow run --target T --help` and `rflow maintenance run`)",
             )
             run.add_argument(
                 "--new-run", action="store_true",
@@ -1080,8 +1087,9 @@ def build_parser():
     )
     rerun = commands.add_parser(
         "rerun",
-        help="select tasks by name or declared asset key",
-        description="Select at least one --task or --asset seed from a local run.",
+        help=DELEGATED[0][2],
+        description="Select at least one --task or --asset seed from a run of an older "
+        "store (the older form of rflow rerun; `rflow rerun --help` shows the current one).",
         allow_abbrev=False,
     )
     rerun.add_argument(
@@ -1630,6 +1638,13 @@ def build_parser():
     commands._choices_actions[:] = [
         action for action in commands._choices_actions if action.dest not in HIDDEN
     ]
+    # The listing names the delegated commands too, which `main` dispatches
+    # before it parses.
+    for (name, *_form), _owner, summary in DELEGATED:
+        if name not in commands.choices:
+            commands._choices_actions.append(
+                argparse._SubParsersAction._ChoicesPseudoAction(name, (), summary)
+            )
     return parser
 
 
@@ -1688,12 +1703,6 @@ def _main(argv, deployments):
         module = importlib.import_module(f".{owner}", __package__)
         if getattr(module, "owns", lambda _argv: True)(argv):
             return module.main(argv)
-    if argv[:1] == ["run"] and "--help" not in argv and "-h" not in argv:
-        # `rflow run --target T [FLOW]`: the shared-deployment form.
-        from . import _local_deployment
-
-        if _local_deployment.owns(argv):
-            return _local_deployment.main(argv)
     if argv[:2] == ["local", "materialize"]:
         argv = argv[1:]
     parser = build_parser()

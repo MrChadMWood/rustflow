@@ -1628,7 +1628,8 @@ fn command() -> Result<u8> {
                 // their own codec policy (pinned origins), so a run that sets
                 // it for its values still reaches the route its other facets
                 // select.
-                all.retain(|arg| arg != "--trust-codecs");
+                // `--control-stdin` only frames the plan for the engine.
+                all.retain(|arg| arg != "--trust-codecs" && arg != "--control-stdin");
                 planned = Some(raw);
             }
         }

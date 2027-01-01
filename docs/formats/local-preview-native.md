@@ -289,13 +289,17 @@ requires the same plan revision (`ENGINE_RESUME_MISMATCH`) and continues the
 run; nothing succeeded reruns. Without `--run`, `resume` continues the one
 unfinished run of that revision, reports the newest run of that revision when
 none is unfinished, and refuses with `ENGINE_RUNS_UNFINISHED` when several
-are; it never admits a run. When `run` continued an existing run, or found
+are; it never admits a run. With `--control-stdin` the plan frame is the
+first line of standard input and the caller holds the rest of it open (the
+SDK's `rflow run` and `rflow resume` do): when it ends, the caller is gone,
+and the worker loop stops its bodies and returns, leaving their attempts to
+the loss policy. When `run` continued an existing run, or found
 nothing it could move, it writes one advisory line to stderr after the report
 (`rflow: continued unfinished run RUN (now STATE)` or `rflow:
 nothing to do: run RUN is STATE`); the report itself is the `inspect` report.
 `inspect`, `cancel TASK` and `cancel-run` (the old command forms) address the
 deployment's only run. When several runs could match, they refuse with
-`ENGINE_RUN_REQUIRED`, which lists the most recent runs; name one with `--run`
+`ENGINE_RUN_REQUIRED`, which lists the newest runs first; name one with `--run`
 (`rflow runs list` lists them). `--max-attempts N` (any positive
 count) stops dispatching after N attempts. The five join trigger rules
 (`all_success`, `all_done`, `one_success`, `none_failed`,

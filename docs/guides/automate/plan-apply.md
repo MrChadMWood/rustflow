@@ -187,7 +187,7 @@ plan with `--take-ownership` to move it to this project.
 
 | Message | Cause | Do |
 | --- | --- | --- |
-| `DEPLOY_NOT_FOUND` | the target has no deployment yet | `rflow deploy init --target T`, or `rflow run --target T FLOW --apply` |
+| `DEPLOY_NOT_FOUND` | the target has no deployment yet | `rflow deploy init --target T`, or `rflow run --target T FLOW --apply`; `rflow project apply` of a plan also creates a SQLite target |
 | `PROJECT_NOT_APPLIED` | the project changed since the last apply | Plan and apply, or add `--apply` while developing. |
 | `PROJECT_PLAN_STALE` | the deployment changed after the plan was written | Plan again and apply the new file. |
 | `PROJECT_PLAN_DIGEST` | the plan file was edited | Plan again. |
