@@ -81,7 +81,8 @@ pub enum ExecError { Options(&'static str), RunNotFound(String), RunNotSealed(St
 - `serve` is the loop without a followed run, for a resident worker: until `stop`,
   `deadline` or `idle_exit`. An idle exit also needs the store to show nothing the
   worker may do: after a due automation's pass, one control step and then one claim,
-  each with a definite answer (a busy store or an unknown commit is looked at again).
+  each with a definite answer (a busy store, an unknown commit or a claim scan that passed
+  a task another transaction was deciding is looked at again).
   `idle_exit: Some(ZERO)` (`rflow worker --once`) exits on that look alone.
 - The registered `capability` is parsed as a `WorkerProfile` (an unreadable one is
   `ExecError::Options`). A worker without the `tasks` role claims no task. Its `bounds`
