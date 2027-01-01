@@ -1,0 +1,3 @@
+flows:
+  settings:
+    orders: {max-active-runs: 1}

@@ -4,7 +4,7 @@
 `rflow project apply FILE` will change in the target's deployment, and what
 it was computed against. This page is the reference for that document,
 `rflow.project-plan/1`. For a walk-through, see
-[Lay out a project](../guides/automate/projects.md#plan-and-apply).
+[Plan and apply](../guides/automate/plan-apply.md).
 
 ## Commands
 

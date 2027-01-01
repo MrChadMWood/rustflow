@@ -8,7 +8,7 @@ they were.
 Use it after a failure whose cause you have fixed outside the code. To finish
 an interrupted run instead, use [Resume a run](resume.md).
 
-## Preview the selection
+## Example
 
 Create `dag.py` in a fresh working directory. `B` fails until a file named
 `fixed` exists:
@@ -178,7 +178,20 @@ The older `--from-db` form of the command is refused on an execution-engine
 database with `ENGINE_RERUN_FORM`. Its diagnostic names the linked command
 with the same tasks, expansion and store options, and nothing is written.
 
-## What rerun does not do
+## What can go wrong
 
-- It does not change the original run or clear a hold.
-- It does not repeat a task you did not select, unless the source changed.
+| Message | Cause | Do |
+| --- | --- | --- |
+| `RERUN_UNCERTAIN` | the parent run still has a held task | [Resolve the hold](held-task.md) first. |
+| `RERUN_MISSING_PREREQUISITE` | a reused value's bytes are missing or corrupt | Restore them, or select the producer too (`--upstream`). |
+| `ENGINE_RERUN_FORM` | the older `--from-db` form on an execution-engine database | Use the command the message names. |
+
+A rerun never changes the original run, never clears a hold and never
+repeats a task you did not select, unless the source changed.
+
+## Related
+
+- [Resume a run](resume.md) finishes an interrupted run instead.
+- [Backfill](../automate/backfills.md) repairs a failed member with a linked
+  rerun.
+- [`rflow rerun`](../../reference/cli/rerun.md) lists every option.

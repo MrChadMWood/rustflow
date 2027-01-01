@@ -332,7 +332,7 @@ report without source or CAS access.
   top level runs in every attempt, and a module beside the flow file is
   not importable: only that one file is stored. Install helper code or put
   it on `PYTHONPATH` for the worker; see
-  [Lay out the directory](../guides/automate/projects.md#lay-out-the-directory).
+  [Lay out a project](../guides/automate/projects.md).
   Relative imports stay refused for the same reason.
 - The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
   (specialized routes such as named returns, once,

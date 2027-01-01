@@ -5,7 +5,7 @@ from accepting a late result. The `rflow run` that is running a cancelled
 task stops its process within a few seconds, but that code may already have
 had effects, so check what a cancelled task may already have done.
 
-## Cancel one task
+## Example
 
 This `dag.py` runs `extract`, then `transform`, then `load`:
 
@@ -90,3 +90,30 @@ answer lists each task's outcome:
 
 `rflow inspect` then reports `"cancel_requested":true` for the run. Repeating
 the command returns the same answer and changes nothing.
+
+??? note "Details"
+
+    The worker running a cancelled task learns of it at its next lease
+    renewal, within about two seconds, and stops the task's process group.
+    The task may have had effects before then, or may finish first; no late
+    value is accepted either way. A task whose worker is already gone keeps
+    running unobserved. Tasks that need a cancelled task's result do not
+    run; tasks that do not depend on it can still finish.
+
+## What can go wrong
+
+| Message or state | Cause | Do |
+| --- | --- | --- |
+| `"found": false`, `not_found`, exit 1 | no task of that name in the run | Use the exact name `rflow inspect` shows. |
+| exit 2 | the database does not exist | Name the run's database; the command never creates one. |
+| no answer | the command failed after it wrote | Inspect the database before anything else. |
+| the task is `held` | it had already started | [Resolve the hold](held-task.md). |
+
+## Related
+
+- [Resolve a held task](held-task.md) decides what a cancelled running task
+  did.
+- [Set deadlines and budgets](deadlines.md) stops tasks that run too long
+  without you.
+- [Exit statuses](../../reference/exit-status.md) lists what each command
+  returns.
