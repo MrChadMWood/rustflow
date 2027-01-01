@@ -37,8 +37,9 @@ installed ``rflow``:
    ``queue`` refuses ``rflow run --target T queue`` with
    ``PROJECT_NOT_APPLIED`` naming ``update flow queue``, writing nothing;
    with the limit restored the plan has no change;
-7. (R32-PC04-11) ``queue`` (``max-active-runs: 2``, ``wait``, one task held
-   on a gate per run): of four runs submitted in order the first two are
+7. (R32-PC04-11) ``queue`` (``max-active-runs: 2``, ``wait``, per run one
+   task ``step`` held on a gate and ``report``, which reads its value): of
+   four runs submitted in order the first two are
    admitted and the others wait (``ahead`` 2 and 3); a worker starts q1 and
    q2 and none of the others; the limit lowered to one and applied stops
    neither started task; with q2 finished, q1 alone still holds the limit.
@@ -49,7 +50,11 @@ installed ``rflow``:
    with ``RUN_BLOCKED``, and once the hold is resolved one exits 0), and
    the held run still counts: q3 waits and starts nothing. Raised to two, q3 (first
    by creation), never q4, is admitted beside the held q1; q4 starts only
-   after q3 ended. Resolving the hold lets q1 finish;
+   after q3 ended. The operator then reconciles the held attempt on the
+   project target (``rflow recovery resolve --target T --action
+   reconcile-completion --value 7`` with evidence): q1's ``step`` succeeds
+   with that value without its body running again, ``report`` receives it,
+   and q1 finishes;
 8. (R32-PC04-11) ``wide`` (``max-active-runs: 1``, forty roots and ``z``
    after the first): with w1 admitted and w2 waiting, one worker with a
    one-second idle exit finds w1's ``z`` behind w2's forty ready roots and
@@ -63,6 +68,7 @@ true.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -129,6 +135,11 @@ def step():
     with MARKS.open("a") as marks:
         marks.write(f"end {{n}}\\n")
     return 1
+
+
+@task(inputs={{"step": "step"}})
+def report(step):
+    return step * 10
 """
 # Forty roots and `z` after the first: once the first run's roots finished,
 # a second run's forty roots are ready before its `z`.
@@ -602,14 +613,25 @@ def admission(case):
     require(order.index("end q3") < order.index("start q4"), f"q3 and q4 overlapped: {order}")
     second.process.send_signal(signal.SIGTERM)
     second.finish()
-    # Release the held attempt so the run can finish.
+    # The operator reconciles the held attempt with its value, on the
+    # project target: the run finishes from that value and the body (which
+    # the open gate would let through) does not run again.
     (case.gates / "q1").write_text("")
-    case.flow("recovery", "resolve", "--run", "q1", "--task", "step", "--epoch",
-              str(hold["epoch"]), "--action", "authorise-repeat", "--risk",
-              "possible_overlap_and_duplicate_effects", "--actor", "operator",
-              "--explanation", "the lost body wrote nothing outside the run")
+    before = marks()
+    evidence = "sha256:" + hashlib.sha256(b"q1's step returned 7").hexdigest()
+    resolved = json.loads(case.command(
+        "recovery resolve --target", "recovery", "resolve", "--target", "shared", "--run",
+        "q1", "--task", "step", "--epoch", str(hold["epoch"]), "--action",
+        "reconcile-completion", "--value", "7", "--evidence", evidence, "--actor", "operator",
+        "--explanation", "the lost body had returned 7"))
+    require(resolved["resolution"]["action"] == "reconcile_completion",
+            f"reconcile-completion on the target: {resolved}")
     Worker(case, "after", "--idle-exit", "1").finish()
-    require(case.state("q1") == "succeeded", f"q1: {case.state('q1')}")
+    report = case.flow("deploy", "inspect", "--run-id", "q1")
+    require(report["state"] == "succeeded" and report["tasks"]["step"]["value"] == 7
+            and report["tasks"]["report"]["value"] == 70 and marks() == before
+            and before.count("start q1") == 1 and "end q1" not in before,
+            f"q1 after the reconciliation: {report}; marks {marks()}")
     # Resolved, the scheduled-job command exits 0 again.
     out = case.command("run --target once resolved", "run", "--target", "shared")
     lines = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
