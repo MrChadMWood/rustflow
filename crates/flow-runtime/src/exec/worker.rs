@@ -532,9 +532,53 @@ struct Watch {
 /// How often the stall guard looks.
 const GUARD_TICK: Duration = Duration::from_millis(250);
 
+/// A look of the guard later than this after the one before means the
+/// process itself was not running in between (stopped by a signal, or not
+/// scheduled), so its coordinator was not either.
+const GUARD_GAP: Duration = Duration::from_millis(4 * GUARD_TICK.as_millis() as u64);
+
+/// The time the stall guard counts a stuck step over.
+struct Looks {
+    /// When the guard last looked.
+    looked: Instant,
+    /// When the guard last found that the process had not been running;
+    /// `None`: not since it started.
+    resumed: Option<Instant>,
+}
+
+impl Looks {
+    fn new(now: Instant) -> Self {
+        Self {
+            looked: now,
+            resumed: None,
+        }
+    }
+
+    /// Whether, looking at `now`, the coordinator has been inside one step
+    /// for `lease` while it held a lease that ended [`STALL_GRACE`] ago. A
+    /// step is counted only from when this process last ran again: a whole
+    /// process that was stopped (`SIGSTOP`) or starved did not stall inside
+    /// a step, and its coordinator is given a lease to begin the next one
+    /// before it is reported.
+    fn stalled(&mut self, watch: &Watch, now: Instant, lease: Duration) -> bool {
+        if now.saturating_duration_since(self.looked) > GUARD_GAP {
+            self.resumed = Some(now);
+        }
+        self.looked = now;
+        let since = self
+            .resumed
+            .map_or(watch.beat, |resumed| resumed.max(watch.beat));
+        now.saturating_duration_since(since) >= lease
+            && watch
+                .held_until
+                .is_some_and(|until| now >= until + STALL_GRACE)
+    }
+}
+
 /// Report a coordinator that stays inside one step (a store call that does
 /// not return) after a lease it held ended. Ends when `quit` is dropped.
 fn guard(watch: Arc<Mutex<Watch>>, lease: Duration, hook: StallHook, quit: mpsc::Receiver<()>) {
+    let mut looks = Looks::new(Instant::now());
     loop {
         match quit.recv_timeout(GUARD_TICK) {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -543,10 +587,7 @@ fn guard(watch: Arc<Mutex<Watch>>, lease: Duration, hook: StallHook, quit: mpsc:
         let now = Instant::now();
         let stalled = {
             let watch = watch.lock().unwrap_or_else(|poison| poison.into_inner());
-            now.saturating_duration_since(watch.beat) >= lease
-                && watch
-                    .held_until
-                    .is_some_and(|until| now >= until + STALL_GRACE)
+            looks.stalled(&watch, now, lease)
         };
         if stalled {
             (hook.0)();
@@ -874,6 +915,9 @@ impl<S: Store> Worker<'_, S> {
             let mut progressed = false;
             while let Ok(done) = self.done.try_recv() {
                 self.finished(done)?;
+                // Many bodies can end at once: renew what is due between
+                // their completions.
+                self.renew_due()?;
                 progressed = true;
             }
             progressed |= self.resolve_pending()?;
@@ -1830,6 +1874,9 @@ impl<S: Store> Worker<'_, S> {
 
     /// Claim one invocation and start its body. `false` when nothing is claimable.
     fn claim(&mut self) -> Result<bool, ExecError> {
+        // Claims follow each other in one pass of the loop: renew what is
+        // due before each.
+        self.renew_due()?;
         let lease_before = self.options.lease_clock.now();
         let admission = match self.engine.claim(
             &self.report.incarnation,
@@ -1853,6 +1900,30 @@ impl<S: Store> Worker<'_, S> {
             admission.deadline_at_ms,
             admission.deadline_at_ms == Some(admission.lease_until_ms),
         );
+        // Held from the claim: its program, selection and input values are
+        // read before the body starts (one read per producing commit, many
+        // for a wide fan-in), and each read first renews what is due, this
+        // attempt's lease included, so preparing it cannot outlast a lease.
+        let attempt = admission.fence.attempt.clone();
+        self.running.insert(
+            attempt.clone(),
+            Running {
+                fence: admission.fence.clone(),
+                outputs: admission.outputs.clone(),
+                output_slices: admission.output_slices.clone(),
+                checkpoint_contract: admission.checkpoint_contract.clone(),
+                stop: stop.clone(),
+                renew_at: lease_before + self.renew_every,
+                lease_until: lease_before + self.lease(),
+                lost: false,
+                deadline_at_ms,
+                capped,
+                generation: admission.generation.clone(),
+                limits: admission.limits.clone(),
+                captures: admission.source.is_some(),
+            },
+        );
+        stop.lease_until(lease_before + self.lease());
         let program = self.program(&admission.fence.invocation.revision)?;
         let selection = self.selection(
             &admission.fence.invocation.run,
@@ -1874,27 +1945,7 @@ impl<S: Store> Worker<'_, S> {
             consumers,
             ..
         } = admission;
-        let attempt = fence.attempt.clone();
         let observe = generation.observed_schema;
-        self.running.insert(
-            attempt.clone(),
-            Running {
-                fence: fence.clone(),
-                outputs: outputs.clone(),
-                output_slices: output_slices.clone(),
-                checkpoint_contract: checkpoint_contract.clone(),
-                stop: stop.clone(),
-                renew_at: lease_before + self.renew_every,
-                lease_until: lease_before + self.lease(),
-                lost: false,
-                deadline_at_ms,
-                capped,
-                generation,
-                limits: held.clone(),
-                captures: source.is_some(),
-            },
-        );
-        stop.lease_until(lease_before + self.lease());
         let refusal = match (&program, &inputs) {
             (Err(why), _) => Some((class::PROGRAM_UNAVAILABLE, why.as_str())),
             (_, Err(why)) => Some((class::INPUT_UNAVAILABLE, *why)),
@@ -2023,6 +2074,9 @@ impl<S: Store> Worker<'_, S> {
         if let Some(rows) = self.values.get(commit) {
             return Ok(rows.clone());
         }
+        // An attempt being prepared reads one commit after another: renew
+        // what is due between them (see `claim`).
+        self.renew_due()?;
         let rows = Arc::new(patient(|| self.engine.outputs(commit))?);
         if self.values.len() >= VALUE_CACHE {
             self.values.clear();
@@ -2823,5 +2877,41 @@ mod tests {
         assert!(!watched(long, None));
         // The held lease ended less than the grace ago.
         assert!(!watched(long, Some(Duration::from_millis(10))));
+    }
+
+    #[test]
+    fn the_stall_guard_does_not_report_a_whole_process_that_was_stopped() {
+        let lease = Duration::from_secs(15);
+        let start = Instant::now();
+        let watch = Watch {
+            beat: start,
+            held_until: Some(start + Duration::from_secs(10)),
+        };
+        let mut looks = Looks::new(start);
+        assert!(!looks.stalled(&watch, start + GUARD_TICK, lease));
+        // The process (guard and coordinator) was stopped for a minute: the
+        // held lease ended and the step began long ago, but the coordinator
+        // has not run since. The guard's first look after the stop does not
+        // report it.
+        let resumed = start + Duration::from_secs(60);
+        assert!(!looks.stalled(&watch, resumed, lease));
+        // Running again on time, the coordinator is reported once it stays
+        // inside that step for a lease after it resumed.
+        let mut now = resumed;
+        while now < resumed + lease - GUARD_TICK {
+            now += GUARD_TICK;
+            assert!(!looks.stalled(&watch, now, lease));
+        }
+        now += GUARD_TICK * 2;
+        assert!(looks.stalled(&watch, now, lease));
+        // A coordinator that began a step after it resumed is measured from
+        // that step.
+        let mut looks = Looks::new(start);
+        let beat = Watch {
+            beat: resumed + Duration::from_secs(1),
+            held_until: watch.held_until,
+        };
+        assert!(!looks.stalled(&beat, resumed, lease));
+        assert!(!looks.stalled(&beat, resumed + lease, lease));
     }
 }

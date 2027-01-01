@@ -9,8 +9,11 @@
 use crate::rows::*;
 use crate::tx::*;
 use flow_model::native_task::{Fence, InvocationId};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Called before each output read ([`Tx::load_outputs`]).
+type OutputReadHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitFault {
@@ -34,6 +37,7 @@ pub struct Controls {
     expiry_scans: Arc<AtomicU64>,
     /// Named-limit loads so far, of every kind.
     limit_reads: Arc<AtomicU64>,
+    on_output_read: Arc<Mutex<Option<OutputReadHook>>>,
 }
 
 impl Default for Controls {
@@ -45,6 +49,7 @@ impl Default for Controls {
             lose_propagation: Arc::default(),
             expiry_scans: Arc::default(),
             limit_reads: Arc::default(),
+            on_output_read: Arc::default(),
         }
     }
 }
@@ -89,6 +94,15 @@ impl Controls {
     /// whole recovery step of that handle ran in between.
     pub fn expiry_scans(&self) -> u64 {
         self.expiry_scans.load(Ordering::SeqCst)
+    }
+
+    /// Call `hook` before every output read of any handle from now on: a
+    /// test makes time pass while a worker reads its input values.
+    pub fn on_output_read(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self
+            .on_output_read
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(Arc::new(hook));
     }
 
     /// How many named-limit loads (`Tx::load_limits` and every
@@ -155,7 +169,14 @@ impl<T: Tx> Tx for ControlledTx<T> {
         &mut self,
         selector: &ClaimSelector,
     ) -> StoreResult<Option<ClaimContext>> {
-        let mut context = self.inner.load_claim_context(selector)?;
+        // Discovery compares `not_before_ms` with the time this handle's
+        // commands see, not the backend's own clock.
+        let mut due = selector.clone();
+        if due.only.is_none() && due.due_by_ms.is_none() {
+            let (_, now_ms) = self.inner.load_deployment()?;
+            due.due_by_ms = Some(self.now(now_ms));
+        }
+        let mut context = self.inner.load_claim_context(&due)?;
         if let Some(context) = &mut context {
             context.now_ms = self.now(context.now_ms);
         }
@@ -232,6 +253,15 @@ impl<T: Tx> Tx for ControlledTx<T> {
     }
 
     fn load_outputs(&mut self, commit: &str) -> StoreResult<Vec<OutputRow>> {
+        let hook = self
+            .controls
+            .on_output_read
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         self.inner.load_outputs(commit)
     }
 
