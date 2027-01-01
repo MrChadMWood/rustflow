@@ -308,7 +308,7 @@ class LocalPlanning(unittest.TestCase):
             self.assertFalse(marker.exists())
 
     def test_module_level_code_is_planned_without_running_it(self):
-        # Constants, other imports and decorated helpers are ordinary Python
+        # Constants, other imports and decorated helpers are Python
         # on the execution engine, which imports the module in each attempt.
         # Planning reads the source only: nothing at module scope runs.
         with tempfile.TemporaryDirectory() as folder:

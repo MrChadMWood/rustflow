@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production ordinary exchange using already-provisioned Linux roles."""
+"""Exercise the production exchange using already-provisioned Linux roles."""
 
 import argparse
 import fcntl

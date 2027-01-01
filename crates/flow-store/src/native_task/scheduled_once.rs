@@ -1,10 +1,10 @@
-//! Declared once-only scopes on schedule-admitted ordinary roots.
+//! Declared once-only scopes on schedule-admitted roots.
 //!
 //! A schedule occurrence is admitted as a `trigger-run-v1:` invocation before
 //! any owner resolves its plan. The trusted owner binds the occurrence's
 //! complete resolved once scopes before the first claim, in one native
 //! transaction, so a claim retains the same once guards, write reservation
-//! and recovery hold as the unconfigured ordinary once route. The scopes are
+//! and recovery hold as the unconfigured once route. The scopes are
 //! a deterministic function of the pinned catalog cut and the occurrence, so
 //! a later binding attempt must match exactly. Binding grants no dispatch,
 //! and nothing here repeats or releases an earlier attempt.
@@ -70,7 +70,7 @@ pub(super) fn scheduled_original_id(replacement: &InvocationId) -> Option<Invoca
 
 impl SqliteTaskStore {
     /// Bind the complete resolved once scopes of one schedule-admitted
-    /// ordinary root before its first claim. Exact replay is accepted; any
+    /// root before its first claim. Exact replay is accepted; any
     /// other scope set, a claimed root or a different route conflicts.
     pub fn bind_scheduled_once(
         &mut self,
@@ -176,7 +176,7 @@ impl SqliteTaskStore {
     }
 
     /// Definitively cancel, before any dispatch, one schedule-admitted
-    /// ordinary root whose resolved once scope another invocation already
+    /// root whose resolved once scope another invocation already
     /// retains. Such a root can never claim: its occurrence would otherwise
     /// keep its schedule's admission slot closed. The check and the
     /// cancellation share one native write transaction; a root that was ever
@@ -310,7 +310,7 @@ fn retained_scope(tx: &Connection, writes: &WriteSet) -> Result<ScheduledOnceSco
     Ok(scope)
 }
 
-/// A trigger run admitted by a registered ordinary daily schedule.
+/// A trigger run admitted by a registered daily schedule.
 fn schedule_root(tx: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM trigger_logical_run l

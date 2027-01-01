@@ -707,7 +707,7 @@ fn typed_child_fact_rejects_small_object_corruption() {
     assert_eq!(op.finish(&c, result).err(), Some(Error("RESOURCE_LIMIT")));
     assert_eq!(file_outputs::take_fact_parse_count(), 0);
     let writes = c.total_changes();
-    // Ordinary cold and public consumers retain the corruption error. This
+    // Cold and public consumers retain the corruption error. This
     // time the wrong child container is rejected during typed decoding.
     let op = Operation::begin_at_root(&c, &p, &root, Instant::now()).unwrap();
     file_outputs::take_fact_parse_count();
@@ -921,7 +921,7 @@ fn raw_and_shaped_factories_have_no_allocation_encoding() {
         ordinary.allocation_encoding(),
         Err(Error("CORRUPT_STORE"))
     ));
-    // A cached ordinary carrier must fail before inspecting even a missing expected value.
+    // A cached carrier must fail before inspecting even a missing expected value.
     let result = verify_allocation_reference(&c, &p, &object!({"command_id":"toy"}), None);
     assert_eq!(op.finish(&c, result), Err(Error("CORRUPT_STORE")));
     // Actual wrong-family factory refusal is checked on the genuine native

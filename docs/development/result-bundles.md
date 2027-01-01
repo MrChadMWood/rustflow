@@ -10,9 +10,9 @@ or proof of a materialization, check, or external effect.
   `FAILED` carries no publishable results or raw exception payload. Earlier
   provisional yields are not native success evidence. External effects, if
   any, need separately attributed history and reconciliation.
-- `SUCCEEDED` carries an optional ordinary return, output evidence, and check
+- `SUCCEEDED` carries an optional return, output evidence, and check
   proposals separately. Missing return evidence, explicit null, and false
-  are distinct and do not change task success. Other ordinary values may use
+  are distinct and do not change task success. Other values may use
   a managed artifact; the admitted output contract supplies its interpretation.
 - A coordinate has at most one output entry in the bundle. Its exact output
   binding and coordinate are content IDs. An omitted coordinate makes no
@@ -38,13 +38,13 @@ values, credentials, raw errors, paths, or signed URLs. No authentication
 material belongs in artifacts or identity fields either; shape checks are
 not secret screening. Proposals are not accepted by serializing or hashing them.
 
-## Required named ordinary returns (native embedding)
+## Required named returns (native embedding)
 
 `NamedReturnContract` pins one definition revision and exact task path, and
-retains 1–64 required ordinary output names with a separate `ObjectCodec` for
+retains 1–64 required output names with a separate `ObjectCodec` for
 each (format, version, byte limit, and import module where applicable). Retain
 the canonical contract bytes with their digest. `result` remains reserved for
-the existing single ordinary return; a task using this named-only contract
+the existing single return; a task using this named-only contract
 does not also return `result`. The existing single-return `ObjectPlan` and
 its digest are unchanged.
 
@@ -53,15 +53,15 @@ uses the existing `result-bundle-v1` envelope, with `returned.kind` set to
 `named_artifacts` and `returned` binding the exact task, contract digest, and
 name-to-`ArtifactRef` map. Both asset `outputs` and `checks` must be empty.
 Slot order is immaterial. Empty, missing, duplicate, extra, cross-workspace,
-and over-limit slot proposals are refused. The legacy bundle parser refuses
+and over-limit slot proposals are refused. The older bundle parser refuses
 the named kind; the named parser requires the full retained contract and
 does not accept a single-return or failed bundle in its place. This is a
 terminal success proposal, not a failure handler or evidence of acceptance.
 
 **Trusted native embedding.** Both stores' `submit_named_returns` atomically
 retain the named-only route and, separately, the canonical contract bytes on
-one standalone ordinary invocation. Missing bytes do not turn named work
-into legacy ordinary work, even on a pending or failed invocation.
+one standalone invocation. Missing bytes do not turn named work
+into older work, even on a pending or failed invocation.
 The task path must exactly match the native task key; the `definition:`
 qualified owner must carry the invocation's exact definition digest (not the
 run revision), and the contract digest must equal `Invocation.output_contract`.
@@ -85,15 +85,15 @@ Only a complete `VerifiedNamedReturns` can enter fresh acceptance. The
 existing completion transaction rechecks the live fence, retained contract,
 and proof before atomically accepting the canonical named bundle, original
 receipt and outcome outbox event. Digest-only, inline, and single-artifact
-success cannot satisfy a named-only pin; ordinary terminal failure carries
+success cannot satisfy a named-only pin; terminal failure carries
 no bundle. An exact replay checks the original fenced command and retained
 metadata, with no new storage I/O. `lookup_named_bundle` returns the original
 receipt with the typed bundle even on an inactive copy. Inactive validation
 checks canonical contract/bundle bytes, bindings and receipt history, not
-present artifact availability. The legacy bundle lookup does not interpret
+present artifact availability. The older bundle lookup does not interpret
 named returns as a single result or asset evidence.
 
-**Dedicated PostgreSQL local preview.** The installed ordinary runner seals
+**Dedicated PostgreSQL local preview.** The installed runner seals
 one JSON-only pair and one exact scalar input binding in the existing local
 preview plan transaction. Its typed claim resolves the selected reference
 against the original fenced producer receipt before committing admission.
@@ -121,17 +121,17 @@ checks the complete bundle and returns the exact port's retained codec and full
 reference. Do not use asset/slice materialization lookup or substitute task
 success, `latest`, `result`, or a recomputation when an exact pin is missing.
 
-The private Linux ordinary runner supports one SQLite Python producer with
+The private Linux runner supports one SQLite Python producer with
 exactly two required JSON-v1 slots, optionally followed by one consumer with
-one named input and an inline ordinary return. Its private declaration verifier matches
+one named input and an inline return. Its private declaration verifier matches
 the literal source declaration against the executable plan before native
 submission. The definition digest covers the source and both descriptors;
-ordinary single-result plans retain their original encoding and digest. The
+single-result plans retain their original encoding and digest. The
 child rechecks the two descriptor bindings and requires a dict with the exact
 slot names. It encodes each value once into its existing sealed-extent stage;
 the sum of the two declared ceilings is at most 64 MiB. The native claim
 transaction matches the entire invocation and retained contract before the
-runner receives an in-memory attempt handle owning both stages. Ordinary and
+runner receives an in-memory attempt handle owning both stages. Plain and
 protected reservation cannot claim this root. Fresh completion accepts only
 the bundle derived from sealing and installing that handle's two reported
 prefixes into local CAS, not caller-assembled references. A definitive failure
@@ -146,13 +146,13 @@ verified plan on resume. Consumer admission joins that pin to the exact native
 predecessor receipt and complete canonical bundle, then resolves only the
 specified named reference and its codec. The runner verifies the bytes while
 copying them into a sealed read-only input stage; the child decodes that stage
-before invoking the consumer with an ordinary keyword argument. No slot,
+before invoking the consumer with a keyword argument. No slot,
 result, asset, or producer rerun is substituted.
 
 The consumer acceptance row retains a canonical input record: the native
 producer receipt captured at admission, the selected named port and full
 reference, and the exact consumer completion and input pin. The record commits
-with the receipt and outbox without changing ordinary result bytes. On terminal
+with the receipt and outbox without changing result bytes. On terminal
 failure it records the selected input, not proof that decode or user code ran.
 Completed resume and private replay check this record against the plan and
 canonical predecessor metadata without opening CAS. Missing, changed, or
@@ -182,11 +182,11 @@ M402_ISOLATED_PG_SOCKET=/path/to/socket cargo test --locked -p flow-store-postgr
   --test native_named_acceptance_postgres -- --ignored
 ```
 
-## SQLite ordinary result acceptance
+## SQLite result acceptance
 
 `status()` and `outcome_digest()` match the existing [native command
 boundary](native-task-commands.md). `SqliteTaskStore::complete_bundle` accepts
-only successful ordinary returns of `False` or explicit `None`, with no output
+only successful returns of `False` or explicit `None`, with no output
 coverage, artifacts, or checks. Initialize the store using the stable workspace
 ID as its deployment namespace. Pass the prepared bundle and a `Completion`
 with the claimed fence, commit ID, and matching status and digest. Preparing
@@ -200,7 +200,7 @@ completion. After a lost response, compare the returned receipt and bundle with
 the request. Exact replay returns the receipt without re-enqueueing the event;
 changing the fence, content, or presence of a bundle is not replay.
 
-On Linux, `complete_local_bundle` accepts a single ordinary return from the
+On Linux, `complete_local_bundle` accepts a single return from the
 deployment's trusted `LocalArtifacts` root, with no output coverage or checks.
 It verifies the exact byte count and SHA-256, syncs the file and namespace
 directories, and rechecks the entry before the SQL transaction. Missing or
@@ -213,7 +213,7 @@ commit compares the retained request without reopening the artifact; replay
 does not establish current reachability. Inactive restore
 validates retained bundle metadata but does not copy or verify the object bytes.
 
-This is a store API for prebound ordinary tasks, not an automatic worker path
+This is a store API for prebound tasks, not an automatic worker path
 or complete artifact support. The pinned output contract is not
 interpreted here. Do not use this API for semantic publication, resource
 admission or external-effect guarantees. S3 acceptance, required coverage,
@@ -229,7 +229,7 @@ does not infer aliases or derive catalog bindings from a producer's report.
 
 `complete_empty_outputs` accepts only the exact required set, all explicitly
 completed-empty, without return values, artifacts, or checks. A partial or
-misbound result cannot publish, and ordinary success cannot bypass the contract.
+misbound result cannot publish, and plain success cannot bypass the contract.
 Fenced success commits the canonical coverage, receipt, outbox and reservation
 release together. Terminal failure may be recorded without coverage and leaves
 the reservation held. Restore validates the contract, scopes and accepted
@@ -259,7 +259,7 @@ one stable native materialization ID per workspace, commit and coordinate.
 The ID is distinct from the artifact digest and does not assert logical data
 change. Restore validates metadata without copying or verifying object bytes.
 This check-free contract has no cross-commit catalog index, optional coverage, or
-destination consumption. Ordinary materialization does not advance a checkpoint.
+destination consumption. Materialization does not advance a checkpoint.
 
 ### Provisional-yield materialization (R32-S04/P07)
 
@@ -268,24 +268,24 @@ On Linux SQLite and dedicated local PostgreSQL, `rflow materialize` and
 synchronous generator task authored as
 `@task(assets=["ns:a", "ns:b"], semantic_yield="bytes_v1")`. It permits one
 no-input root with two to four required byte slots, standalone or with
-ordinary `after` followers in the existing bounded materialization DAG. An
-unmarked generator and a generator submitted through ordinary `rflow run`
+`after` followers in the existing bounded materialization DAG. An
+unmarked generator and a generator submitted through `rflow run`
 are refused.
 
-The native caller checks the ordinary all-required batch shape
+The native caller checks the all-required batch shape
 before touching the database or CAS. The existing static source verifier
 re-derives the exact declarations. The canonical plan digest binds both the
 source and literal mode to the existing revision, definition and output
-bindings. The ordinary supervised Python child independently replans the same
+bindings. The supervised Python child independently replans the same
 source and requires the selected producer's existing `materialization_assets`
 to match the declaration exactly. The request and reply framing, claim and
-native acceptance command are unchanged; this mode is not inferred from an
-ordinary return that happens to be an iterator.
+native acceptance command are unchanged; this mode is not inferred from a
+return that happens to be an iterator.
 
 The worker accepts exact `(str, bytes)` tuple records. Slot membership and
 uniqueness bound the count at declaration size; one 2 KiB aggregate budget
 applies across the whole iteration. Duplicate, unknown, missing, mistyped
-or over-budget records fail the task. Uncaught ordinary exceptions discard the
+or over-budget records fail the task. Uncaught exceptions discard the
 entire in-memory batch even after its last required record. The generator's
 return value is not a record. Only complete normal exhaustion produces the
 existing terminal outputs frame. The coordinator independently validates it
@@ -299,7 +299,7 @@ reads from a separate SQLite connection after both yields and sees only the
 in-flight attempt, with no receipt, event or CAS objects. Yield then raise
 leaves one failed receipt and event, no bundle, materializations, checks or CAS
 objects, and native claim still refuses the follower. Normal exhaustion at the
-limit publishes both exact CAS payloads in one accepted batch; an ordinary
+limit publishes both exact CAS payloads in one accepted batch; a
 follower then starts with producer acceptance already visible. Additional
 controls exercise malformed records, declaration/slot substitution, missing
 PostgreSQL configuration, and generators without the decorator opt-in.
@@ -387,7 +387,7 @@ different evidence, even if the task status and outputs are unchanged.
 
 The output contract itself does not gate on a verdict. Separately, a trusted
 planner can use `submit_after_exact_check` on Linux SQLite to
-submit standalone ordinary downstream work. It supplies the required
+submit standalone downstream work. It supplies the required
 `CheckSlot` and selects one accepted evaluation commit from the same run and
 revision as the downstream task. Only an explicit `Pass` for the exact contract
 and materialization/result pair in the evaluation's validated pin permits
@@ -397,9 +397,9 @@ when it has the applicable pass. A pass for v1 cannot qualify v2, even if
 both versions reuse the same bytes.
 
 The submit binds the caller's input digest to the required slot and evaluation
-commit, and the ordinary claim carries that evaluation as a required-success
+commit, and the claim carries that evaluation as a required-success
 predecessor. Exact resubmission is a no-op; it cannot retarget an admitted
-invocation. This is an opt-in native submission port, not a change to ordinary
+invocation. This is an opt-in native submission port, not a change to
 `submit_after`, a latest-version selector, or a queued check-wait service. It
 does not run the evaluator, verify subject bytes, establish freshness, or
 activate a CLI/SDK route. The checked output contract still does not support
@@ -408,7 +408,7 @@ same-bundle subjects or check-bearing capture, mixed, or protected completion.
 #### Sample capture to an exact quality prerequisite (R32-J)
 
 The [Linux SQLite fixture](../../crates/flow-cli/tests/local_capture_inbox/poll_observation/exact_version_check.rs)
-uses the checked `sample-orders-v1` reader on admitted ordinary attempts.
+uses the checked `sample-orders-v1` reader on admitted attempts.
 It accepts the original order at cut 1, an empty schema-change poll at cut 2,
 and a later re-emission of the order at cut 3. Its explicit landing projection
 keeps `order` and `quantity`, not the source sequence or optional currency.
@@ -420,7 +420,7 @@ For each fixed-cut selection, the trusted fixture binds the accepted
 materialization/result pair into a checked-output contract. The evaluator reads
 and verifies that exact local artifact, evaluates `quantity == 2` with the
 native deterministic check evaluator, and accepts the verdict and report on
-that evaluator's ordinary attempt. The report records the selection digest
+that evaluator's attempt. The report records the selection digest
 and evaluator identity; it is audit material, not an alternate gate. The
 planner passes the same selection digest and required check slot to
 `submit_after_exact_check`. Each successful claim carries the bound input
@@ -488,11 +488,11 @@ do not add partition authoring or dynamic reserve-before-effect commands.
 `submit_capture_batch` pins a source key and expected revision alongside the
 required materialization contract. The Linux `complete_local_capture_batch`
 command verifies every local object using the same aggregate budget and deadline
-as ordinary materialization. Use `EmptyCapture::batch_outcome_digest` to bind
+as materialization. Use `EmptyCapture::batch_outcome_digest` to bind
 the exact bundle digest to the source, revision, cursor, window and schema pins.
 The cursor evidence and bundle, receipt, outbox, and reservation release commit
 together. Empty windows and nonempty batches share one revision sequence;
-neither can advance a stale revision. For a capture-bound invocation, ordinary
+neither can advance a stale revision. For a capture-bound invocation, plain
 success without checkpoint evidence is rejected. Historical replay does not
 read objects or advance the revision again. Restore validates the combined pins
 and contiguous history. This command does not establish destination consumption,
@@ -694,7 +694,7 @@ The inline command does not admit artifact references. Local filesystem bytes
 on one worker are not proof of cross-host access.
 
 `PostgresTasks::complete_s3_bundle` is a separate trusted integration boundary
-for one ordinary S3-backed return, with no asset outputs or checks. It expects
+for one S3-backed return, with no asset outputs or checks. It expects
 the exact version from a completed durable upload and a deployment-configured
 `S3VersionReader`. The adapter must enforce endpoint, partition, and expected
 bucket-owner bindings; the store checks workspace and bucket and verifies the

@@ -1,4 +1,4 @@
-//! Linux native ordinary-task preview. Do not route through the legacy CLI.
+//! The native companion executable of the Python `rflow` command (Linux).
 
 #[cfg(target_os = "linux")]
 #[path = "../asset_yaml_validation.rs"]

@@ -1,7 +1,7 @@
-# Installed ordinary task hold after worker loss
+# Installed task hold after worker loss
 
 When a trusted Python task exits without sending a usable worker reply, the
-ordinary runner cannot infer whether the task did work. It reports the task as
+runner cannot infer whether the task did work. It reports the task as
 `held`, with no accepted value. A task that requires its result is `blocked`;
 unrelated work can still succeed. The CLI returns exit 2 for the runtime error
 even when it emits a version-1 report. This is not an accepted task failure.
@@ -22,7 +22,7 @@ python3 -B tests/installed/ordinary_hold.py /absolute/path/to/preview.whl
 ```
 
 The check installs the wheel offline into a fresh venv outside the checkout.
-It runs an ordinary DAG with two workers using `rflow run SOURCE --db PATH
+It runs a DAG with two workers using `rflow run SOURCE --db PATH
 --workers 2`. The lost body appends and syncs an effect marker, then calls
 `os._exit` before the worker can send a result. A peer with no DAG dependency
 uses the marker's file lock to ensure it completes after that child exits.

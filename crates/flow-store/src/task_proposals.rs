@@ -259,7 +259,7 @@ pub(super) fn check_completion_read(
 ) -> Result<(), Error> {
     // Full admission authentication has already established this shape. File,
     // generated and private/driver tasks cannot have native retained evidence
-    // in this version; keep their ordinary completion path unchanged.
+    // in this version; keep their completion path unchanged.
     if !supported_shape_read(admission)? {
         return Ok(());
     }
@@ -268,7 +268,7 @@ pub(super) fn check_completion_read(
         .ok_or(Error("CORRUPT_STORE"))?
         .text(Error("CORRUPT_STORE"))?;
     // Without the required capability the original completion grammar/lifecycle
-    // remains exact. Do not probe a new optional evidence lane for each legacy
+    // remains exact. Do not probe a new optional evidence lane for each older
     // receipt while reducing a mapped family. The immutable genesis proof is
     // shared only within this bounded native operation.
     let contracts = invocation_budgets::contracts(c, p)?;

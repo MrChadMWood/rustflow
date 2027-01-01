@@ -1,4 +1,4 @@
-//! Opt-in model for a complete set of required ordinary managed return slots.
+//! Opt-in model for a complete set of required managed return slots.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -181,7 +181,7 @@ impl NamedReturns {
     }
 }
 
-/// The ordinary `ResultBundle` envelope, with an opt-in proposal type so
+/// The `ResultBundle` envelope, with an opt-in proposal type so
 /// existing native routes cannot consume it before their contract join.
 pub type NamedReturnBundle = ResultBundle<NamedReturns>;
 
@@ -202,7 +202,7 @@ impl ResultBundle<NamedReturns> {
         )
     }
 
-    /// Both the ordinary envelope and the pinned complete slot set must match.
+    /// Both the envelope and the pinned complete slot set must match.
     pub fn parse_named(raw: &[u8], contract: &NamedReturnContract) -> Result<Self, Error> {
         let wire = json::parse(raw, WIRE)?;
         fields(&wire, SUCCESS_FIELDS)?;

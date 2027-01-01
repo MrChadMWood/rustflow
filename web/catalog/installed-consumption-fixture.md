@@ -9,7 +9,7 @@ the operator or HTTP server, creates the native capture and acceptance state.
 ## Reproduce offline
 
 Use a clean checkout of the exact artifact cut, the pinned Rust toolchain and
-host linker, cached Cargo registry archives/index, and ordinary GIL-enabled
+host linker, cached Cargo registry archives/index, and standard GIL-enabled
 CPython with venv/pip (the example uses 3.14). `BROWSER_PYTHON` is the absolute
 path to a prepared matching interpreter with Playwright and local Chromium.
 `CATALOG_TOOLS` is the absolute path to this revision's trusted `web/catalog`
@@ -21,7 +21,7 @@ confirm `ip -br link` lists only `lo` and `ip route` is empty. Use a manually
 disconnected host with loopback if that namespace is unavailable; build flags
 and browser request assertions alone are not network isolation.
 
-From the clean build checkout inside this environment, produce the ordinary
+From the clean build checkout inside this environment, produce the
 preview pair and record its SHA-256 at build time. For previously produced
 artifacts, instead obtain the **expected wheel SHA-256** and full commit from
 the trusted local build record; do not take them from the candidate pair.
@@ -117,7 +117,7 @@ previously installed native operator, require the expected binary digest and
 its association to the exact source cut in the trusted controlled build
 record. If that association is unavailable, rebuild from the authenticated
 archive; matching names, version text, or frontend bytes are insufficient.
-For an ordinary export, verify `bin/rflow` with the recorded digest before
+For an export, verify `bin/rflow` with the recorded digest before
 invoking its absolute path as shown in the [operator guide](README.md#export-one-exact-native-consumption-point).
 The helper is only needed for the test below.
 
@@ -204,7 +204,7 @@ manifests with any reported result.
   one root GET per view, and exact generation-local shard/detail GETs.
 
 This proves a local source install and a detached static file deploy on the
-tested host, not a portable binary distribution. The wheel is an ordinary
+tested host, not a portable binary distribution. The wheel is a
 task package; Cargo's workspace path install needs the full source (including
 the embedded frontend) and a compatible toolchain and host. There is no
 supported separately distributed native package with a verified
@@ -244,7 +244,7 @@ identities, not promised reproducible build digests:
 | Artifact | SHA-256 |
 | --- | --- |
 | Source archive | `240750f24b97b3f3aa452f7b808a15f7d7ceabca81d752adc9ad989181d946ed` |
-| Ordinary CPython 3.14 wheel | `5fa9f4bb041e0f962acf6df5cdf28c73b5192da3ba25cae142603188dd66738d` |
+| CPython 3.14 wheel | `5fa9f4bb041e0f962acf6df5cdf28c73b5192da3ba25cae142603188dd66738d` |
 | Installed native operator | `2692cf0ac90ceacc88e70790885a7f1f86c7aa60b5a2c5a7c825bdc0117ae46e` |
 | Native fixture helper | `56efb92ccdc429572cf576a4e82f6452e8d52262b3e71fb0ebffbb211af6dac7` |
 | Detached `static-SHA256SUMS` manifest | `19a518c826c63c1c2f76c4a383d9005ce2d923f0af3cb241a8b72a5204de02b5` |
@@ -263,5 +263,5 @@ observed artifacts (not promised reproducible build digests):
 | Artifact | SHA-256 |
 | --- | --- |
 | Source archive | `f3c931e130ab8b4dbbae0668c9663fbb6cd3e3ab6b5030a2e3d17aa8ba8bb1fc` |
-| Ordinary CPython 3.14 wheel | `cb53d59fd7f25ddeb9b56ed05f3ddc1db9c9aecfe3f61192f827e7513d8c09fb` |
+| CPython 3.14 wheel | `cb53d59fd7f25ddeb9b56ed05f3ddc1db9c9aecfe3f61192f827e7513d8c09fb` |
 | Installed native operator | `18e7555f912f6ec756ff09c9192758f86d5656eae0a436c460bddf02f0a266fc` |

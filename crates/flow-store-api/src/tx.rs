@@ -20,7 +20,7 @@ pub enum StoreError {
     Corrupt(String),
     /// A mutation's expectation did not hold or a key already exists. The
     /// engine only issues mutations it derived from rows loaded under lock,
-    /// so this means a broken lock order or a defect, never ordinary contention.
+    /// so this means a broken lock order or a defect, never contention.
     Conflict(String),
     /// Lock timeout, deadlock or serialization failure. Nothing was written;
     /// the whole command may be run again from `begin`.

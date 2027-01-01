@@ -7,7 +7,7 @@ scope replaces the earlier development requirements.
 
 New behavior goes on the execution-engine path (`flow-engine`, `flow-store-api`
 with the `v2` backends, `flow-artifacts`, `flow-runtime` `exec` and the `engine*`
-and `deployment` modules of `flow-cli`'s `local_preview`). The older route
+and `deployment` modules of `flow-cli`'s `local_preview`). The PreviewStore route
 (`PreviewStore`, the other `flow-store` modules, plans held there by
 `legacy_facets`) is frozen and pending deletion. [AGENTS.md](AGENTS.md#where-new-work-goes)
 lists both.
@@ -48,7 +48,7 @@ strict site build when its optional dependencies are available; see
 [public docs](docs/development/public-docs.md).
 
 Have important persistence, concurrency, recovery and security changes reviewed
-independently. Update owning docs and tests with the implementation. Ordinary
-edits do not require a new qualification framework or bespoke proof artifact.
+independently. Update owning docs and tests with the implementation.
+Edits do not require a new qualification framework or bespoke proof artifact.
 A feature is complete when its stated behavior and acceptance cases have been
 demonstrated, not when a document or test selector exists.

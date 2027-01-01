@@ -1,4 +1,4 @@
-"""Typed configuration uses the unchanged ordinary local request envelope."""
+"""Typed configuration uses the unchanged local request envelope."""
 
 from dataclasses import FrozenInstanceError
 from pathlib import Path

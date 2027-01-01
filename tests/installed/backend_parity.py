@@ -1,4 +1,4 @@
-"""R32-W18: the same ordinary workflows on installed SQLite and PostgreSQL.
+"""R32-W18: the same workflows on installed SQLite and PostgreSQL.
 
 One exact wheel runs each scenario below twice through the public ``rflow``
 CLI: once on a fresh local SQLite database and once on a fresh database of a
@@ -150,7 +150,7 @@ def exhaust():
     raise RetryTask()
 """
 
-# An ordinary body loses its worker after an observable effect. The default
+# A body loses its worker after an observable effect. The default
 # policy holds the attempt; resume must not repeat it.
 HOLD = PRELUDE + """
 
@@ -354,12 +354,12 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 VOLATILE_KEYS = {"eligible_at_ms", "incarnation", "commit", "attempt", "revision",
                  "worker_incarnation", "materialization", "run", "created_at_ms",
                  "accepted_at_ms"}
-# Dispatched-task cancellation outcome of the engine, named as the old route's.
+# Dispatched-task cancellation outcome of the engine, named as the PreviewStore route's.
 DISPOSITION = {"held_for_recovery": "held"}
 
 
 def disposition(ack):
-    """The cancel outcome of an old-route or execution-engine acknowledgement."""
+    """The cancel outcome of a PreviewStore or execution-engine acknowledgement."""
     outcome = ack["disposition"] if "disposition" in ack else ack["outcome"]
     return DISPOSITION.get(outcome, outcome)
 
@@ -609,7 +609,7 @@ def wait_file(path, process):
 
 
 def tasks(report):
-    """Each task's old-route `status`, or its execution-engine `state`."""
+    """Each task's PreviewStore `status`, or its execution-engine `state`."""
     return {name: row["status"] if "status" in row else row["state"]
             for name, row in report["tasks"].items()}
 

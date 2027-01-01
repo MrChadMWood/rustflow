@@ -51,7 +51,7 @@ fn validate_request_composed(
     composed: bool,
 ) -> Result<(), Error> {
     // Admit the original target-inclusive request before cloning a compatibility
-    // view for the ordinary task-intent grammar.
+    // view for the task-intent grammar.
     let bytes = if composed {
         identity::canonical_with_meter(command, profile.limits, charge)?
     } else {
@@ -177,8 +177,8 @@ pub(crate) fn admit_definition_graph<'a>(
     Ok(graph)
 }
 
-/// Complete candidate validation uses the same supported-task predicates as an
-/// ordinary workflow. Structural/aggregate checks precede this shared boundary.
+/// Complete candidate validation uses the same supported-task predicates as a
+/// workflow. Structural/aggregate checks precede this shared boundary.
 pub(crate) fn validate_task_candidate(
     task: &Value,
     profile: &OperationalProfile,
@@ -489,7 +489,7 @@ fn records_inner<'d>(
     )
 }
 
-/// Ordinary archive reconstruction through the common planner. Native callers
+/// Archive reconstruction through the common planner. Native callers
 /// retain their existing units; this entry admits the nested portable work too.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn records_for_archive<'d>(
@@ -616,7 +616,7 @@ fn records_inner_composed<'d>(
         identity::admit_value_copy(&policy_payload, &mut spend)?;
     }
     let expiry = json!({"schema_version":1,"record_type":"policy","record_id":expiry_id,"payload":policy_payload});
-    // Review readiness is not an execution lease. The ordinary expiry policy
+    // Review readiness is not an execution lease. The expiry policy
     // above still binds the current owner and is checked at task permission.
     let readiness = if command["arguments"].get("saved_plan").is_some() {
         let payload = json!({"kind":"SAVED_WORKFLOW_READINESS_V1",
@@ -969,7 +969,7 @@ pub fn frontier_for_with_meter(
         .map(FrontierSummary::into_parts)
 }
 
-/// Crate-internal ordinary static projection over a selection already returned
+/// Crate-internal static projection over a selection already returned
 /// by records_and_selection_with_assignments. Callers retain that Definition and
 /// forward their finite invocation meter. This is not admission/store authority.
 pub(crate) fn frontier_for_selected_with_meter<'a>(
@@ -1396,7 +1396,7 @@ fn frontier_inner<'a>(
         if children.insert(path, Vec::new()).is_some() {
             return Err(Error("INVALID_RECORD"));
         }
-        // Legacy minimal pure-frontier callers omit this field. Explicit null
+        // Older minimal pure-frontier callers omit this field. Explicit null
         // is not omission. Only the selected CommonV2 joins are added here;
         // persisted activation remains a separate native capability check.
         let rule = match task.get("control_rule") {
@@ -1609,7 +1609,7 @@ fn frontier_inner<'a>(
         // Propagate this barrier before inspecting the next rank. Combined-graph
         // admission guarantees template ancestry only points to later ranks, so
         // no fixed-point rescanning or second scheduling engine is needed.
-        // Waiting leaves ordinary producers and unrelated ready tasks runnable.
+        // Waiting leaves producers and unrelated ready tasks runnable.
     }
     let mut ready = Vec::new();
     for &path in children.keys() {

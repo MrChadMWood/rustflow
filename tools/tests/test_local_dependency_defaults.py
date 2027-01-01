@@ -4,7 +4,7 @@ The same declaration on both SDK surfaces: ``rflow.local`` (static
 planning for ``rflow run``) and ``rflow.task``/``DAG`` (authoring). It
 lowers exactly as ``inputs={...}``. On a built ``flow-local``
 (``RUSTFLOW_LOCAL_ENGINE``, or the current debug build), a marker-wired DAG runs on SQLite through ``rflow run``
-(the old ordinary object route) and through the engine (``--slots``), including a
+(the old object route) and through the engine (``--slots``), including a
 tolerant join whose optional marker input receives None.
 """
 

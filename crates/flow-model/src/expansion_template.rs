@@ -22,9 +22,9 @@ pub struct ConstructionDefinitionIdentity {
 }
 
 impl ConstructionDefinitionIdentity {
-    /// Execute the ordinary construction identity encoder/hash/comparison once.
+    /// Execute the construction identity encoder/hash/comparison once.
     /// A mismatch is distinct from an encoder error so the native caller retains
-    /// its CORRUPT_STORE mapping. Small positives keep the ordinary later path.
+    /// its CORRUPT_STORE mapping. Small positives keep the later path.
     pub fn verify(
         owner: &std::sync::Arc<Value>,
         limits: crate::Limits,
@@ -471,7 +471,7 @@ impl AdmittedKeyedTemplate<'_> {
 
     /// Borrow static task data already selected during complete template admission.
     /// Only the exact immutable Definition, path and profile reuse that selection;
-    /// other offers execute ordinary validation under their own current limits.
+    /// other offers execute validation under their own current limits.
     /// This provides no native publication, producer or freshness authority.
     pub fn task_for<'s>(
         &'s self,
@@ -809,7 +809,7 @@ impl KeyedTemplate {
 
     /// Preflight the whole single-template envelope before candidate streaming.
     /// Authored graph validation has already authenticated these counts. Asset
-    /// graph limits remain separate, as in ordinary Definition validation.
+    /// graph limits remain separate, as in Definition validation.
     pub fn task_graph_envelope(
         &self,
         candidates: u64,
@@ -837,8 +837,8 @@ impl KeyedTemplate {
         Ok(TaskGraphEnvelope { tasks, edges })
     }
 
-    /// Shares ordinary asset admission's logical contribution formula. Unlike
-    /// legacy authored validation, expansion counts managed-only declarations
+    /// Shares asset admission's logical contribution formula. Unlike
+    /// older authored validation, expansion counts managed-only declarations
     /// even when the optional asset_graph member is absent.
     /// Fixed asset vertices are shared; each candidate adds its declared reads.
     /// Managed outputs on this template are still rejected at construction.
@@ -953,7 +953,7 @@ impl KeyedTemplate {
             .next()
             .ok_or(Error("INVALID_EXPANSION_KEY"))?;
         let path = format!("{}.__map_{suffix}", self.task_path);
-        // Use ordinary grouped-path identity (including Unicode normalization)
+        // Use grouped-path identity (including Unicode normalization)
         // for collision checks, while retaining the original template prefix.
         let normalized = crate::definition::normalized_task_path(&path, p.limits)?;
         if self.existing_paths.contains(&normalized) {

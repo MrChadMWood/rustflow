@@ -164,7 +164,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
             }
         }
     };
-    // `RETRY_ROUTE_RANGE` held the policy to this old route's bounds.
+    // `RETRY_ROUTE_RANGE` held the policy to this PreviewStore route's bounds.
     let retry = task.retry.as_ref().and_then(TaskRetry::legacy);
     if retry.is_some_and(|policy| {
         !prerequisites.is_empty()

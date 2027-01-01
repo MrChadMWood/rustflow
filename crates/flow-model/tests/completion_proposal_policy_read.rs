@@ -1,4 +1,4 @@
-//! Owned/canonical proposal-policy parity, with explicit legacy error witnesses.
+//! Owned/canonical proposal-policy parity, with explicit older error witnesses.
 use flow_model::{
     Error, Limits, credential_driver, identity,
     json::FieldRead,

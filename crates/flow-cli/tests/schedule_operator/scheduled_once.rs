@@ -1,4 +1,4 @@
-//! Installed once scopes on schedule-admitted ordinary roots (R32-J gap A).
+//! Installed once scopes on schedule-admitted roots (R32-J gap A).
 //!
 //! One loader declares `once` with the `occurrence.period` token. Its
 //! SIGKILLed worker's lease expires and the occurrence stays held; later lost

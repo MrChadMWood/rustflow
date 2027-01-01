@@ -67,7 +67,7 @@ enum Terminal<'a> {
 }
 
 impl AssetGraph {
-    /// Logical graph contribution shared by ordinary admission and expansion
+    /// Logical graph contribution shared by admission and expansion
     /// preflight. Managed declarations are supplied separately from this graph.
     pub(crate) fn logical_size(&self, managed: usize) -> Result<(usize, usize), Error> {
         let nodes = managed

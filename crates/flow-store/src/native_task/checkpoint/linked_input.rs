@@ -1,4 +1,4 @@
-//! Exact parent evidence for an ordinary consumer of one stock capture.
+//! Exact parent evidence for a consumer of one stock capture.
 
 use super::*;
 use flow_model::{

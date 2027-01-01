@@ -1,4 +1,4 @@
-//! Explicit enrollment through the ordinary native workflow dispatcher.
+//! Explicit enrollment through the native workflow dispatcher.
 use super::*;
 
 impl PythonWorkflow<'_, '_> {

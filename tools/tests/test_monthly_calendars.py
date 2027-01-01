@@ -1,4 +1,4 @@
-"""Monthly declarations through the ordinary prepared/native consumer.
+"""Monthly declarations through the prepared/native consumer.
 
 Build the normal CLI first. RUSTFLOW_MONTHLY_FLOW selects its exact executable;
 FLOW_MONTHLY_EVIDENCE_ROOT selects where observations.json is written; fixtures are

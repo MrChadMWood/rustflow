@@ -19,7 +19,7 @@ pub use flow_store::native_task::{
 
 impl PostgresTasks {
     /// Trusted operator command. Records the operator-confirmed result of a
-    /// held ordinary once invocation (an original or its deliberate
+    /// held once invocation (an original or its deliberate
     /// replacement) as its accepted outcome in one transaction, with actor,
     /// reason, original attempt, scopes and a new resolution generation.
     /// Nothing is executed and the once guards stay. Exact replay returns the
@@ -148,7 +148,7 @@ impl PostgresTasks {
         self.inspect(|tx| read_record(tx, &self.deployment, id))
     }
 
-    /// Recorded, not yet used deliberate repeats of ordinary once originals.
+    /// Recorded, not yet used deliberate repeats of once originals.
     /// Each names the derived replacement; listing grants nothing.
     pub fn pending_preview_once_repeats(&self) -> Result<Vec<OnceRecoveryRequest>, Error> {
         self.inspect(|tx| {
@@ -233,7 +233,7 @@ pub(super) fn run_cancelled(tx: &mut impl TransactionSql) -> Result<bool, Error>
         .is_some())
 }
 
-/// Before recording a deliberate repeat of an ordinary once original,
+/// Before recording a deliberate repeat of a once original,
 /// submit its derived gated replacement in the same writer transaction.
 /// Other routes may never name the reserved replacement run. The caller
 /// holds no invocation lock yet; this locks the original first.
@@ -286,9 +286,9 @@ pub(super) fn prepare_replacement(
     Ok(())
 }
 
-/// Accepting a deliberate replacement's success also accepts its ordinary
+/// Accepting a deliberate replacement's success also accepts its
 /// original with the same result, in the same transaction. False means the
-/// fence is not an ordinary once replacement.
+/// fence is not a once replacement.
 pub(super) fn adopt(
     tx: &mut impl TransactionSql,
     authority: &Deployment,
@@ -620,7 +620,7 @@ fn read_record(
 }
 
 /// Restore and integrity check: every reconciliation is a readable record,
-/// every accepted original of a used ordinary repeat adopted its
+/// every accepted original of a used repeat adopted its
 /// replacement's exact result, and every derived replacement was named by
 /// a recorded decision.
 pub(super) fn validate_history(

@@ -20,7 +20,7 @@
 //! or triggers in this source yet: those collections are empty.
 //!
 //! [`sqlite`] and [`postgres`] let the workspace exports read an engine
-//! deployment beside old-route sources: `export-workspace` takes each file in
+//! deployment beside PreviewStore sources: `export-workspace` takes each file in
 //! the format it has, and `export-workspace-postgres` reads the deployment a
 //! profile pins from whichever schema holds it.
 use flow_engine::generation::{Export as GeneratedExport, FlowExports};
@@ -49,7 +49,7 @@ fn deployment_snapshot(store: &mut dyn Sessions) -> Result<Snapshot, flow_model:
 }
 
 /// The workspace source of an execution-engine SQLite deployment, or `None`
-/// when the file has another format (an old-route store, read by its own
+/// when the file has another format (a PreviewStore store, read by its own
 /// reader). The file is identified and read without writing it.
 pub(crate) fn sqlite(
     db: &std::path::Path,
@@ -148,7 +148,7 @@ pub(crate) fn export(
 
 /// Map one deployment snapshot; `backend` is `sqlite` or `postgres`. Every
 /// run is mapped and no task keeps its source text: the workspace exports
-/// that read an engine deployment beside old-route sources apply no flow
+/// that read an engine deployment beside PreviewStore sources apply no flow
 /// override ([`export`] does).
 pub(crate) fn source(
     snapshot: &Snapshot,

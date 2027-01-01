@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Python right-shift control sequences — LF-T011 candidate
+# Python right-shift control sequences
 
 Installed and verified builder/worker SDKs now support finite built-in lists and
 tuples on one side of an OutputRef right-shift:
@@ -16,7 +16,7 @@ first >> (left, right)
 (left, right) >> last
 ```
 
-These expand to ordinary CONTROL edges between individually visible task paths.
+These expand to CONTROL edges between individually visible task paths.
 They do not pass output values, create DATA bindings, merge tasks or create a
 Python scheduler. The native model still owns link, duplicate-edge and cycle
 validation. Duplicate references are not silently deduplicated.
@@ -36,7 +36,7 @@ presence. Only exact built-in list/tuple sequences are expanded. Generators,
 arbitrary iterables, nested sequences and foreign-DAG members reject without
 implicit iteration or flattening. Direct list-to-list operators and group-object
 wiring are not added by this increment. Trusted Python can still mutate its own
-objects; this is ordinary SDK atomicity, not same-user hostile-code isolation.
+objects; this is SDK atomicity, not same-user hostile-code isolation.
 
 ## Unchanged SDK budget and guard factoring
 

@@ -25,7 +25,7 @@ fn text(raw: Option<&[u8]>) -> Result<Option<String>, Error> {
 ///
 /// The complete scope is validated at its ORIGINAL source limits; all scope
 /// projections use those same limits. Current profile limits apply only when
-/// the legacy branch reaches InvocationPolicy parsing. Early true/false never
+/// the older branch reaches InvocationPolicy parsing. Early true/false never
 /// validates that policy or consults the current limits. For source-admitted
 /// canonical structural JSON, the ENTIRE Result<bool, Error> matches the Value
 /// API, including current-policy encoding/shape/semantic/profile errors. Outside

@@ -1,4 +1,4 @@
-//! Ordinary cooperative continuation and its native record.
+//! Cooperative continuation and its native record.
 
 use super::{local_preview as preview, *};
 use flow_model::{Limits, identity::blob_digest, json::validate_canonical};
@@ -118,7 +118,7 @@ pub(super) fn single_binding(
     Ok(Some((id, retained)))
 }
 
-// The ordinary and mapped schema builders share the base SQL. Apply this
+// The task and mapped schema builders share the base SQL. Apply this
 // delta only where the exact reviewed base constraints are still present.
 pub(super) fn schema(mut schema: String) -> Result<String> {
     for (old, new) in [
@@ -139,7 +139,7 @@ pub(super) fn schema(mut schema: String) -> Result<String> {
 }
 
 impl SqliteTaskStore {
-    /// Settle a quiesced ordinary first segment, or acknowledge its exact
+    /// Settle a quiesced first segment, or acknowledge its exact
     /// historical command. The acknowledgement cannot dispatch a successor.
     #[doc(hidden)]
     pub fn defer_ordinary_preview(

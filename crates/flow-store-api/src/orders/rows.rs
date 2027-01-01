@@ -11,8 +11,8 @@ use crate::{CheckResultRow, InvocationState, MaterializationRow};
 
 vocabulary! {
     /// What an accepted success (or an operator mark) established about a
-    /// unit. `Covered`, `Changed` and `Consumed` are reserved for M4-02 and
-    /// M4-03; `Seeded` and `Passed` are written by marks and satisfy any
+    /// unit. `Covered`, `Changed` and `Consumed` are reserved and not yet
+    /// written; `Seeded` and `Passed` are written by marks and satisfy any
     /// requirement.
     OrderFact {
         Changed => "changed",

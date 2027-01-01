@@ -572,7 +572,7 @@ def run_cleanup_case(role, test, case, *, handoff=False, pg=None, withhold_publi
     )
     def probe_task():
         # A separate real task role receives no capability and cannot traverse
-        # the directory. This probe is not the ordinary attempt child.
+        # the directory. This probe is not the attempt child.
         task = (
             "import os,sys; assert os.getresuid() == os.getresgid() == (3,)*3; "
             "assert not os.getgroups(); "

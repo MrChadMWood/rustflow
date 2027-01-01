@@ -378,7 +378,7 @@ def lower_manifest(manifest: dict[str, Any], context: dict[str, Any], *, import_
         for parent in producer.get("after", []):
             graph._edge(parent, producer["path"], "CONTROL", None, None)
     if keyed_expansions is not None:
-        # Resolve only concrete ordinary calls, after all forward references exist.
+        # Resolve only concrete calls, after all forward references exist.
         # Prepare the entire batch before installing even its first declaration.
         declaration, edges = graph._prepare_keyed_expansions(
             keyed_expansions["templates"]

@@ -1,4 +1,4 @@
-"""Body/extent fixture run with the checked-in ordinary _local_object source.
+"""Body/extent fixture run with the checked-in _local_object source.
 
 Run only by the private native test parent. No production worker entry, wire,
 or support for arbitrary pickle data. The fixed digest is a second constraint

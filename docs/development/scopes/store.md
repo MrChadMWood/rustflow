@@ -46,12 +46,12 @@ batch.
 
 A standalone all-required batch of two to four outputs may pin
 one fixed-delay retry at create-only submission. On SQLite the policy is the
-ordinary retry columns, widened by a schema check to exactly this shape
+retry columns, widened by a schema check to exactly this shape
 (`retry_max = 1`, fixed, no predecessors); on PostgreSQL
 `invocation_ordinary_retry` admits it only in the dedicated materialization
 database, with `epoch <= 2`. `record_preview_materialization_staging_retry`
 on the exact live fence of an `in_flight` producer ends that attempt with the
-ordinary retry audit (`preview_retry_failure`/`retry_failed` on SQLite,
+retry audit (`preview_retry_failure`/`retry_failed` on SQLite,
 `retry_scheduled` on PostgreSQL) and leaves the invocation waiting; it changes
 nothing and returns `false` without a policy or with the budget spent, and an
 exact replay is history only. The runner calls it only after an actual CAS
@@ -82,15 +82,15 @@ Focused checks are
 `tests/installed/engine_assets.py` covers multi-asset recording on the
 execution engine on both backends.
 
-### Ordinary run asset outputs (R32-A adjustment 4)
+### Run asset outputs (R32-A adjustment 4)
 
-An ordinary local preview graph (`local-preview-v1`) may contain tasks that
+A local preview graph (`local-preview-v1`) may contain tasks that
 record declared assets. Each such task pins its own `AssetOutputContract`
 (`flow_model::result_bundle`, format `asset-output-contract-v1`) in
 `invocation.required_outputs`, with `output_contract` set to the pin's digest
 and declared writes covering every declared slot. The slots reuse the
 standalone route's binding/coordinate derivation (`PreviewMaterialization::
-ordinary_contract`), bound to the ordinary run. Other tasks keep the graph's
+ordinary_contract`), bound to the run. Other tasks keep the graph's
 shared object-descriptor or local-bytes contract, so no DDL or format change is
 needed; the pin is recognized by its JSON prefix and re-verified (digest, route
 shape, write scope) on every read. Submission (`submit_local_asset_plan`,
@@ -118,7 +118,7 @@ covers the installed journey on both backends.
 
 ### Stock SQLite keyed child admission (R32-S18)
 
-This section describes code of the older route, frozen and pending deletion:
+This section describes code of the PreviewStore route, frozen and pending deletion:
 no command reaches it since `--keyed-child` runs as an
 [engine expansion](../../../crates/flow-engine/ARCHITECTURE.md#expansions-keyed-children).
 
@@ -133,7 +133,7 @@ successful native `Receipt`. It reads only the local CAS artifact referenced by
 that receipt's accepted bundle, outside the writer transaction. The model
 validates and sorts the complete projection by NFC key. The writer rechecks
 authority and either reads an existing seal or inserts the canonical bindings,
-ordinary child invocations and seal in one transaction. Each child depends on
+child invocations and seal in one transaction. Each child depends on
 the original producer and pins its canonical argument row. The bounded batch is
 at most 63 children, with a 1 MiB cap on the input and aggregate canonical
 key/row bytes and a 256-byte key cap; JSON depth and node limits also apply.
@@ -155,8 +155,8 @@ and installs the keyed attachment. Open requires the marked format and its
 matching schema, including before sealing and for a sealed empty result. Preview
 reads, retained link and retry proofs, and native claims also check that the
 marker and attachment agree in their own transactions, so an already-open store
-cannot fall back to the ordinary route when either witness is lost. The
-ordinary preview format is unchanged. This older code does not include
+cannot fall back to the route when either witness is lost. The
+preview format is unchanged. This older code does not include
 selected rerun, inactive restore or PostgreSQL.
 
 ```sh
@@ -175,9 +175,9 @@ window. Registration creates no per-day rows.
 
 Issuing a fetch reservation atomically checks the registered pin, retained
 request, ordered frontier and configured concurrency. It links and acknowledges
-the original native trigger run and submits one ordinary task. Generic trigger
+the original native trigger run and submits one task. Generic trigger
 acceptance and delivery refuse the campaign domain; generic claim cannot claim
-campaign tasks. The successful ordinary acceptance records one local verified
+campaign tasks. The successful acceptance records one local verified
 artifact or exactly one typed completed-empty output. Consuming either always
 names the original immutable stage commit. Only the pinned local snapshot
 reader and content-addressed output route uses `RetrySafe`. A reader that
@@ -255,7 +255,7 @@ nonempty day.
 
 While the campaign's staging window is full (the next stage returns
 `waiting`), and every 512 days, an unrelated `rflow capture record` source in
-the same workspace commits an ordinary native invocation, attempt and
+the same workspace commits a native invocation, attempt and
 acceptance without waiting and without changing the campaign.
 
 ```sh
@@ -360,7 +360,7 @@ contract. Byte verification reads just the selected artifact after exact repair.
 The named-input branch of `PreviewRerun` retains the full canonical named bundle
 and its contract. Reopened linked reads and native claim validate the bundle
 against the original producer outcome, the selected slot and decoder, the
-original failed completion, and the target invocation pins. The ordinary linked
+original failed completion, and the target invocation pins. The linked
 worker stages the verified object as one argument to a scalar task; the target
 has no same-revision producer. Linked ancestry identifies the retained parent's
 slot. The link binds the source backend; PostgreSQL uses its existing
@@ -387,11 +387,11 @@ dependency response.
 The private reader opens a `flow_store::Snapshot` workspace. Its root is an
 accepted publication binding, and every traversed edge is an exact DATA proof
 from the consumer's retained admission and the producer's committed output.
-The stock Linux wheel's ordinary runs and materializations instead use
-`SqliteTaskStore`. An ordinary `rflow run` can supply data across several
-hops, but an asset declaration on the final task still produces an ordinary
+The stock Linux wheel's runs and materializations instead use
+`SqliteTaskStore`. A `rflow run` can supply data across several
+hops, but an asset declaration on the final task still produces a
 task result. Stock `rflow materialize` accepts an exact asset and commit. The
-SQLite and dedicated PostgreSQL three-task shape admits two ordinary scalar tasks linked by
+SQLite and dedicated PostgreSQL three-task shape admits two scalar tasks linked by
 named DATA inputs to a producer of one required asset. It pins the maps in
 the closed materialization DAG and their digests in the native invocations.
 The middle claim requires the first exact scalar acceptance; claim checks both
@@ -411,26 +411,26 @@ receipts have their own exact selectors; ordering and verdicts do not establish
 arbitrary DATA hops. OpenLineage claims and matching artifact references do
 not join those records into a native graph.
 
-The ordinary scalar slot here is the sole return value. Multiple output slots,
+The scalar slot here is the sole return value. Multiple output slots,
 later materializations in a shared workspace, and authoritative historical
 catalog selection require broader acceptance and pinning contracts.
 
 The installed boundary probe checks an engine run's receipt lineage and
 impact in the workspace export (`inputs` and `consumers` relations, read
 model 2.1) against the engine's accepted receipts and DATA edges; the stopped
-browser test follows the same export in the web app. (Its old-route asset
+browser test follows the same export in the web app. (Its PreviewStore asset
 chain retired when declared assets moved to the execution engine.)
 
 ```sh
 python3 -B tests/installed/native_lineage_boundary.py "$INSTALLED_FLOW"
 ```
 
-For ordinary tasks, the stock
+For tasks, the stock
 [ancestry command](../../runbooks/local-ancestry.md#trace-supplied-inputs-of-an-accepted-task)
-uses the existing read-only ordinary snapshot and reconstructs the native
+uses the existing read-only snapshot and reconstructs the native
 admission predecessor from the unique acceptance for the original
 `(run, revision, task)` key. Stock SQLite seals one canonical map for the
-complete eligible ordinary graph during the same transaction as its native
+complete eligible graph during the same transaction as its native
 invocations and optional object plan. Inspection checks the complete retained
 map against invocation digests and predecessor sets; resume also compares
 it to the exact submitted maps. Missing sealed data refuses. No source,
@@ -441,7 +441,7 @@ fresh graph transaction. A replacement leaves it unchanged. The ancestry
 adapter verifies each DATA node's accepted attempt against its retained
 worker registration, bound invocation and admission policy revision; the
 current worker cohort is irrelevant to that proof. For a successful retry,
-the ordinary preview projection checks the existing classified failure and
+the preview projection checks the existing classified failure and
 backoff evidence; ancestry additionally checks the contiguous attempt prefix
 against each original worker and policy. Only the successful receipt supplies
 DATA edges. A configured graph without a sealed map remains unavailable.
@@ -561,11 +561,11 @@ and PostgreSQL.
 
 ### SQLite shared resource admission (R32-S24)
 
-For a native ordinary task requiring exclusion, a trusted submitter uses
+For a native task requiring exclusion, a trusted submitter uses
 `SqliteTaskStore::submit_scoped` to pin its complete `WriteSet` with the
 invocation in one transaction. The resource key is a namespace-local exclusion among
 participating invocations, even across runs. No special maintenance invocation
-or dispatch permission is needed. The ordinary `claim` checks it and creates
+or dispatch permission is needed. The `claim` checks it and creates
 the reservation with the attempt. A compatible claimant finding an overlapping
 reservation gets no claim. A scoped invocation must hold on loss; a normal
 successful `complete_bundle` releases its reservation atomically with the
@@ -575,7 +575,7 @@ receipt and outcome event. Failure or lease expiry alone does not release it.
 store connections and separate workers. The trusted in-process bodies compact
 and load the same disposable SQLite warehouse outside the native transaction.
 The load cannot claim before the compaction's successful acceptance. The
-compaction retains an ordinary `None` result with no asset materialization.
+compaction retains a `None` result with no asset materialization.
 Changing the queued resource declaration conflicts; exact completion replay
 returns the original receipt, while a changed valid outcome under the same
 commit conflicts without changing persisted state.
@@ -595,14 +595,14 @@ compact RustFlow history or claim source checkpoint or asset coverage.
 
 `PostgresTasks::submit_scoped` pins the declared `WriteSet` through existing
 PostgreSQL submission, with the hold-on-loss rule. The declared resource
-decides which participating claims can overlap across runs. Successful ordinary `complete_bundle` accepts the inline result and
+decides which participating claims can overlap across runs. Successful `complete_bundle` accepts the inline result and
 releases its reservation in the same control transaction.
 
 The live fixture uses independent native worker registrations and PostgreSQL
 sessions. The two task bodies run `VACUUM (FULL)` and insert into the same
 disposable warehouse database, outside the control transactions. Ingestion
 remains blocked even after the
-compaction body finishes, until the ordinary null result is accepted.
+compaction body finishes, until the null result is accepted.
 Unrelated scoped work can finish in the meantime. Fresh-session receipt and
 bundle lookup preserve the exact null result with no asset materialization.
 Exact replay preserves the original receipt, while changing the outcome or
@@ -640,7 +640,7 @@ rejects old, missing, disabled, or changed markers. This is not a migration or
 an in-place upgrade; do not provision predecessor binaries or credentials in
 the new database. Attach checks do not fence already attached processes.
 
-Generic native attach, ordinary preview open/inspection, materialization and
+Generic native attach, preview open/inspection, materialization and
 catalog reads, and Unix/TLS native control, claim, acceptance and issuer
 allocation use the common format gate through their existing identity checks.
 Scoped side-table publication/discovery is not native attach and does not
@@ -683,9 +683,9 @@ Development SQLite retains the pin and invocation in one native transaction.
 `submit_local_executable_origin` permits exact replay only, and
 `verify_local_executable_origin` compares the trusted pin and declaration in a
 single read snapshot: absent invocation is distinct from missing/wrong retained
-pin. An ordinary invocation cannot be retrofitted, and ordinary submission
+pin. An invocation cannot be retrofitted, and plain submission
 cannot replay an origin-bound row. Origin-bound rows are not discoverable or
-claimable through ordinary dispatch. The private Linux
+claimable through dispatch. The private Linux
 `claim_local_executable_origin` checks the exact stored pin, empty inputs and
 the singleton revision at the normal attempt insert seam, within the same
 writer transaction as the first claim. Native lease, cancellation and hold
@@ -700,8 +700,8 @@ worker response leaves the attempt unresolved; it does not record a failure
 receipt or authorize another execution.
 `complete_local_executable_attempt`
 can retain an inline scalar or definitive failure through the existing
-acceptance transaction. Exact replay checks only retained metadata. Ordinary
-completion cannot use this fence.
+acceptance transaction. Exact replay checks only retained metadata.
+Completion cannot use this fence.
 
 Restore and activation refuse origin-bound state. Use a fresh stock native SQLite
 database. The [private named executable graph](../named-executable-origin.md)
@@ -721,7 +721,7 @@ independently of the exact proposal. From revision zero, the reader checks
 contiguous accepted coverage (including completed-empty rows), then uses the
 native nonempty history reader to validate and return exact whole batches.
 It refuses a cut above 4,096 revisions, a continuation after 32 nonempty
-batches, and incomplete coverage. A terminal ordinary page alone is not a
+batches, and incomplete coverage. A terminal page alone is not a
 coverage proof.
 
 `read_capture_order_suffix` takes an explicit
@@ -864,7 +864,7 @@ observation must rederive the exact landing and target the stock invocation
 before the existing fenced transaction attaches the canonical reference to the
 accepted row. The original deployment, fence, commit, window, schema,
 materialization/Result, operand digests and lengths are covered by the closure
-commitment. The database also verifies the pinned admission; the ordinary
+commitment. The database also verifies the pinned admission; the
 bundle, receipt, checkpoint, outbox and archive encodings stay the same.
 
 The stopped reader verifies the selected capture and attachment in one
@@ -946,8 +946,8 @@ adjacent source revisions alone do not imply adjacent calendar days.
 commit. Reservation rechecks the accepted empty outcome and verifies that
 the selected singleton is at the next revision and has the expected window.
 An empty poll from another window, a missing poll, and a generic success
-receipt without source acceptance cannot provision the boundary. An ordinary
-initial declaration cannot bypass it, and an ordinary `After` edge cannot
+receipt without source acceptance cannot provision the boundary. An
+initial declaration cannot bypass it, and an `After` edge cannot
 name the empty acceptance as its prior nonempty batch.
 
 Explicit completed-empty evidence satisfies `TaskSuccess`. It does not
@@ -959,7 +959,7 @@ strict `After` edge as nonempty-origin scopes. The scope starts without any
 consumption declarations, so a later edge cannot bootstrap from the empty
 boundary: it needs the immediate nonempty predecessor's accepted confirmation
 in that same scope. A committed destination write, or a confirmation in
-another scope, is not enough. The ordinary `Initial` and `After` recipes keep
+another scope, is not enough. The `Initial` and `After` recipes keep
 their exact v1 encoding; only `AfterCompletedEmpty` retains the extra policy
 and next pin.
 
@@ -972,8 +972,8 @@ This is an explicit source-origin boundary, not dense calendar activation,
 a change to sparse ordering after a nonempty batch, or an installed caller.
 
 Unqualified protected consumption and combined claims cannot reserve in an
-ordered scope. Legacy confirmation-only claims are refused in an ordered
-file because those declarations are unscoped. Ordinary tasks and independently
+ordered scope. Older confirmation-only claims are refused in an ordered
+file because those declarations are unscoped. Tasks and independently
 scoped protected consumption still follow native exclusion.
 Ordered rows are omitted from the unqualified gated worker's candidate route;
 the trusted caller explicitly selects the ordered reservation. No ordered
@@ -1027,7 +1027,7 @@ calendar's `rustflow/dense-calendar-order/v1` digest and is stored with a
 `dense1:` tag of the same width, so a plain `Initial` or `After` declaration,
 a calendar that omits a slot, a grouped load, or a dense recipe in a sparse
 scope is refused with no invocation. Declare every unit with
-`OrderedCaptureBoundary::Dense { calendar, edge }`; the edge is the ordinary
+`OrderedCaptureBoundary::Dense { calendar, edge }`; the edge is the
 strict sparse edge to the previous nonempty batch.
 
 Every submission, recovery match and claim rechecks that edge and
@@ -1073,7 +1073,7 @@ invocation and its recipe in one transaction; exact replay checks both. Before
 any consumption declarations, provisioning takes the existing deployment row
 `FOR UPDATE`. All native consumption submissions, claims, and transfers first
 hold that row `FOR SHARE`, so the fresh existence check after obtaining the
-exclusive lock cannot miss a concurrent consuming declaration. Ordinary work
+exclusive lock cannot miss a concurrent consuming declaration. Work
 does not take the provisioning lock in exclusive mode.
 
 At claim, after the invocation lock and declared write anchors, the native
@@ -1125,14 +1125,14 @@ The [fixed local inbox](../../runbooks/postgres-preview.md#deliver-a-stock-landi
 uses that reservation and confirmation protocol with a reserved destination
 and invocation identity. Its capture reader admits only original stock orders
 receipts and their exact locally verified landing references, or explicit
-empty evidence. The ordinary capture page and shared S3 resolver keep their
+empty evidence. The capture page and shared S3 resolver keep their
 versioned-object contract. The inbox uses a separate local transaction;
 its terminal record cannot satisfy the predecessor until PostgreSQL accepts
 the matching confirmation.
 
 Unqualified ungated/gated consumption refuses the bound scope, including across
-runs; a legacy confirmation-only declaration without a scope cannot claim in an
-ordered database. Ordinary and once-only routes cannot claim ordered rows;
+runs; an older confirmation-only declaration without a scope cannot claim in an
+ordered database. Unprotected and once-only routes cannot claim ordered rows;
 once-only transfer requires both rows to be once-only, which the ordered recipe
 route is not. Both exact non-start and deliberate-repeat decision/use paths
 refuse bound scopes. There is no PostgreSQL combined-consumption reservation
@@ -1203,7 +1203,7 @@ rechecks the empty receipt in its own transaction, requires the successor at
 the next revision and in the declared next window, and then applies the
 predicate. `TaskSuccess` is satisfied by the explicit empty receipt;
 `Materialization` leaves the successor at epoch zero under wait-for-repair.
-Later units use ordinary strict `After` edges and need the previous nonempty
+Later units use strict `After` edges and need the previous nonempty
 unit's native confirmation in the same scope; a committed destination effect
 is not enough. `read_completed_empty_capture` returns the original receipt
 from a passive snapshot only for exact empty evidence. PostgreSQL ordered
@@ -1226,7 +1226,7 @@ RUSTFLOW_TEST_ORDERED_SCRATCH="$private_scratch" \
 It accepts an empty Tuesday, an empty Wednesday, and nonempty Thursday and
 Friday captures. Tuesday's empty receipt, a generic success with Wednesday's
 outcome digest, and Thursday's nonempty acceptance cannot provision the
-boundary, and a nonempty-origin scope cannot start at Wednesday. Ordinary
+boundary, and a nonempty-origin scope cannot start at Wednesday.
 `Initial` and `After` declarations, a swapped predicate, a wrong next window
 and a Thursday-plus-Friday strict load are refused with no invocation.
 Through a separate connection and worker, the materialization and
@@ -1260,12 +1260,12 @@ entire stage on any error. The transport and sink must bound their blocking I/O.
 This does not choose storage or credentials from task data, seal or publish
 files, accept inputs, add an upload adapter, or enable installed shared storage.
 
-For an ordinary PostgreSQL graph backed by shared storage,
+For a PostgreSQL graph backed by shared storage,
 `PostgresTasks::submit_shared_object_plan` commits the graph and canonical
 `ObjectPlan` together. `verify_shared_object_plan` compares the retained graph
 and codec pins in an active snapshot without opening payloads. Mapped task
 returns require a versioned S3 reference, the retained byte limit, and trusted
-verification through `complete_s3_bundle`; other ordinary returns in the same
+verification through `complete_s3_bundle`; other returns in the same
 graph stay inline. Fresh acceptance rechecks the pinned shape under the native
 fence. Exact replay and passive inspection use retained metadata, not S3 reads
 or decoders. Private CAS, retry, restore, and linked rerun are not
@@ -1384,7 +1384,7 @@ schedule must have one successfully accepted capture or an exact terminal
 pre-admission cancellation. Accepted history joins the
 retained occurrence and declaration to the receipt's original incarnation,
 the source checkpoint at that occurrence, and the exact batch bundle or
-empty outcome. Ordinary trigger history is copied with the same logical
+empty outcome. Trigger history is copied with the same logical
 identities. A cancelled typed registration must have exactly one original
 evaluation and one request linked to its disposition, the matching catalog
 cut and schedule pin, and no logical run, admission or invocation. It has
@@ -1563,7 +1563,7 @@ SQLite and PostgreSQL provide trusted `submit_once` and `claim_once` to apply th
 prebound scoped invocations. Native admission inserts structured guards
 owned by the original attempt in the same transaction as the reservation.
 Every native scoped claim checks overlap with retained guards, including
-ordinary and operation-scoped work; the exception for transferring a hold
+unscoped and operation-scoped work; the exception for transferring a hold
 does not waive this check. Whole-asset and slice identities can conflict
 even when their digests differ. PostgreSQL checks overlap after acquiring the
 ordered per-asset write anchors, so the check sees guards committed by a claim
@@ -1573,7 +1573,7 @@ Successful completion and assessed release can remove exclusion without
 removing guards. Inactive restore validates guards and their original
 declarations; fresh activation does not rekey them. The route requires a
 trusted submitter to bind the complete stable write set. It does not infer
-once-only history from earlier ordinary work, and adds no public planner,
+once-only history from earlier work, and adds no public planner,
 worker discovery, or override route.
 
 #### Declared once-only scopes on the execution engine
@@ -1598,13 +1598,13 @@ engine conformance suite (`conformance/protected.rs`) runs every case on
 memory, SQLite and PostgreSQL; `tests/installed/engine_once.py` is the
 installed journey on SQLite and PostgreSQL.
 
-The old ordinary SQLite once route (`submit_local_preview_once_plan`,
+The old SQLite once route (`submit_local_preview_once_plan`,
 `preview_once::ready`, `reconcile-once`, `repeat-once`) is frozen; only plans
 with another legacy facet, and the scheduled roots below, still reach it.
 
-##### Once scopes on a schedule-admitted ordinary root
+##### Once scopes on a schedule-admitted root
 
-A schedule admits its ordinary root as a `trigger-run-v1:` invocation before
+A schedule admits its root as a `trigger-run-v1:` invocation before
 any owner resolves the plan, so the once declaration is bound afterwards
 (`scheduled_once.rs`). `bind_scheduled_once` checks that the invocation is
 a daily-schedule admission (`trigger_logical_run` joined to
@@ -1624,7 +1624,7 @@ invocation's state (running, held, released without repeat, accepted) for the
 CLI's precise refusal codes. Schedule order (`settled`) also treats a hold
 whose exclusion was released without repeat (`hold_release`) as settled, so
 the next occurrence can be admitted; the guard remains. Restore validation
-accepts a bound root's asset-only scopes on an ordinary schedule.
+accepts a bound root's asset-only scopes on a schedule.
 
 The CLI checks `scheduled_once_scope` before `wake-once` and `backfill-launch`
 admit a request (`refuse_retained_once`). Admission itself does not reserve
@@ -1639,13 +1639,13 @@ accepts as cancelled before dispatch. A cancelled root with the same blocker
 is an exact replay. `scheduled_root_cancelled` is the passive read used by
 `resolve-task`. No format change.
 
-Resolution reuses the ordinary once records. `reconcile_preview_once`
+Resolution reuses the once records. `reconcile_preview_once`
 accepts a scheduled original or its replacement in a non-preview namespace. A
 deliberate repeat must name `scheduled_replacement_id` (`trigger-repeat-v1:`
 followed by the original run digest, same revision and task).
 `prepare_replacement` submits it, and `adopt` and
-`validate_history` derive the original run from the replacement. Ordinary
-submission refuses both reserved replacement runs. The catalog read counts an
+`validate_history` derive the original run from the replacement.
+Submission refuses both reserved replacement runs. The catalog read counts an
 adopted original's resolution once (`once_recovery_use`).
 
 ##### Attempt lifecycle records (format 102)
@@ -1662,12 +1662,12 @@ transaction that ends the attempt (`native_task/lifecycle.rs`,
 `lifecycle_snapshot` reads cover it. The contract is in
 `docs/formats/attempt-lifecycle.md`.
 
-##### Manual resolution of a held ordinary once task
+##### Manual resolution of a held once task
 
 Format 101 adds `once_reconciliation` (`preview_once.sql`,
 `preview_once/resolution.rs`). `reconcile_preview_once` records an
 operator-confirmed scalar result (`null`, boolean or integer) for the exact
-held attempt and hold generation of an unresolved or cancelled ordinary once
+held attempt and hold generation of an unresolved or cancelled once
 invocation: one transaction inserts an `accepted` row whose commit is derived
 from the namespace, attempt and new resolution generation, marks the
 invocation succeeded, and writes the audited record (actor, reason, hold
@@ -1679,7 +1679,7 @@ rejected.
 A deliberate repeat on this route must name the derived replacement
 `(local-preview-repeat-v1, REVISION, TASK)`; `record_once_recovery` submits it
 (`prepare_replacement`) with the original's definition, inputs, output
-contract and write set and no predecessors. Ordinary submission refuses that
+contract and write set and no predecessors. Submission refuses that
 run. `rflow resume` calls `pending_preview_once_repeats`, reserves each
 unused decision (`reserve_once_recovery`), requires a fresh
 `authorize_gated_dispatch` grant, runs the original's body with
@@ -1697,7 +1697,7 @@ check now also requires that table). `PostgresTasks::reconcile_preview_once`,
 `lookup_once_reconciliation`, `pending_preview_once_repeats` and
 `preview_once_replacement_inputs` use the same requests, commit and audit
 digests and denials. `record_once_recovery` submits the derived replacement
-(`prepare_replacement`, through `submit_bound_any`; ordinary
+(`prepare_replacement`, through `submit_bound_any`;
 submission refuses the replacement run) and refuses it under a run-wide
 cancellation; a replacement whose run is cancelled is never reserved. Run-wide
 cancellation refuses while a replacement exists, as on SQLite. The successful
@@ -1705,7 +1705,7 @@ replacement's acceptance (`checkpoint::decide`) adopts it in the same
 transaction. The expired sweep may hold a lost replacement, and a reconciled
 replacement hold also adopts into the original. Hold inspection reports an
 adopted original as complete; release history counts an adopted acceptance
-once. The local preview snapshot and ordinary input reads ignore the
+once. The local preview snapshot and input reads ignore the
 replacement run. Restore validation (`preview_once::validate_history`) checks
 every record, adoption, derived replacement and resolution generation.
 `rflow resume --postgres` runs pending replacements through a writable
@@ -1730,7 +1730,7 @@ against one active-incarnation snapshot after restart. It returns false for a
 miss or another route and rejects changed pins on the gated once route. It
 does not reconstruct input bytes or report readiness. Required predecessor
 acceptance is checked under the existing native reservation transaction;
-neither ordinary readiness nor capture-recipe discovery exposes the task.
+neither plain readiness nor capture-recipe discovery exposes the task.
 On both stores, trusted `ready_gated_once` uses a separate partial index to scan
 bounded invocation pages in an active deployment snapshot. PostgreSQL reads
 the page in a read-only transaction without taking a deployment row lock.
@@ -1782,7 +1782,7 @@ or different deployment and a native refusal are `DELIBERATE_REPEAT_DENIED`
 with no record. A failure after the store accepted the request is
 `DELIBERATE_REPEAT_UNKNOWN_CHECK_HISTORY`; read `once-recovery` before acting.
 Recording neither releases exclusion nor reserves or dispatches the
-replacement; only one explicit `run_once_replacement` spends it. The ordinary
+replacement; only one explicit `run_once_replacement` spends it. The
 declared once route (`@task(once=...)`) submits no replacement invocation, so
 the command refuses there.
 
@@ -1810,7 +1810,7 @@ authorized gated routes through the trusted `run_gated_once` and
   reopen, a peer connection, or a hard PostgreSQL restart. Cancellation keeps
   the hold.
 - New run or backfill on a held scope (R32-P30): fresh once-only, gated, whole-asset,
-  ordinary scoped, and new operation-key runs over the scope stay blocked,
+  scoped, and new operation-key runs over the scope stay blocked,
   including runs with edited definitions. A sibling partition and a task
   without writes complete.
 - Completed scope requested again (R32-P31/W19): non-empty and empty successful
@@ -1879,8 +1879,8 @@ B1 alone under a new operation, and the original operation over B2 alone.
 
 - B1 held: after possible dispatch, the lease lapses and the hold has reason
   `PriorDispatchUnresolved`. Every candidate is refused through
-  `claim_protected`, ordinary `claim`, and the trusted `run_ordinary` seam,
-  whose body must not run. Ordinary discovery does not offer them. The model's
+  `claim_protected`, plain `claim`, and the trusted `run_ordinary` seam,
+  whose body must not run. Discovery does not offer them. The model's
   `repeat_conflict` names the retained application key, or the operation key
   for the original operation. Refusal continues after SQLite reopen, from a
   PostgreSQL peer connection, and after a hard PostgreSQL restart. Cancellation keeps the
@@ -1981,7 +1981,7 @@ is unchanged.
 SQLite trusted planners can pin a non-subsettable materialization contract and
 protected operation/application keys together with
 `submit_protected_materialized_outputs`. The admission write set must match the
-whole-asset scopes derived from every required slot. Ordinary claims cannot
+whole-asset scopes derived from every required slot. Claims cannot
 take this route. Successful acceptance requires all exact artifact outputs;
 uncertainty holds the complete write set. A valid whole-hold stop assessment
 can release exclusion, not the original protected repeat keys. This is not the
@@ -2000,8 +2000,8 @@ outcome. The existing consumption-only route is unchanged.
 
 Trusted `submit_planned_combined_consumption` can stage these pins atomically
 with the exact capture recipe, required-success predecessors, and full scope
-declaration. Exact replay preserves the same staged invocation. No ordinary or
-legacy protected readiness scan or claim can take it. Trusted
+declaration. Exact replay preserves the same staged invocation. No unprotected or
+older protected readiness scan or claim can take it. Trusted
 `reserve_combined_consumption` matches the exact capture recipe, combined
 contract, and full scopes; it rechecks retained pins, predecessor success,
 pending inputs and protected keys under the native transaction. A committed
@@ -2015,7 +2015,7 @@ and release of the complete write set. Exact replay checks both halves and
 does not repeat external verification. Inactive restore validates staged and
 accepted pins and both evidence halves from retained metadata without calling
 the destination or reading artifacts. There is no general worker wiring for
-this route; legacy reconciliation and replacement are not enabled.
+this route; older reconciliation and replacement are not enabled.
 
 Trusted `inspect_combined_consumption_hold` reads the exact unresolved attempt,
 full scopes, original destination intent, required output contract and retained
@@ -2035,7 +2035,7 @@ destination binding. A recipe is neither admission nor a dispatch grant.
 `ready_planned_gated` uses a separate SQLite partial index to page ready
 invocations that have a recipe. Predecessor and replacement checks filter each
 bounded page; filtered candidates still count toward its continuation. The
-query never reserves work and does not change ordinary readiness.
+query never reserves work and does not change readiness.
 
 `submit_gated_consumption` pins the route at native submission in SQLite and
 PostgreSQL. An otherwise identical ungated submission conflicts. Only
@@ -2072,7 +2072,7 @@ release. The trusted `dispatch_non_start_replacement` route prepares the exact
 inputs and passes the resulting intent and full write set to the native claim.
 A mismatch does not consume the decision. A lost claim or authorization response
 never triggers a destination call. The replacement still needs a fresh,
-acknowledged dispatch grant. Ordinary dispatch does not select this claim path,
+acknowledged dispatch grant. Dispatch does not select this claim path,
 and no CLI/SDK mutation exposes it.
 
 ### Reconciled consumption history
@@ -2101,7 +2101,7 @@ replacement but does not report that it can currently claim or dispatch.
 Continue with `next` even when a full page reports no holds: active reservations
 can fill the scan. A missing point record has `found: false`. Each command reads
 one snapshot; a generation cursor is not an event watermark. Reads can use an
-inactive restored database. No legacy workspace discovery, destination calls or
+inactive restored database. No older workspace discovery, destination calls or
 operator mutations are performed. The commands expose stable identifiers and
 digests, not raw evidence.
 
@@ -2123,7 +2123,7 @@ syntax applies to `hold`, `release`, and `reconciliation`.
 
 `lookup_consumption_reconciliation(id)` reads the audited decision for an exact
 invocation, including its original attempt, hold, intent, actor and reason,
-accepting authority, confirmation and resolution generation. Ordinary completion
+accepting authority, confirmation and resolution generation. Completion
 and assessed exclusion release are separate records. A matching reader can query
 an inactive restore and a newly attached reader can query after activation;
 the historical authority does not change. This read neither verifies destination
@@ -2166,7 +2166,7 @@ original attempt identity and protected repeat keys are retained.
 
 Only an exact operator command under the same active authority replays the
 decision without verification. Worker completion cannot replay this audit;
-ordinary receipt lookup can still read the historical result. Inactive restore
+receipt lookup can still read the historical result. Inactive restore
 validates the audit, references, generation allocation and authority window;
 an assessed release and reconciliation cannot both resolve the same hold.
 
@@ -2558,7 +2558,7 @@ binding, intent and changed-row proof. A destination receipt, unresolved hold,
 or passive predecessor plan alone cannot satisfy the gate. The writer compares
 the original receipt bytes with the native confirmation when opening the
 target and again in the destination write transaction, and leaves the
-original receipt untouched. Manually provisioned legacy pairs still require
+original receipt untouched. Manually provisioned older pairs still require
 the reconciliation audit. This remains a fixed two-operation contract.
 
 The fixture discards the provision response and recovers its report with the
@@ -2761,7 +2761,7 @@ operator. The `local_merge_binding` fixture uses three original daily
 evaluations and three one-day backfill selections to capture an initial V1
 landing, a V2 completed-empty window, and a later V2 landing. Evaluation and
 selection run with the raw export offline and leave the request unadmitted
-and the source checkpoint unchanged. Each selected launch uses the ordinary
+and the source checkpoint unchanged. Each selected launch uses the
 schedule queue and stores one accepted attempt. `backfill-inspect` returns
 each original receipt after the raw exports are removed. The sidecar consumes
 the exact retained landing references from the CAS.
@@ -2802,7 +2802,7 @@ settles that attempt and the successor can then run.
 While the predecessor is held, two stock `schedule launch-task` processes
 claim the same admitted independent daily root. One executes the body and
 returns `False`; the other cannot claim. The caller discards the winner's
-reply after the ordinary acceptance, and `schedule resolve-task` recovers
+reply after the acceptance, and `schedule resolve-task` recovers
 the original receipt. This is a real post-destination-commit process kill
 for the sensor and a deliberately discarded reply for the daily root.
 It exercises mapped processes on one Linux SQLite workspace; it does not
@@ -2841,26 +2841,26 @@ per-trigger locking and stable keyset discovery. See the
 [PostgreSQL verification notes](../native-task-postgres.md); the page token
 is not a committed delivery watermark. Cursor acceptance itself does not
 publish catalog changes, create runs, or acknowledge delivery. Catalog-dependent
-dispatch needs its own protocol boundary; no legacy route is activated.
+dispatch needs its own protocol boundary; no PreviewStore route is activated.
 
 The SQLite `resumed_evaluator_keeps_pending_request_and_source_progress_independent`
-journey exercises the native restart/rescan slice of **R32-E**. An ordinary
+journey exercises the native restart/rescan slice of **R32-E**. A
 task evaluates one finite input and records a successful receipt; a separate
 trigger command accepts its request. After reopening without a dispatch hint,
-another ordinary evaluation resumes from the stored cursor. It accepts a
+another evaluation resumes from the stored cursor. It accepts a
 request-free poll at the next revision without changing the cursor bytes or
 clearing the pending request. A source capture under the same key still becomes
 ready and advances its own checkpoint. After another reopen, exact evaluation
 replays return their original revisions; changed content conflicts and a new ID
 at an old revision is stale. A fresh pending scan delivers the original intent
-to one ordinary catalog-pinned root, still discoverable and claimable after
+to one catalog-pinned root, still discoverable and claimable after
 delivery is acknowledged and the database is reopened.
 
 ```sh
 cargo test --offline --locked -j 1 -p flow-store --lib resumed_evaluator_keeps_pending_request_and_source_progress_independent
 ```
 
-The evaluator is trusted in-process fixture code. The ordinary receipt does
+The evaluator is trusted in-process fixture code. The receipt does
 not authorize or atomically publish the evaluation; the fixture calls the
 existing native acceptance API separately. This tests closing and reopening
 SQLite, not abrupt process loss, scheduled wakes, or an installed sensor
@@ -2870,7 +2870,7 @@ or consumer confirmation, PostgreSQL, backfills, or admission fairness.
 ### Native request delivery
 
 `pending_trigger_requests(limit)` returns a bounded page of
-unacknowledged ordinary intents, even when their logical run already exists.
+unacknowledged intents, even when their logical run already exists.
 Before applying the limit, it excludes schedule-marked keys or payloads and
 all intents under a registered schedule trigger, as generic delivery does.
 Those intents remain visible through retained evaluation lookup and history
@@ -2901,7 +2901,7 @@ evaluations reusing the same intent do not requeue acknowledged delivery.
 The native SQLite journey
 `catalog_trigger_recovers_after_accept_and_run_commit_without_reply` exercises
 the bounded native **R32-E/P10/P11 and S14 replay/conflict** paths. One
-ordinary evaluator claims a task over a fixed two-item input and returns
+evaluator claims a task over a fixed two-item input and returns
 structured JSON through the local CAS `ResultBundle` artifact path. The native
 sensor fixture accepts the evaluator receipt, next cursor and requests in one
 transaction. After reply loss, a read-only connection checks the original
@@ -2921,7 +2921,7 @@ first root. After its connection closes, the second consumer receives no
 request key, wake hint or scan token; it discovers only the remaining pending
 request. After the second exit, recovery finds the original run before
 replaying creation, then uses the same catalog planning, acknowledgement,
-ordinary claim and inline completion path as for the first root.
+claim and inline completion path as for the first root.
 
 Reopen preserves the evaluator result, cursor revision and bytes, both
 request payloads and both task receipts. Exact evaluation and task completion
@@ -2929,7 +2929,7 @@ replay return the original replies. A different valid catalog payload with
 the same request key conflicts on evaluation replay, on a new evaluation at
 the live revision, and on run creation. Neither request is queued again and
 neither root can claim again. The database retains one trigger evaluation,
-two logical runs and exactly three ordinary attempts and acceptances (the
+two logical runs and exactly three attempts and acceptances (the
 evaluator and two roots).
 
 ```sh
@@ -2979,14 +2979,14 @@ sensor trigger cannot be switched to schedule delivery, even before its first
 logical run is created. Each request must name a cut already published by the
 trusted fixture.
 
-The ordinary receipt, outbox event and lifecycle, and the trigger evaluation,
+The receipt, outbox event and lifecycle, and the trigger evaluation,
 cursor and ordered request intents commit together. Trigger acceptance uses the
 same cursor and request-key checks as the detached command. An immutable row
 keys the acceptance by `(trigger_key, evaluation_id)` and uniquely joins the
 evaluator commit to the original input commitment and the exact ordered
 evaluation. The artifact reference remains in the native canonical bundle.
-An identical but previously unbound evaluation cannot be adopted. Ordinary
-success on the evaluator output pin cannot omit the attachment in format 77.
+An identical but previously unbound evaluation cannot be adopted.
+Success on the evaluator output pin cannot omit the attachment in format 77.
 
 Metadata-only replay compares the full original fenced command, canonical
 bundle, invocation/origin and retained binding, including the historical
@@ -3001,14 +3001,14 @@ requests with no new evaluator attempt. Two independent writers using the
 same original cursor can commit only one occurrence. The checked consumer
 handoff is
 `pending_trigger_requests` → `create_or_get_trigger_run` →
-`plan_catalog_trigger_task` → `acknowledge_trigger_request` → ordinary work.
+`plan_catalog_trigger_task` → `acknowledge_trigger_request` → work.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store --lib native_task::trigger:: -- --test-threads=1
 ```
 
 The Linux format-77 suite also has a private checked selection handoff. The
-fixture plays the deployed ordinary plan resolver: it supplies the exact native
+fixture plays the deployed plan resolver: it supplies the exact native
 invocation ID and installed-definition pin, deployment, trigger, occurrence,
 and full prior cursor. The same owner supplies a named ordered observation
 feed with one to eight nonoverlapping half-open offset windows and an exact
@@ -3073,7 +3073,7 @@ this interface in one process. Generation 1 is accepted at revision 0.
 Generation 2's live fence and still-current revision-1 cursor do not authorize
 a write after revocation, including after SQLite reopen. Generation 3 uses a
 replacement evaluator definition at that same cursor and occurrence. Its
-published-but-unapproved request and an ordinary completion without the
+published-but-unapproved request and a completion without the
 attachment are refused; the checked request advances to revision 2 and adds
 exactly one intent and outbox event. The old receipt resolves with the original
 generation after removal of its result object. A substituted generation
@@ -3086,7 +3086,7 @@ authority publication, startup fencing or a production feed. No installed,
 public, multi-owner, restore, or PostgreSQL sensor acceptance is enabled.
 
 These delivery primitives do not run a sensor or dispatcher, establish execution
-or external-effect success, or implement reset or retention. They do not activate the legacy
+or external-effect success, or implement reset or retention. They do not activate the older
 workspace route. PostgreSQL locks only the individual intent for creation and
 acknowledgement; a separate statement reads the run after that lock is acquired.
 
@@ -3095,7 +3095,7 @@ acknowledgement; a separate statement reads the run after that lock is acquired.
 An opt-in `TriggerRequest::for_catalog_task` pins one immutable `CatalogTaskCut`.
 Trusted catalog publishers use `publish_catalog_task_cut` to retain the exact
 task, definition, static input and output-contract pins. `plan_catalog_trigger_task`
-on both backends verifies the accepted payload and run binding and inserts one ordinary
+on both backends verifies the accepted payload and run binding and inserts one
 root invocation from those pins, with conservative hold-on-loss. There is no
 selection of a newer cut if the required cut is missing, and acknowledgement
 does not clear the pending request before the matching invocation exists. Exact
@@ -3179,7 +3179,7 @@ together with a `ProtectedConsumptionIntent` and `ProtectedAdmission`
 gets only the allowed request envelope. After loss of the logical-run reply,
 neither a projected catalog cut nor a logical run is enough: the checker
 requires the exact invocation inserted by the native catalog root lane.
-The test deliberately inserts the ordinary root to prove that it is not a
+The test deliberately inserts the root to prove that it is not a
 protected declaration. It does not claim or acknowledge that root.
 
 On a fresh read-only connection, the checker verifies fenced sensor
@@ -3193,15 +3193,15 @@ really links the same deduplicated request and root but cannot stand in for
 the fenced evaluation.
 
 The result is an admission **prerequisite**, not protected execution identity.
-The admitted ordinary row matches both catalog pins, but native
+The admitted row matches both catalog pins, but native
 `recover_planned_gated_consumption` finds no gated declaration on that ID.
 Both plain submission and planned gated submission still refuse the reserved
-run ID; the latter refuses before and after the ordinary row exists. No
+run ID; the latter refuses before and after the row exists. No
 second run is staged. There is no attempt, reservation, hold, reconciliation
 or consumption receipt, and the trigger delivery and capture backlog stay
 pending.
 
-An ordinary row cannot be promoted by matching digests or by attaching a
+A row cannot be promoted by matching digests or by attaching a
 declaration after the root becomes ready. This lookalike remains a refusal
 case alongside the separate private admission below.
 
@@ -3218,8 +3218,8 @@ catalog-cut envelope, with a reserved request key that commits to the
 original deployment, occurrence, cut, exact recipe, protected intent,
 application binding and declared write set. The trusted owner provisions
 these operands before evaluation; the evaluator can only return the allowed
-key and cut. The key authenticates nobody. Detached or unissued acceptance and ordinary
-run creation, planning and ACK refuse the private request. Ordinary pending
+key and cut. The key authenticates nobody. Detached or unissued acceptance and unprotected
+run creation, planning and ACK refuse the private request. Pending
 discovery excludes it; historical discovery still lists it.
 
 After verifying the owner's exact recipe outside SQL, one active SQLite
@@ -3239,7 +3239,7 @@ original root and recovers the original recipe (source `orders`, cut 2,
 one exact materialization; head is 3). A same-byte correction, an
 equal-selection alternate recipe, another destination incarnation, and
 another write set refuse before admission; gated recovery also refuses a
-different operation, scope or writes. No ordinary claim, protected
+different operation, scope or writes. No claim, protected
 reservation, dispatch, destination application or consumption follows.
 
 No schema or stock format changes. Durable authenticated provisioning,
@@ -3260,7 +3260,7 @@ recipe against the trusted operation, target scope and writes, and verifies
 the original capture artifact. The same native command port used by
 `dispatch_gated` refuses a same-byte correction, another target
 incarnation, another operation and different writes before creating any
-reservation. Ordinary and ungated consumption claims cannot take the root.
+reservation. Unprotected and ungated consumption claims cannot take the root.
 
 A registered worker then gets one epoch-one reservation and one fresh
 dispatch authorization on that exact root. Another worker cannot authorize
@@ -3394,8 +3394,8 @@ shared exact-version predicate reads the named evaluation's canonical
 native accepted bundle and checked output pin; an accepted evaluator task,
 equal artifact bytes or a verdict for another version is not a PASS for
 this slot. The evaluation can come from retained capture history; the
-ordinary exact-check submission port still requires a same-run/revision
-predecessor and ordinary work has no default check gate.
+exact-check submission port still requires a same-run/revision
+predecessor and unprotected work has no default check gate.
 
 For a standalone native evaluator and passive point read, see the
 [owner-pinned local text check](../local-exact-text-check.md).
@@ -3644,7 +3644,7 @@ Cut publication is a metadata-only operation. This bounded slice
 does not implement projection rebuilding, semantic output or resource
 admission, dynamic graphs, or catalog mutation in the evaluator transaction.
 
-In native SQLite, an ordinary evaluation can be accepted before its requested
+In native SQLite, an evaluation can be accepted before its requested
 cut reaches the projection. A pending scan and `lookup_trigger_run` still
 recover the original intent and run after reopen. For that validated run,
 `plan_catalog_trigger_task` returning `None` means the requested digest (from
@@ -3666,7 +3666,7 @@ The native `accepted_request_waits_for_exact_catalog_projection_across_reopen`
 test exercises the bounded SQLite **R32-P12** path: an accepted request waits
 across reopen while a newer evaluation and same-task catalog fact are present,
 then its exact projection enables one root on the original run. An unrelated
-ordinary invocation can still be claimed during the wait. The
+invocation can still be claimed during the wait. The
 `lagging_projection_catch_up_races_planners_of_the_original_run` test races two
 dispatchers planning the original run on separate connections against the
 trusted catch-up writer while a newer same-task cut is already published. Each
@@ -3695,7 +3695,7 @@ advance it. SQLite serializes acceptance with `BEGIN IMMEDIATE` and compares
 the head revision (and, for a stock sensor, the full original cursor) inside
 that transaction; PostgreSQL locks the trigger head row. The stock-format
 `stock_sensor_evaluations_of_one_cursor_revision_have_one_winner` test races two
-fenced ordinary evaluators per round, on separate connections, with a third
+fenced evaluators per round, on separate connections, with a third
 connection holding the write lock until both have verified their results.
 Each round admits one winner: its cursor, catalog cut, intent, sensor binding,
 receipt and outbox event commit together and plan one logical run. The loser is
@@ -3735,7 +3735,7 @@ SQLite serializes against the native writer. The [Linux SQLite audit endpoint](r
 uses a separate operator grant. Recording never reserves a replacement.
 
 The trusted `reserve_deliberate_repeat_exact` command is separate from
-recording and from ordinary claims. It rechecks the live hold and prepared
+recording and from claims. It rechecks the live hold and prepared
 replacement pins, and atomically links one use to a fresh reserved attempt and
 write generation. It transfers native exclusion without moving repeat keys or
 altering the original outcome. Reconciliation winning first makes the audit
@@ -3743,7 +3743,7 @@ unusable; a committed transfer closes reconciliation against the old hold.
 Neither loss nor restore refunds a use. A reservation still requires a fresh
 acknowledged dispatch grant. PostgreSQL locks worker authority,
 both ordered invocation rows, write anchors, and then the consumption progress
-scope. Ordinary claims never spend the audit. Within the runtime, only the
+scope. Claims never spend the audit. Within the runtime, only the
 separate trusted deliberate-repeat route uses this reservation port.
 
 Use `rflow recovery deliberate-repeat NATIVE_DB RUN REVISION TASK --json` to

@@ -40,7 +40,7 @@ impl<'a> Scalar<'a> {
     }
 
     fn text(self) -> Result<Option<Cow<'a, str>>, Error> {
-        // Borrow legacy Value strings; decode only raw scalar text, never a
+        // Borrow older Value strings; decode only raw scalar text, never a
         // candidate container. This is not a general-purpose JSON view.
         match self {
             Self::Value(raw) => Ok(raw.and_then(Value::as_str).map(Cow::Borrowed)),
@@ -145,9 +145,9 @@ pub(super) fn validate(
 
 /// Parse only the portable recovery bit, through the SAME policy validator used
 /// by InvocationPolicy::parse. No native clock, recovery or execution authority.
-/// None is an absent indexed input, not a fabricated null candidate. The legacy
+/// None is an absent indexed input, not a fabricated null candidate. The older
 /// immutable-index Null encoding gate still runs at current limits in that case.
-/// On source-canonical structural inputs, preserves the entire legacy Result,
+/// On source-canonical structural inputs, preserves the entire older Result,
 /// including current-limit encoder errors. Invalid encoding outside that domain
 /// need not have Value-encoder error-category parity. Errors propagate unchanged.
 pub fn policy_permits_recovery_canonical(

@@ -359,7 +359,7 @@ pub(in crate::workspace) fn publication_predecessor(
 
 impl Store<'_> {
     /// Record explicit service evidence in a workspace whose task admission is
-    /// still held. Unlike ordinary Store::open, this does not require completion;
+    /// still held. Unlike Store::open, this does not require completion;
     /// unlike execution recovery, it returns no Store or renewed run segment.
     pub fn reconcile_external_effect_at(
         path: &Path,
@@ -417,7 +417,7 @@ impl Store<'_> {
         let current = if enabled(&connection, profile)? {
             acquire_observer(&root, &owner, &mut connection, profile, &view)?
         } else {
-            // Preserve legacy effects:1 semantics. This generic acquisition is
+            // Preserve older effects:1 semantics. This generic acquisition is
             // deliberately not eligible for the new retained-publication lane.
             acquire_generation(&root, &owner, &mut connection, profile)?
         };

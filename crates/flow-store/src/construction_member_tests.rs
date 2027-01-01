@@ -154,7 +154,7 @@ fn construction_definition_identity_cold_and_memo_fallback() {
         "CONSTRUCTION_IDENTITY_HANDOFF encoded={encoded} old_model_work={old_work} typed_model_work={new_work}"
     );
     // Same owner from the memo is not a computation performed by this call.
-    // Even a supplied old positive must be cleared on this ordinary hit.
+    // Even a supplied old positive must be cleared on this hit.
     let memo =
         read_for_workflow_initial_with_identity(&c, &p, &id, |_| panic!("memo hit"), &mut positive)
             .unwrap()

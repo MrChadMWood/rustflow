@@ -1,4 +1,4 @@
-//! Operator approval of exact ordinary plans for the multi-run route.
+//! Operator approval of exact plans for the multi-run route.
 //!
 //! One deployment operator owns policy for a database. An approval is an
 //! immutable record keyed by `(namespace, run, revision)` that pins the exact

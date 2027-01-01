@@ -1,12 +1,12 @@
 # Local typed config: private SQLite run
 
 For explicitly nonsecret literals on the stock installed route, see the
-[ordinary typed-config example](ordinary-typed-config.md). It does not use
+[typed-config example](ordinary-typed-config.md). It does not use
 this worker-provisioned mechanism.
 
-This is a source-only slice of [r3.2 §8.6](../architecture/r3.2/REVISED-PLAN.md#86-resources-io-configuration-and-integrations),
+This is a source-only slice of [design plan §8.6](../architecture/r3.2/REVISED-PLAN.md#86-resources-io-configuration-and-integrations),
 not public SDK syntax, a shipped launch route, or full S17
-acceptance. The private `flow-local` test harness runs one ordinary synchronous
+acceptance. The private `flow-local` test harness runs one synchronous
 Python task using the existing one-request worker, scalar executor and native
 SQLite acceptance.
 
@@ -44,14 +44,14 @@ the one-shot **child** environment. `batch_size` must be a canonical ASCII
 signed 64-bit integer; `token` must be nonempty strict UTF-8 of at most 4096
 bytes, with no normalization. The body receives `int` and `str` keyword
 arguments. Valid declarations with missing or invalid worker provisioning
-return the fixed ordinary `failed` reply before module initialization or body
+return the fixed `failed` reply before module initialization or body
 entry; malformed, mismatched, or unsupported requests produce no reply and
-exit 2. Ordinary body exceptions produce the same fixed `failed` reply without
-exception text. As with the ordinary worker, stdout and stderr are discarded
+exit 2. Body exceptions produce the same fixed `failed` reply without
+exception text. As with the worker, stdout and stderr are discarded
 before the source runs.
 
 Only types and reference names are included as configuration metadata. The
-worker emits an ordinary scalar reply, not a configuration echo, credential
+worker emits a scalar reply, not a configuration echo, credential
 digest, or log. Provisioning may
 change without changing the source or plan, so this establishes no
 value-sensitive reuse or reproducibility. Trusted task code can read and
@@ -63,11 +63,11 @@ literals in retained source. No provider registry or secret storage is added.
 
 Stock local planning still rejects these parameters; the stock worker will
 not accept the extra metadata (or reinterpret it as predecessor inputs).
-Stock direct launch continues to clear the environment and select the ordinary
+Stock direct launch continues to clear the environment and select the
 worker. The test-only variant consumes the exact owner-retained config frame:
 the offered bytes must match, and the closed request and reference records are
 checked before admission. A domain-separated digest of **those exact bytes**
-is the ordinary native invocation revision and definition. The store
+is the native invocation revision and definition. The store
 submits one scalar task with no predecessors, no retry and `Hold` on loss.
 Before launch, the adapter compares the native admission's invocation, fence
 invocation and empty predecessor set to the bound plan; it sends the retained
@@ -82,10 +82,10 @@ ambient environment selects the interpreter, module, keys or values. The
 worker still independently validates the exact declarations before it reads
 provisioning.
 
-Clean scalar replies and clean `failed` replies use existing fenced ordinary
+Clean scalar replies and clean `failed` replies use existing fenced
 acceptance. The latter includes missing/invalid provisioning as observed by
 the exact child before execution, with no retry or config-specific receipt.
-Malformed, missing or uncertain exchanges follow ordinary loss/hold without a
+Malformed, missing or uncertain exchanges follow loss/hold without a
 completion or retry. An unconfirmed acceptance is not repeated.
 
 SQLite retains the exact plan **commitment** and native receipt, not a

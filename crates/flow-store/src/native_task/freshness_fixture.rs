@@ -1,5 +1,5 @@
 //! Linux unit-test-only native attachment. No format or API selector in a
-//! normal library build, and no freshness data in the ordinary history event.
+//! normal library build, and no freshness data in the history event.
 
 use super::*;
 use crate::{

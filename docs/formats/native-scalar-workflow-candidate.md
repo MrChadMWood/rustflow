@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# One native scalar DAG invocation — LF-T008 candidate
+# One native scalar DAG invocation
 
 `flow_runtime::python::PythonWorkflow` prepares, steps and finishes a finite
 workflow using an already-captured trusted construction and explicit prepared
@@ -29,7 +29,7 @@ Standalone task/launch identities cannot steal reserved child IDs.
 
 The pure Rust frontier selects deterministic ready paths from actual committed
 task completions. DATA and all_success CONTROL parents must succeed with complete
-required Results. Producer failures propagate blocked paths, never ordinary ready
+required Results. Producer failures propagate blocked paths, never ready
 values. Independent eligible roots may still finish. Exact scalar DATA references
 are derived internally from the workflow's producer receipts and rechecked by
 storage and at the worker permission edge. No latest lookup, automatic computation

@@ -1,4 +1,4 @@
-//! Trusted stock SQLite admission from one exact, ordinary managed JSON return.
+//! Trusted stock SQLite admission from one exact managed JSON return.
 
 use super::*;
 use crate::native_artifacts::LocalArtifacts;
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Instant};
 
 pub(super) const SCHEMA: &str = include_str!("keyed_children.sql");
-// Route bit above the ordinary SQLite format number. Stock files keep their
+// Route bit above the SQLite format number. Stock files keep their
 // original marker; a keyed file requires both this marker and the attachment.
 pub(super) const VERSION: i32 = (1 << 16) | FORMAT_VERSION;
 pub(super) const TASK_PREFIX: &str = "map-v1:";
@@ -122,7 +122,7 @@ impl KeyedChildBinding {
 impl SqliteTaskStore {
     /// Install the authored template with its single, unconfigured root and
     /// retained JSON object plan, before a worker can claim the root.
-    /// The trusted author pins executables through the ordinary graph revision.
+    /// The trusted author pins executables through the graph revision.
     pub fn submit_local_keyed_child_plan(
         &mut self,
         producer: &Invocation,
@@ -376,7 +376,7 @@ pub(super) fn present(tx: &Connection) -> Result<bool> {
 pub(super) fn attachment(tx: &Connection) -> Result<Option<String>> {
     // Recheck both witnesses in the caller's snapshot. In particular, an
     // already-open handle must not reinterpret an unmarked attachment as
-    // ordinary when granting the first producer fence.
+    // unprotected when granting the first producer fence.
     let (marked, objects, tables): (bool, u32, u32) = tx.query_row(
         "SELECT (SELECT user_version = ?1 FROM pragma_user_version),
                 count(*), count(*) FILTER (WHERE type = 'table')
@@ -404,7 +404,7 @@ pub(super) fn attachment(tx: &Connection) -> Result<Option<String>> {
 }
 
 /// Claim reuses the bounded, metadata-only seal replay inside the writer. The
-/// caller compares the resolved ordinary dependency to this original evidence
+/// caller compares the resolved dependency to this original evidence
 /// before beginning the attempt.
 pub(super) fn claim_predecessor(
     tx: &Connection,

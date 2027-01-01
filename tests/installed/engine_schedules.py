@@ -85,7 +85,7 @@ adds are left out of the expectations.
    hours in March, 25 in October. ``rflow backfills create civil --schedule
    days --from --to`` over the three days around each change (the day
    before, the change and the day after: the fewest that show the short or
-   long day between two ordinary ones) has one member per civil midnight,
+   long day between two regular days) has one member per civil midnight,
    none missing and none twice; ``rflow backfills wait`` runs it to the end
    and the three bodies read adjoining intervals of 24, 23 (or 25) and 24
    hours.

@@ -1,7 +1,7 @@
 # Schema status during initial-release development
 
 These files describe the existing implementation's records and candidate
-interfaces. The adopted r3.2 target is in `docs/architecture/initial-release.md`;
+interfaces. The adopted target is in `docs/architecture/initial-release.md`;
 schema presence does not mean that target behavior is implemented.
 
 Revise schemas and their producers/consumers/tests together under the current

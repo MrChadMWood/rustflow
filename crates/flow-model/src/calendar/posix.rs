@@ -1,6 +1,6 @@
 //! Finite POSIX TZ footer semantics, without ambient time-zone lookup.
 //! Parsing/compilation grants no TZif registration, identity or native authority.
-//! The legacy TZif API does not enable these rules. The opt-in compiler supplies
+//! The older TZif API does not enable these rules. The opt-in compiler supplies
 //! a separate semantic identity; native TIME2 callers select that API explicitly.
 use super::{OffsetInterval, admit_interval};
 use crate::{Error, Limits};

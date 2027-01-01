@@ -1,4 +1,4 @@
-//! Shared-store embedding of the required named ordinary return contract.
+//! Shared-store embedding of the required named return contract.
 
 use super::*;
 use flow_model::result_bundle::{NamedReturnBundle, NamedReturnContract};
@@ -41,7 +41,7 @@ pub(super) fn read_contract(
 }
 
 impl PostgresTasks {
-    /// Internal embedding: bind a trusted named-only ordinary invocation.
+    /// Internal embedding: bind a trusted named-only invocation.
     #[doc(hidden)]
     pub fn submit_named_returns(
         &mut self,

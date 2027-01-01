@@ -440,7 +440,7 @@ fn diagnose_accepted_coverage_unrelated_history_scaling() {
             assert_eq!(state(&snapshot.connection).unwrap(), before);
         }
     }
-    // Retain the grown ordinary registry and its original accepted history.
+    // Retain the grown registry and its original accepted history.
 }
 
 #[test]

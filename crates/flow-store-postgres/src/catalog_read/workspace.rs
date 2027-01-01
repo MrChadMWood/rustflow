@@ -5,7 +5,7 @@
 //! read in one REPEATABLE READ read-only snapshot: a single consistent cut.
 //! DATA edges come from the same retained routes as on SQLite: the
 //! dependent materialization DAG's supplied inputs, or the stock preview's
-//! sealed ordinary input bindings (named parameters between exact accepted
+//! sealed input bindings (named parameters between exact accepted
 //! receipts; supplied bindings do not prove reads). Any other deployment's
 //! retained predecessor lists become `declared` edges: those routes keep no
 //! parameter names, so DATA inputs and ordering are not distinguished.
@@ -227,7 +227,7 @@ fn read_workspace_at(
         source
             .add_bundle(&receipt, &bundle)
             .map_err(|_| Error::Invariant)?;
-        // Authored keys and check names of an ordinary asset task.
+        // Authored keys and check names of an asset task.
         if let Some(contract) = crate::ordinary_assets::read(tx, &receipt.invocation)? {
             source
                 .add_asset_contract(&receipt.invocation, &contract)
@@ -269,7 +269,7 @@ fn read_workspace_at(
     Ok(source)
 }
 
-/// The stock preview's sealed ordinary input bindings, when this deployment
+/// The stock preview's sealed input bindings, when this deployment
 /// is that preview and retains them. A route whose bindings this passive
 /// read refuses keeps its retained predecessors instead, never guessed.
 fn read_ordinary_inputs(

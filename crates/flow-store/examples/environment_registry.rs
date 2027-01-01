@@ -40,7 +40,7 @@ fn run() -> Result<Value, Error> {
     let value = json::parse(&read(&args[5], profile.limits.bytes)?, profile.limits)?;
     let mut store = Store::open(Path::new(&args[2]), &profile)?;
     if args[1] == "resolve-open" {
-        // Test-owned SQL damage is installed only after ordinary fenced opening.
+        // Test-owned SQL damage is installed only after fenced opening.
         // This handshake does not bypass preflight or grant a production API.
         println!("{}", object!({"ready":"ENVIRONMENT_STORE_OPEN"}));
         std::io::stdout().flush().map_err(|_| Error("CONTROL_IO"))?;

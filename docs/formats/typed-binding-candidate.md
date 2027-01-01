@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Typed binding and phase candidate — LF-T009
+# Typed binding and phase candidate
 
 `flow-model::binding` parses the existing five closed D03 shapes from
 `records.schema.json`: literal(Value), output(task_path, output_name),
@@ -46,7 +46,7 @@ context symbols, but unsupported inspection/runtime fields are not materialized.
 Supplying an output-value map or secret plaintext/value field is invalid. Reports
 retain reference/scope metadata only and never fetch/hash secret bytes. A matching
 reference name does not erase a different capability scope; no supplied scope is
-represented as an observed destination/account proof. Ordinary supplied parameter/
+represented as an observed destination/account proof. Supplied parameter/
 configuration Values are nonsecret caller data, not a secret-resolution channel.
 
 All observations are caller-supplied/nonexecuting; READY means this pure projection
@@ -58,7 +58,7 @@ when a caller names the phase RUNTIME.
 
 ## Actual parameter worker integration
 
-Ordinary sources can declare parameters without a custom builder manifest:
+Sources can declare parameters without a custom builder manifest:
 
 ```python
 from rflow import DAG, task, parameter

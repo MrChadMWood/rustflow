@@ -62,7 +62,7 @@ def write_fixture_wheel(
 
 class ResolvedWheelAdmission(unittest.TestCase):
     def test_zip_directory_and_decoding_caps(self):
-        # Use ordinary ZIPs and raw DEFLATE streams, not malformed wheel artifacts.
+        # Use ZIPs and raw DEFLATE streams, not malformed wheel artifacts.
         root = fixture.fixtures.ROOT
         result = subprocess.run(
             [

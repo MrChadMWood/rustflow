@@ -1,7 +1,7 @@
 # Installed PostgreSQL microbatch: JSON parity refusal and raw-byte control
 
 This opt-in fixture attempts the exact [SQLite baseline DAG](ordinary-sqlite-microbatch.md)
-on the installed ordinary PostgreSQL route. On the qualified `83816b9b`
+on the installed PostgreSQL route. On the qualified `83816b9b`
 CPython 3.14 wheel, **the codec-managed JSON baseline is unsupported**. The
 public CLI exits 2 with:
 
@@ -128,7 +128,7 @@ server settings, and per-repetition retained rows and counts.
 
 ## Source-built strict JSON v1 successor boundary
 
-The source build adds a PostgreSQL/local-CAS input to the existing ordinary runner,
+The source build adds a PostgreSQL/local-CAS input to the existing runner,
 not another benchmark engine. `PostgresTasks::submit_local_json_plan` accepts a
 fresh unconfigured graph using only built-in JSON v1 descriptors and inline
 scalars. The existing immutable plan row stores the canonical descriptor
@@ -158,7 +158,7 @@ python3.14 -B tools/ordinary_postgres_json_fixture.py "$test_binary" \
   --source-native "$CARGO_TARGET_DIR/debug/flow-local" --temp-parent "$scratch"
 ```
 
-The fixture runs the same generic ordinary worker loop in a two-worker
+The fixture runs the same generic worker loop in a two-worker
 candidate, plus explicit attempt-boundary cases. The stock SDK decodes `False`
 from the producer and returns an exact JSON value containing `null` and a 4 KiB
 field. It checks pinned predecessor and accepted receipt metadata, removes CAS

@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Declared contract completeness — LF-T011 candidate
+# Declared contract completeness
 
 Successful public SOURCE compile/run and source-intent inspection now expose a
 `contract_validation` read view derived natively from the committed Definition.
@@ -17,7 +17,7 @@ The current TaskDef has bindings and OutputContract declarations, but no consume
 input type/schema declaration. Binding carries literal, output, parameter, context
 or secret selection, not an expected consumer type. OutputContract supplies a
 codec/version and optional schema identity; neither establishes what an opaque
-Python consumer accepts. Ordinary Python annotations are not captured as portable
+Python consumer accepts. Python annotations are not captured as portable
 schema contracts and must not be evaluated or promoted to type-safety evidence.
 
 Consequently every current input binding is explicitly UNCHECKED with

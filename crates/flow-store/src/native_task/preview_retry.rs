@@ -164,13 +164,13 @@ impl SqliteTaskStore {
         Ok(())
     }
 
-    /// Register a complete ordinary preview graph in one native transaction.
+    /// Register a complete preview graph in one native transaction.
     /// This is creation only; resume verifies retained pins instead of submitting.
     pub fn submit_local_preview_plan(&mut self, tasks: &[PreviewSubmission<'_>]) -> Result<()> {
         self.submit_local_preview_plan_with_control(tasks, None, &[])
     }
 
-    /// Atomically retain validated launch diagnostics with a fresh ordinary plan.
+    /// Atomically retain validated launch diagnostics with a fresh plan.
     /// The report is not an execution pin, worker compatibility check or grant.
     pub fn submit_local_preview_plan_with_environment(
         &mut self,
@@ -180,7 +180,7 @@ impl SqliteTaskStore {
         self.submit_local_preview_plan_with_control(tasks, Some(environment), &[])
     }
 
-    /// Create a complete ordinary graph with optional scalar all_done joins.
+    /// Create a complete graph with optional scalar all_done joins.
     /// On this route, extended retry policies require a fresh, unconfigured scalar graph.
     /// Join names form a set; each joins at least one parent and has no retry.
     /// The trusted caller must forbid data and asset bindings on join tasks.
@@ -198,7 +198,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Create an ordinary plan with optional absolute Unix-ms cutoffs. Cutoffs
+    /// Create a plan with optional absolute Unix-ms cutoffs. Cutoffs
     /// require a fresh unconfigured scalar graph without all_done rules.
     /// SQLite's transaction clock decides admission and acceptance: at equality
     /// the cutoff has passed. A cutoff does not shorten retained retry backoff,
@@ -384,7 +384,7 @@ impl SqliteTaskStore {
         })
     }
 
-    /// Bind the ordinary invocation, its predecessor set and optional retry
+    /// Bind the invocation, its predecessor set and optional retry
     /// policy atomically. An exact replay never installs or changes a policy.
     pub fn submit_preview_retry(
         &mut self,

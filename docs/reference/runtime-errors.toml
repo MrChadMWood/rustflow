@@ -247,12 +247,12 @@ next = "Set `RUSTFLOW_POSTGRES_DSN` to a keyword DSN such as `host=/socket/dir d
 
 [codes.EXCHANGE_BUDGET_EXCEEDED]
 section = "tasks"
-when = "On a run of the older route (a mapped window or a run pinned with `--expect-incarnation`), a lease renewal did not finish within the plan's exchange budget, so the worker could not confirm that it still owned the task. The task process was stopped and the attempt is held."
+when = "On a run outside the execution engine (a mapped window or a run pinned with `--expect-incarnation`), a lease renewal did not finish within the plan's exchange budget, so the worker could not confirm that it still owned the task. The task process was stopped and the attempt is held."
 next = "Inspect the task with `rflow inspect`, then resolve the hold with `rflow recovery`. Raise `exchange_ms` if the store is slow."
 
 [codes.TASK_BUDGET_EXCEEDED]
 section = "tasks"
-when = "On a run of the older route (a mapped window or a run pinned with `--expect-incarnation`), a task process ran past the plan's task budget and was killed. The attempt is held because its effects may have begun. On the execution engine the attempt fails with `failure_class` `timeout` instead."
+when = "On a run outside the execution engine (a mapped window or a run pinned with `--expect-incarnation`), a task process ran past the plan's task budget and was killed. The attempt is held because its effects may have begun. On the execution engine the attempt fails with `failure_class` `timeout` instead."
 next = "Inspect the task, resolve the hold with `rflow recovery`, and raise `task_ms` if the task needs longer."
 
 [codes.TRUST_POLICY_FORBIDS_CODEC]

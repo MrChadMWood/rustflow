@@ -312,7 +312,7 @@ impl<'a> Custody<'a> {
         let receiver = self.receiver_path();
         match fs::symlink_metadata(&receiver) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Disposition::Retain); // bare ordinary receipt
+                return Ok(Disposition::Retain); // bare receipt
             }
             Err(_) => return Err(IO),
             Ok(_) => (),

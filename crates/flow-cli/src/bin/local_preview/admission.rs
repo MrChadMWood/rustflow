@@ -1,4 +1,4 @@
-//! Local envelope for the ordinary shared-object preparation boundary. It
+//! Local envelope for the shared-object preparation boundary. It
 //! neither selects work nor grants native authority. No I/O runs under the lock.
 
 use super::{child::MAX_STAGE_INPUTS, wire::Task};
@@ -213,7 +213,7 @@ impl LocalAdmission {
     }
 
     /// Claim may have committed or its SQL work may still be live. Retain
-    /// the task slot and ordinary attempt FD headroom, not the stage/alias
+    /// the task slot and attempt FD headroom, not the stage/alias
     /// charges: neither staging nor launch was entered. There is no refund
     /// based on a timeout, connection drop, or a subsequent ready read.
     pub(super) fn retain_claim_debt(&self, mut permit: Permit<'_>) {
@@ -241,7 +241,7 @@ impl LocalAdmission {
         assert_eq!(*self.control.used.lock().unwrap(), Usage::default());
     }
 
-    /// Separate lane; ordinary reservations cannot borrow from it.
+    /// Separate lane; reservations cannot borrow from it.
     pub(super) fn try_control(&self, fds: u64) -> Result<Permit<'_>, Refusal> {
         if fds == 0 {
             return Err(Refusal::Invalid);

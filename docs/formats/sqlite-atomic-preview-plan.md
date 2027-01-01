@@ -1,7 +1,7 @@
-# Atomic ordinary preview plan registration on SQLite
+# Atomic preview plan registration on SQLite
 
 `SqliteTaskStore::submit_local_preview_plan` is a native creation command for the
-ordinary local preview. It accepts a complete 1–64 task graph in topological
+local preview. It accepts a complete 1–64 task graph in topological
 order with canonical, same-revision required-success predecessors. It checks
 the reserved preview namespace, run and inline-return output contract. Each task
 retains its exact invocation/input pins, Hold loss policy and optional explicit

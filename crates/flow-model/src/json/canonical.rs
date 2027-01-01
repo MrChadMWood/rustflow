@@ -241,7 +241,7 @@ impl<'de> DeserializeSeed<'de> for Element<'_, '_, '_, '_> {
 /// Check exact canonical structural JSON without materializing its containers.
 ///
 /// Accepts precisely canonical bytes admitted by `json::parse` and
-/// `identity::canonical` under these limits. Unlike ordinary parsing, unordered
+/// `identity::canonical` under these limits. Unlike parsing, unordered
 /// keys, duplicates, alternate escapes and whitespace are all invalid canonical
 /// input. This does not establish any record schema or execution authority.
 ///
@@ -250,7 +250,7 @@ impl<'de> DeserializeSeed<'de> for Element<'_, '_, '_, '_> {
 /// only with equivalent accepted bytes/limits and preserved observable errors and
 /// operation order; this does not fuse checkpointed `Envelope::read_kind` phases.
 /// Scratch includes serde's lexical buffer, previous/current keys per active map,
-/// visitor frames and ordinary diagnostics; this is not an aggregate memory proof.
+/// visitor frames and diagnostics; this is not an aggregate memory proof.
 pub fn validate_canonical(raw: &[u8], limits: Limits) -> Result<(), Error> {
     validate(raw, limits, &mut [], false, None, None, None)
 }

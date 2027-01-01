@@ -1,5 +1,5 @@
 //! R32-P08: a classified CAS staging error on a standalone batch
-//! with a pinned one-retry policy uses the ordinary native retry lifecycle.
+//! with a pinned one-retry policy uses the native retry lifecycle.
 //! The failed attempt keeps its history, only a new claim after the delay
 //! takes a new fence, an old fence never publishes, the original reservation
 //! spans both attempts, definitive failures never retry and lease loss holds.

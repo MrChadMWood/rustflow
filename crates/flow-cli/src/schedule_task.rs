@@ -1,4 +1,4 @@
-//! Owner-private ordinary roots on the existing schedule and native launch ports.
+//! Owner-private roots on the existing schedule and native launch ports.
 #[path = "schedule_backfill.rs"]
 mod backfill;
 use crate::{

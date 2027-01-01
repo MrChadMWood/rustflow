@@ -49,7 +49,7 @@ pub(super) fn require_default_absence(c: &Connection, contracts: &Value) -> Resu
 }
 
 /// Authenticate all native observation history, independently of retention roots.
-/// Called after the ordinary native-reader phase; it joins that same operation.
+/// Called after the native-reader phase; it joins that same operation.
 pub(super) fn verify_backup(s: &Snapshot<'_>) -> Result<(), Error> {
     let c = &s.connection;
     let p = s.profile;
@@ -530,7 +530,7 @@ fn read_uncached(
         return Err(Error("CORRUPT_STORE"));
     }
     let request = context_request_digest(OP, id, p)?;
-    // Keep ordinary namespace exclusion. The native fact already authenticated
+    // Keep namespace exclusion. The native fact already authenticated
     // canonical receipt bytes and physical fact owner; compare those exact bytes
     // to the independent physical intent instead of loading/parsing a second
     // copy of the same receipt through the generic terminal-response reader.
@@ -570,7 +570,7 @@ fn read_uncached(
     // Reuse one canonical encoding for byte equality and domain identity. The
     // removed second encoder/output copy accounts for two of the former twelve
     // byte-visits; hashing, parsing, validation and owned views remain covered.
-    // Nine visits precede materializing the response. Legacy reads reserve the
+    // Nine visits precede materializing the response. Older reads reserve the
     // tenth payload copy below; indexed reads move their validated payload.
     native_bytes(c, length as usize, 9)?;
     b.memory(
@@ -2054,7 +2054,7 @@ pub(super) fn visit_retained(
         return Ok(());
     }
     let mut budget = read_operation::observation_budget(c, p)?;
-    // Root absence has the same authority as an ordinary observation miss.
+    // Root absence has the same authority as an observation miss.
     // Inventory alone cannot discover orphan typed keys with lost primaries.
     journal_structure(c, p, &mut budget)?;
     for record in inventory(c, p, &mut budget)? {

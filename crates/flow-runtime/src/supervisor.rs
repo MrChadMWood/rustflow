@@ -1,6 +1,6 @@
 //! Exploratory Linux user/PID-namespace lane. The native gate is namespace init;
 //! target code is spawned only after a store-issued permit crosses private FDs.
-//! This is ordinary-process containment, not a hostile same-user sandbox.
+//! This is process-group containment, not a hostile same-user sandbox.
 use flow_model::{Error, Limits, identity, json, profile::OperationalProfile, value::exact_fields};
 use flow_store::{CommittedPermit, LaunchIntent, Store};
 use rustix::{
@@ -284,7 +284,7 @@ pub fn gate_entry() -> Result<i32, Error> {
         ));
     let mut target = command.spawn().map_err(|_| Error("TARGET_SPAWN_FAILED"))?;
     // Owner loss after grant must also end namespace init. Linux then kills all
-    // remaining namespace members, including ordinary detached descendants.
+    // remaining namespace members, including detached descendants.
     loop {
         let mut fds = [PollFd::new(&input, PollFlags::IN)];
         poll(

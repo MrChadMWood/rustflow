@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -30,7 +30,7 @@ Definition, source, environment, workspace/incarnation and profile, without runn
 task bodies. Trusted top-level builder code can execute, bound to the captured
 source/environment approval. Run compiles then invokes the same finite native
 shared-Run coordinator, using builtin scalar/managed-file outputs and DATA. No
-custom builder/output manifest is needed for an ordinary task/DAG source.
+custom builder/output manifest is needed for a task/DAG source.
 
 ## Durable composition and replay
 
@@ -65,7 +65,7 @@ Exact terminal CLI replay now uses the read-only Snapshot path before acquiring 
 writer: it adds no OWNER_ACQUIRED fact or generation and leaves the whole database
 unchanged. `Snapshot::replay_source_command` validates the complete request and its
 exact retained command, original authority and joined terminal evidence at the read
-cut. Absence may proceed through the ordinary writer path; an intended-but-not-
+cut. Absence may proceed through the writer path; an intended-but-not-
 terminal command refuses SOURCE_RECOVERY_REQUIRED. Collision, corruption, expired
 reader or response/work bounds refuse without writer fallback. Secret/resource
 grant metadata and result-reporting policy remain part of exact request identity;
@@ -87,7 +87,7 @@ when commit succeeded. Help/version retain their constant native-only startup pa
 returns passive retained context for a completed native SOURCE construction:
 `root_source_snapshot_id`, `definition_id`, `source_map`, `sources`, and explicit
 `retained_bytes_verified` / `semantic_mapping_verified` flags. Each source contains
-its ordinary `snapshot` record, captured `module_paths` aliases and `source_utf8`.
+its `snapshot` record, captured `module_paths` aliases and `source_utf8`.
 The prepared root has null text when it supplies only membership/fallback, not unavailable retained bytes;
 its encoded project manifest is retained and used to authenticate module membership.
 Direct source and actually mapped prepared modules expose their original UTF-8 text.
@@ -104,7 +104,7 @@ bound, shared across admitted modules. Unadmitted/unknown/dynamic instruction
 positions stay coarse, without reopening paths. Calls do not execute task bodies.
 All map geometry, source membership and semantic pointers are checked before module
 capture/publication. The existing capture-intent/install/registration phases are
-reused after builder quiescence; interruption may retain ordinary immutable captures
+reused after builder quiescence; interruption may retain immutable captures
 without a completed construction, never implicit permission to reconstruct/run.
 No source schema/domain or task semantic field changes encode a location. Changing
 captured module bytes can still legitimately change the prepared environment/code
@@ -118,7 +118,7 @@ no hostile-project semantic-proof claim is made. YAML precision and multi-source
 duplicate/cycle error frames remain outside this increment; direct precise errors
 are unchanged. No LF-T011/Q07 or release qualification follows from this capability.
 
-Ordinary body failures additionally expose bounded worker-reported task/module
+Body failures additionally expose bounded worker-reported task/module
 coordinates and fixed exception labels through `data.task_failures`, preserved on
 source-free inspection/replay. Credential-bearing exceptions have fixed suppression;
 arbitrary exception text is not rendered into the summary. See the
@@ -126,8 +126,8 @@ arbitrary exception text is not rendered into the summary. See the
 
 The candidate `command-result.schema.json` permits object-valued domain `data`
 on a non-OK response only for the existing correlated `run` / `FAILED` /
-`EXECUTION_FAILED` case with execution outcome `FAILED` and a command ID. Ordinary
-command errors retain null `data`; their diagnostic envelope is still required.
+`EXECUTION_FAILED` case with execution outcome `FAILED` and a command ID.
+Command errors retain null `data`; their diagnostic envelope is still required.
 Successful inspection remains operation `OK` even when its retained execution
 outcome is `FAILED`. This reconciles the schema with existing native wire output;
 it does not change exit codes, receipts, replay behavior or execution facts.
@@ -191,7 +191,7 @@ The changed native CLI startup/help source invalidated startup-v2's pinned
 definition. Startup-v3 and draft performance-v11 preserve that invalidation and
 the older artifacts; no warm measurement, prospective approval or performance
 acceptance follows. B01/B02 remain open with the same unresolved selections.
-## Derived declared-contract completeness (LF-T011 increment)
+## Derived declared-contract completeness
 
 SOURCE compile/run results and passive source-intent inspection include
 `contract_validation`, derived from the verified committed Definition. It reports

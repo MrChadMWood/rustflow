@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Prepared ordinary Python projects — G1 candidate
+# Prepared Python projects — G1 candidate
 
 LF-T008/011 and LF-DX005/026 under RF-SDK-FIRST-002. This is a finite prepared
 Linux/Python 3.13 pure-Python closure, not a package manager or a provider API.
@@ -70,7 +70,7 @@ whose hash was checked.
 The native CLI requires `--trust-project --prepared-project` for this artifact;
 the thin SDK client's run/compile request supports `prepared_project=True`.
 Credential grants and `--trusted-python-results` remain independent choices.
-An imported ordinary task needs no provider implementation. Native permission,
+An imported task needs no provider implementation. Native permission,
 output validation and the same fenced acceptance writer still govern execution.
 The opt-in `profiles/candidates/prepared-python-linux.json` selects the bounded
 1 MiB source candidate. It retains every other builder-profile bound and remains
@@ -85,7 +85,7 @@ based; this does not silently widen its supported contract.
 
 The UTF-8 artifact has two leading comment lines containing a closed JSON
 manifest, then the unchanged entry text. Docstrings and future imports retain
-their ordinary meaning. Manifest source strings use JSON decoding consistently
+their meaning. Manifest source strings use JSON decoding consistently
 in Rust/Python, including non-BMP text. Local/wheel Python sources retain exact
 UTF-8 bytes; the format is not an original-file source-map equivalence claim.
 
@@ -100,7 +100,7 @@ accepted. Standard zipimport and importlib.metadata serve the retained closure.
 The complete artifact is captured by existing immutable source storage. Prepared
 code uses `PYTHON_PREPARED_AST_V1`: the AST digest also binds the retained manifest,
 so dependency/module/resource changes cannot disappear into comment-only AST
-identity. Legacy `PYTHON_AST_V1` behavior is unchanged. The environment records
+identity. Older `PYTHON_AST_V1` behavior is unchanged. The environment records
 virtual module dependencies and a complete preparation digest. It remains
 OPAQUE_NONCACHEABLE; this does not certify whole-interpreter hermeticity or grant
 new reuse authority. Accepted source-command replay uses committed facts rather
@@ -111,7 +111,7 @@ than recapturing changed inputs; a new invocation captures a new closure.
 Source/executor/archive bytes reuse the existing Linux sealed-descriptor transport.
 The native gate expands a fixed bootstrap selector only after verifying the
 compiled-in source digest. Maintained bootstrap source is not copied into gate
-control JSON. Ordinary/provider implementation selection remains explicit.
+control JSON. Plain/provider implementation selection remains explicit.
 Control frame/partial/aggregate limits remain unchanged.
 
 The source artifact is capped at 1 MiB, at most 128 modules and 128 resources,

@@ -170,7 +170,7 @@ fn gated_worker_refuses(
     );
 }
 
-/// Ordinary discovery never offers once-only work. Gated discovery is a hint;
+/// Discovery never offers once-only work. Gated discovery is a hint;
 /// `gated_worker_refuses` proves reservation refuses guard-blocked candidates.
 fn not_discovered(store: &PostgresTasks, ids: &[&InvocationId]) {
     let ready = store.ready(None, 100).unwrap().ready;
@@ -787,7 +787,7 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
                     .is_none()
             );
             not_discovered(store, &[&queued_replacement.id, &queued_rerun.id]);
-            // Asset guards remain for ordinary writers, too.
+            // Asset guards remain for writers, too.
             assert!(
                 store
                     .claim(&ordinary.id, worker, LEASE_MS)

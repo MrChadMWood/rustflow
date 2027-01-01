@@ -257,7 +257,7 @@ pub fn valid_actor(actor: &str) -> bool {
         && !actor.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-/// Why a resolution was recorded: an ordinary sentence. Any UTF-8 text that
+/// Why a resolution was recorded: a sentence. Any UTF-8 text that
 /// is not blank and has no control characters (so no line breaks), at most
 /// [`MAX_EXPLANATION_BYTES`] bytes.
 pub fn valid_explanation(explanation: &str) -> bool {

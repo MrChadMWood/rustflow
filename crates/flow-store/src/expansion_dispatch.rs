@@ -27,7 +27,7 @@ impl Store<'_> {
     }
 
     /// Select within an already-ready original family, never across workflow
-    /// frontiers. Ordinary admission/permission and the existing child allocator
+    /// frontiers. Admission/permission and the existing child allocator
     /// independently revalidate the selected identity before execution.
     pub fn workflow_expansion_step(
         &self,

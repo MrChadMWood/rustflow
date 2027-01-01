@@ -1,4 +1,4 @@
-//! Immutable SQLite pins for the ordinary object-return preview.
+//! Immutable SQLite pins for the object-return preview.
 
 use super::{local_preview, *};
 use flow_model::{
@@ -22,7 +22,7 @@ pub(super) struct RetainedPlan {
 }
 
 impl SqliteTaskStore {
-    /// Install one fresh ordinary graph and its complete object descriptor map.
+    /// Install one fresh graph and its complete object descriptor map.
     /// No task can dispatch before both are committed.
     pub fn submit_local_object_plan(
         &mut self,
@@ -279,7 +279,7 @@ pub(super) fn read(conn: &Connection) -> Result<Option<RetainedPlan>> {
         }
         let link = super::preview_rerun_target::read_link(conn)?.ok_or(CommandError::Format)?;
         if link.objects.is_none() {
-            // A legacy link cannot strip the decoder contract from an
+            // An older link cannot strip the decoder contract from an
             // existing managed graph, even if its own marker is consistent.
             let incompatible: bool = conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM invocation WHERE output_contract NOT IN (?1, ?2))",

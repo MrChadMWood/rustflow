@@ -277,7 +277,7 @@ impl SqliteTaskStore {
         Ok(())
     }
 
-    /// Complete the ordinary fenced capture with an authenticated closure.
+    /// Complete the fenced capture with an authenticated closure.
     pub fn complete_attested_capture_batch(
         &mut self,
         completion: &Completion,

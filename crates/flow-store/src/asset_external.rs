@@ -1,4 +1,4 @@
-//! External declaration convenience; ordinary registry records remain authority.
+//! External declaration convenience; registry records remain authority.
 use super::*;
 use asset_alias::DeclarationReply;
 use flow_model::asset::{
@@ -12,7 +12,7 @@ fn child(intent: &str, role: &str) -> String {
 }
 
 impl Snapshot<'_> {
-    /// Prepare four ordinary registrations without reading external data. This
+    /// Prepare four registrations without reading external data. This
     /// proposal is neither an atomic transaction nor a writer permit.
     pub fn external_asset_proposal(
         &self,

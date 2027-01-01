@@ -2050,7 +2050,7 @@ fn status(profile: Profile) -> Result<u8> {
     Ok(0)
 }
 
-/// Submit an ordinary plan (stdin) without executing it. Workers of the
+/// Submit a plan (stdin) without executing it. Workers of the
 /// deployment run it. The same run name and plan repeat idempotently and
 /// write nothing. Without a run name, the one unfinished run of the plan
 /// revision is continued (nothing is written once its submission is

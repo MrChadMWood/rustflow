@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -13,14 +13,14 @@ An explicitly authorized native `run_source` request may declare the existing
 version-two invocation policy under unshipped `source-invocation-execution:1`.
 Construction consumes the same initial segment that its designated child workflow
 and tasks subsequently use. Slow construction must not purchase a new deadline.
-Ordinary SDK code cannot enforce this native admission/permission invariant:
+SDK code cannot enforce this native admission/permission invariant:
 trusted project construction happens before task scheduling.
 
 The capability requires the existing invocation recovery/execution/clock/budget
 chain, but **grants no SOURCE recovery acquisition**. Shipped manifests and public
 CLI options are unchanged. The compatible original-owner native declaration is
 `run_source`, explicit version two with bound boottime clock; existing refusal of
-reuse/partition combinations is retained. Legacy requests/histories are not
+reuse/partition combinations is retained. Older requests/histories are not
 retrofitted. Neither a fixed segment duration nor this single-owner implementation
 is a permanent product-wide recovery limit.
 
@@ -45,7 +45,7 @@ overall and segment deadlines and `segments_used: "1"`, plus an exact
 binds the original SOURCE command, intended sequence, request digest, producer
 generation and budget digest. Historical native reads authenticate these through
 the original SOURCE link, rather than accepting a child-supplied anchor. Missing,
-null, substituted or extraneous origin fields do not become legacy acceptance.
+null, substituted or extraneous origin fields do not become older acceptance.
 The existing workflow-specific execution segment reference remains distinct from
 the SOURCE budget origin. Inheritance consumes no new segment.
 
@@ -62,11 +62,11 @@ at issuance and dispatch. Existing owner-session bounds remain additional limits
 
 New launch histories and approval receipts under the capability require a
 `source_invocation_origin` member reference, or **explicit null** for unrelated
-operations. Missing is not legacy absence in this grammar. Both indexed member
+operations. Missing is not older absence in this grammar. Both indexed member
 and persisted child origin authenticate; a forged terminal projection cannot
 remove the original budget. Missing members with surviving origins, missing/null
 origins with surviving members, and known-root missing members refuse. Actual
-legacy stores retain their capability-absent grammar; this is not migration.
+older stores retain their capability-absent grammar; this is not migration.
 
 These checks are not cryptographic protection against a globally coherent
 rewrite deleting every membership witness and rewriting all child origins to

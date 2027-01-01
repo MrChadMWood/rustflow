@@ -38,7 +38,7 @@ class PredecessorFrontends(unittest.TestCase):
     def prepare_candidate(self, frontend, prefix=""):
         # The existing prepared/mapped profile is selected by shared setUp.
         # No profile values change. The actual predecessor field is now admitted;
-        # inject a distinct unsupported field after ordinary SDK construction to
+        # inject a distinct unsupported field after SDK construction to
         # retain the original native field-refusal/recovery control. The native
         # validator, not Python's mutable API, is the authority at this boundary.
         axis = "partition_time_axis:sha256:" + "1" * 64

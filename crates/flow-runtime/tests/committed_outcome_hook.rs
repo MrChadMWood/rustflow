@@ -1,4 +1,4 @@
-//! Private format-70 ordinary hook journey and source operator process tests.
+//! Private format-70 hook journey and source operator process tests.
 
 #![cfg(target_os = "linux")]
 

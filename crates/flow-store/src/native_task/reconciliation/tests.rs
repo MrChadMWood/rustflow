@@ -1115,7 +1115,7 @@ fn deliberate_repeat_reservation_rolls_back_and_only_one_claim_wins() {
     let plan = f.store.plan_capture_inputs(&selection).unwrap();
     let other_intent = ProtectedConsumptionIntent::for_selection(&plan, "other-load").unwrap();
 
-    // The passive record must not open either ordinary reservation path.
+    // The passive record must not open either unprotected reservation path.
     assert!(
         f.store
             .claim(&repeat.replacement, &f.worker, 60_000)

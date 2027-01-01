@@ -1,4 +1,4 @@
-"""Measure one finite ordinary CLI microbatch on an exact qualified Linux wheel."""
+"""Measure one finite CLI microbatch on an exact qualified Linux wheel."""
 
 import argparse
 import json

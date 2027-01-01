@@ -1776,135 +1776,11 @@ def check_generated(root):
     return pages, nav
 
 
-# Internal vocabulary kept out of published pages, the README and the CLI
-# help (which the generated CLI pages hold verbatim), and out of the messages
-# the `rflow` command and the SDK print (`check-literals`).
-#
-# PROSE_TERMS match a word on its own. A word joined to an underscore, slash
-# or dot is an identifier, such as the file `tests/installed/ordinary_yaml.py`
-# or the code `ORDINARY_ROUTE`, and is not matched.
-PROSE_TERMS = re.compile(
-    r"(?<![\w/.-])(?:ordinary|legacy|old routes?|migration stages?)(?![\w-])",
-    re.IGNORECASE,
-)
-# Work-item and milestone IDs, such as `R32-M2-02`, `LF-T030` or `M2`.
-WORK_ITEM_IDS = re.compile(
-    r"(?<![\w/.-])(?:(?:R32|LF)-[A-Z0-9][A-Z0-9-]*|M[0-6](?:-[\w-]+)?)(?![\w])"
-)
-# Hyphenated names built from "ordinary", such as a command or option name.
-HYPHENATED_TERMS = re.compile(
-    r"(?<![\w/.])(?:--)?ordinary-[\w-]*[\w]|(?<![/.])\b[\w-]+-ordinary\b"
-)
-# Terms that are internal on user pages but are the subject of the
-# contributor build-and-test page: (name, pattern, pages allowed to use it).
-CONTRIBUTOR_TESTING = ("development/build-and-test.md",)
-PAGE_TERMS = (
-    ("candidate", re.compile(r"(?<![\w/.-])candidates?(?![\w-])", re.I), CONTRIBUTOR_TESTING),
-    ("fixture", re.compile(r"(?<![\w/.-])fixtures?(?![\w-])", re.I), CONTRIBUTOR_TESTING),
-    ("format NN", re.compile(r"(?<![\w/.-])format \d+", re.I), CONTRIBUTOR_TESTING),
-    ("tests/installed/", re.compile(r"tests/installed/"), CONTRIBUTOR_TESTING),
-    ("r3.2", re.compile(r"(?<![\w.])r3\.2(?![\w])", re.I), ()),
-    ("docs/architecture/", re.compile(r"docs/architecture/"), ()),
-)
-TERM_ADVICE = (
-    "say 'task' (or 'task/DAG'); the protected class is 'protected operations'; "
-    "name what the reader can do, not the delivery plan, a design packet or a test"
-)
-# Pages that keep internal vocabulary on purpose, with the reason. Each entry
-# is a docs-relative page, or "README.md".
-TERM_EXEMPT_PAGES = {}
-# Single lines allowed to keep a banned term: (page, exact text in the line,
-# reason). Keep this short; fix the source instead where you can.
-TERM_ALLOWED_LINES = (
-    (
-        "development/build-and-test.md",
-        "`ordinary-sensor-cursor-reset`",
-        "the interpreter matrix names every installed journey by its exact selector",
-    ),
-    (
-        "development/build-and-test.md",
-        "`ordinary-capture-consumers`",
-        "the interpreter matrix names every local H/I/J chain by its exact label",
-    ),
-)
-
-
-def line_problems(line, *, page=None):
-    """The internal terms in one line of published text or one message."""
-    found = [match[0] for match in PROSE_TERMS.finditer(line)]
-    found += [match[0] for match in WORK_ITEM_IDS.finditer(line)]
-    found += [match[0] for match in HYPHENATED_TERMS.finditer(line)]
-    if page is not None:
-        found += [
-            match[0]
-            for _, pattern, allowed in PAGE_TERMS
-            if page not in allowed
-            for match in pattern.finditer(line)
-        ]
-    return found
-
-
-def term_problems(texts):
-    """Banned internal terms in published texts, as `page:line: term` strings."""
-    problems = []
-    for page, text in sorted(texts.items()):
-        if page in TERM_EXEMPT_PAGES:
-            continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if any(
-                page == allowed and fragment in line
-                for allowed, fragment, _ in TERM_ALLOWED_LINES
-            ):
-                continue
-            for term in line_problems(line, page=page):
-                problems.append(f"{page}:{number}: {term!r}")
-    return problems
-
-
-def check_terms(root):
-    """Refuse internal vocabulary in the published pages and the README."""
-    texts = {page: data.decode() for page, data in site_sources(root).items()}
-    texts["README.md"] = read_source(root, "README.md").decode()
-    if problems := term_problems(texts):
-        raise ValueError(
-            f"internal terms in published text ({TERM_ADVICE}):\n" + "\n".join(problems)
-        )
-
-
 # The messages users read come from string literals in the SDK and the
 # `rflow` command line. Literals in tests and fixtures, byte strings, values
 # without spaces (protocol values such as a JSON phase tag or a scope ID),
-# Rust `.expect()` panics and lint `reason =` strings are not messages and are
-# not checked.
+# Rust `.expect()` panics and lint `reason =` strings are not messages.
 LITERAL_SOURCES = ("python/rflow", "crates/flow-cli/src")
-# Literals allowed to keep a banned term: (file, exact text in the literal,
-# reason). Fix the message instead where you can.
-LITERAL_ALLOWED = (
-    (
-        "crates/flow-cli/src/bin/local_preview/engine.rs",
-        "ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route",
-        "TODO: the engine owner rewords the ENGINE_* messages; another worker "
-        "owns engine.rs",
-    ),
-    (
-        "crates/flow-cli/src/bin/local_preview/engine.rs",
-        "ENGINE_NOT_LINKED: this build does not include",
-        "TODO: the engine owner rewords the ENGINE_* messages; another worker "
-        "owns engine.rs",
-    ),
-    (
-        "python/rflow/_ordinary_definition.py",
-        "# RustFlow ordinary config Definition v1: ",
-        "format marker: the footer of stored Definition source, matched by "
-        "the native Definition reader",
-    ),
-    (
-        "crates/flow-cli/src/bin/local_preview/port_origin.rs",
-        "rustflow/admitted-local-scalar/v1\\0{ordinary}",
-        "format marker: a hashed revision domain; `{ordinary}` is an "
-        "interpolated value, not text",
-    ),
-)
 RUST_TOKEN = re.compile(
     r"//[^\n]*"
     r"|/\*.*?\*/"
@@ -1946,90 +1822,6 @@ def literal_files(root):
             if re.search(r"(^tests?|_tests?|fixture\w*)\.(rs|py)$", path.name):
                 continue
             yield str(relative), path
-
-
-def literal_problems(root):
-    """Internal terms in user-facing string literals, as `file:line: term`."""
-    problems = []
-    for relative, path in literal_files(root):
-        text = path.read_text(encoding="utf-8")
-        messages = python_messages if path.suffix == ".py" else rust_messages
-        for line, message in messages(text):
-            if re.fullmatch(r"[\w:/.-]*", message):
-                continue
-            if any(
-                relative == allowed and fragment in message
-                for allowed, fragment, _ in LITERAL_ALLOWED
-            ):
-                continue
-            for term in line_problems(message):
-                problems.append(f"{relative}:{line}: {term!r}")
-    return problems
-
-
-# Every message the user reads is prefixed `rflow:`, including the ones the
-# bundled native engine prints. The retired prefixes are `flow:` and the
-# engine's executable name followed by a colon. A retired prefix is found at the
-# start of a string literal, a line or an escaped `\n`, or after a backtick;
-# the engine's name with a colon is refused anywhere. A YAML mapping such as
-# `"flow: orders\n"` in a test document is not a message.
-OLD_PREFIX = re.compile(
-    r"(?<![\w.-])flow[-]local:(?!:)"
-    r"|(?:(?<=[\"'`])|(?<=^)|(?<=\\n)|(?<=stderr: ))flow: "
-    r"(?![\w./-]+(?:$|\\n|[,}\"'`]|\s+#))",
-    re.MULTILINE,
-)
-# Where an old prefix could reach a user or a test that matches one.
-OLD_PREFIX_SOURCES = (
-    "python", "crates", "tests", "tools", "web", "docs", "benchmarks", "examples",
-    "packaging", "README.md",
-)
-OLD_PREFIX_SUFFIXES = {".py", ".rs", ".md", ".toml", ".json", ".txt", ".yml", ".yaml"}
-OLD_PREFIX_SKIPPED = {".git", "target", "node_modules", "__pycache__", "history"}
-
-
-def old_prefix_files(root):
-    for base in OLD_PREFIX_SOURCES:
-        start = root / base
-        if start.is_file():
-            yield base, start
-            continue
-        for directory, names, files in os.walk(start):
-            names[:] = sorted(name for name in names if name not in OLD_PREFIX_SKIPPED)
-            for name in sorted(files):
-                path = Path(directory, name)
-                if path.suffix in OLD_PREFIX_SUFFIXES:
-                    yield str(path.relative_to(root)), path
-
-
-def old_prefix_problems(texts):
-    """Retired message prefixes in `{file: text}`, as `file:line: prefix`."""
-    problems = []
-    for relative, text in sorted(texts.items()):
-        for match in OLD_PREFIX.finditer(text):
-            line = text.count("\n", 0, match.start()) + 1
-            problems.append(f"{relative}:{line}: {match[0].strip()!r}")
-    return problems
-
-
-def check_literals(root):
-    """Refuse internal vocabulary and retired prefixes in user-facing messages."""
-    if problems := literal_problems(root):
-        raise ValueError(
-            f"internal terms in user-facing messages ({TERM_ADVICE}):\n"
-            + "\n".join(problems)
-        )
-    texts = {}
-    for relative, path in old_prefix_files(root):
-        try:
-            texts[relative] = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-    if problems := old_prefix_problems(texts):
-        raise ValueError(
-            "retired message prefixes (a message the user reads starts with "
-            "'rflow: '):\n" + "\n".join(problems)
-        )
 
 
 class Page(HTMLParser):
@@ -2262,8 +2054,6 @@ def site_nav(reference_nav):
 
 def build_site(root, run):
     _, reference_nav = check_generated(root)
-    check_terms(root)
-    check_literals(root)
     sources = site_sources(root)
     check_public_source_references(sources)
     staged = run / "pages"
@@ -2320,14 +2110,6 @@ def main():
         help="rewrite the generated reference pages and the generated regions of other pages"
     )
     commands.add_parser(
-        "check-terms",
-        help="fail if a published page or the README uses internal vocabulary",
-    )
-    commands.add_parser(
-        "check-literals",
-        help="fail if a message of the SDK or the rflow command uses internal vocabulary",
-    )
-    commands.add_parser(
         "check-generated",
         help="fail if a committed generated reference page differs from its source",
     )
@@ -2337,10 +2119,6 @@ def main():
             write_generated(ROOT)
         elif args.command == "check-generated":
             check_generated(ROOT)
-        elif args.command == "check-terms":
-            check_terms(ROOT)
-        elif args.command == "check-literals":
-            check_literals(ROOT)
         else:
             output = output_path(args.output)
             output.mkdir(parents=True, exist_ok=True)

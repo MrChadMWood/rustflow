@@ -18,7 +18,7 @@
 //! own write transaction, refuses while an unsettled invocation carries an
 //! absolute deadline (a restore never renews a cutoff on another clock), then
 //! records a fresh incarnation that was never recorded before and settles
-//! every attempt that was running in the copy through the ordinary recovery
+//! every attempt that was running in the copy through the recovery
 //! rule: its fence belongs to an earlier incarnation and can never be
 //! presented again, so `RetrySafe` work returns to `ready` and everything
 //! else is `held` with its admission. Open holds, once admissions,

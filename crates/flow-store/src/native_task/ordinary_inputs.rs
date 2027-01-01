@@ -1,4 +1,4 @@
-//! Stock ordinary input maps. The invocation digest remains the binding authority.
+//! Stock input maps. The invocation digest remains the binding authority.
 
 use super::*;
 use local_preview::{MAX_PLAN_TASKS, NAMESPACE, OrdinaryInputBindings, RUN, input_bindings_digest};
@@ -43,7 +43,7 @@ pub(super) struct NamedBinding {
 }
 
 // Keep the original pair encoding, including field order. Older readers
-// cannot mistake a fanout pin for an ordinary map or the original pair.
+// cannot mistake a fanout pin for a map or the original pair.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NamedPair {

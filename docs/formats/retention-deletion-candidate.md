@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -37,7 +37,7 @@ content guard, validates the retained roots at its metadata cut, reports reasons
 and lost capabilities, and changes no content. Apply takes the existing writer
 and exclusive content lock, authenticates/rechecks current roots and exact file
 identity, and rejects stale previews. It commits `DELETING` before unlink,
-synchronizes the directory, and then commits `ERASED`. A restarted ordinary
+synchronizes the directory, and then commits `ERASED`. A restarted
 writer and native execution/observation recovery acquisitions refuse pending deletion;
 explicit deletion recovery requires the original
 confirmation. Failing unlink or sync never restores availability.
@@ -57,13 +57,13 @@ null. Omission is rejected by the native decoder before writer acquisition;
 numeric zero is not an absent prior version.
 
 Scoped effect observers are validated at each role's own evidence cut, including
-ordinary execution without a retained proposal and later observations after
+execution without a retained proposal and later observations after
 retained publication. Observer identity does not grant execution or publication
 eligibility. The separate retained-publication predecessor proof remains strict;
 historical completion authority uses its stored evidence cut. A completed,
 resolved task's old proposal is not by itself a perpetual payload root.
 The native structurally shared publication map is
-validated completely; a page or a hit is insufficient. No legacy whole-map
+validated completely; a page or a hit is insufficient. No older whole-map
 expansion or second metadata writer is introduced.
 
 The implemented physical scope is managed `blob-<sha256>` files. Source captures,

@@ -466,7 +466,7 @@ pub(in crate::workspace) fn resource_limit(connection: &Connection) -> Error {
 
 /// Choose an optional implementation only when its complete fallback fits. This
 /// grants no credit or authority and never refuses: an absent/short operation
-/// must take the original path, which retains its ordinary errors and debits.
+/// must take the original path, which retains its errors and debits.
 #[cfg(test)]
 pub(in crate::workspace) fn work_available(connection: &Connection, units: usize) -> bool {
     active(connection).is_some_and(|state| state.allowance.work_available(units))
@@ -643,7 +643,7 @@ pub(super) fn expire_native_phase_for_test(connection: &Connection) {
 }
 
 /// Deterministic elapsed deadline for an already active operation: change only
-/// this allowance's clock sample to its opening-anchored deadline. The ordinary
+/// this allowance's clock sample to its opening-anchored deadline. The
 /// next check must still discover and latch `ARTIFACT_DEADLINE`.
 #[cfg(test)]
 pub(in crate::workspace) fn advance_clock_to_deadline_for_test(connection: &Connection) {

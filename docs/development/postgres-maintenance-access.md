@@ -104,7 +104,7 @@ caller as the boundaries. The following are assertions for a separately
 provisioned disposable qualification run, with the operator as the only user of
 the service and peer control plane:
 
-1. Produce one ordinary versioned result before maintenance. Obtain a genuine
+1. Produce one versioned result before maintenance. Obtain a genuine
    acknowledged claim, one PUT, the canonical prepared pin and exactly one native
    receipt/outbox entry. Withhold the final acceptance acknowledgement after
    independently observing the committed exact receipt; the producer reports
@@ -129,7 +129,7 @@ the service and peer control plane:
    acceptance, outbox entry or repeat authority.
 4. Vary authority and evidence independently. Wrong instance/cluster/database,
    stale generation or wrong native identity, wrong attempt/commit or OID/name
-   mismatch, and missing complete-stop, peer-owner or old-route confirmation
+   mismatch, and missing complete-stop, peer-owner or PreviewStore confirmation
    must not publish fresh readiness. A previously obtained assignment must
    still refuse after reopening the operator state. For recovery, a pin miss,
    unavailable/corrupt pin, wrong canonical envelope, receipt miss or oracle

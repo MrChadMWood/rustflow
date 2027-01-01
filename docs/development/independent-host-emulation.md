@@ -138,7 +138,7 @@ each at 25 and 50 ms and twice at 100 ms.
 matrix of R32-E on two root-owned hosts against one PostgreSQL 16.4 server. It
 is described in [the store scope](scopes/store.md#automation-crash-matrix-on-independent-hosts-r32-e).
 
-It still uses the legacy route: a container on a private Unix socket and,
+It still uses the PreviewStore route: a container on a private Unix socket and,
 on each worker host, a host-local relay from `/run/host/pg/.s.PGSQL.5432` to
 the declared address (`worker_host(..., socket_relay=True)`). Its ordered
 capture runners accept only a Unix-socket `--postgres` DSN; moving them to the
@@ -153,7 +153,7 @@ python3.14 -E -s -B tests/installed/automation_independent_hosts.py \
 
 This section covers the acceptance cases whose bindings or limitations cite
 single-host scope, missing independent hosts or cross-host execution. In
-r3.2 (`REVISED-PLAN.md` sections 3, 5.1 and 5.5, `PROTOCOLS.md` section 6,
+the design review (`REVISED-PLAN.md` sections 3, 5.1 and 5.5, `PROTOCOLS.md` section 6,
 `initial-release.md`), "host" and "node" mean a participant with its own
 processes, files and network identity that shares only the declared backend
 and storage. None of these cases requires distinct hardware, except where it

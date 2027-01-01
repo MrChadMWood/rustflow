@@ -1,5 +1,5 @@
 //! Fixed-four-member declarations over the existing registry. Each metadata member
-//! retains its ordinary registration birth/receipt; this is not a new group kind.
+//! retains its registration birth/receipt; this is not a new group kind.
 use super::*;
 use flow_model::asset::{
     self, AssetBinding, AssetDefinition, AssetInput, AssetKind, AssetPayload, AssetTarget,
@@ -306,7 +306,7 @@ impl Snapshot<'_> {
         if receipt.is_some() {
             // A final receipt can coexist with missing child command rows.
             // Every member still needs its own valid registered birth,
-            // including births established by ordinary alternative intents.
+            // including births established by alternative intents.
             for (index, (_, record)) in members.iter().enumerate() {
                 // The completed same-cut registration check above already
                 // authenticated this immutable member's receipt, birth and bytes.

@@ -1,4 +1,4 @@
-//! One acknowledged lease at a time, for one dispatched ordinary attempt.
+//! One acknowledged lease at a time, for one dispatched attempt.
 
 use super::{Error, Result, child::LEASE_MS};
 use flow_model::{

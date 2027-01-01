@@ -543,7 +543,7 @@ fn exact_once_recovery_transfers_exclusion_once_and_requires_separate_authorizat
         assert_eq!(peer.complete(&result).unwrap().completion, result);
         assert!(peer.claim(&probe.id, worker, LEASE_MS).unwrap().is_some());
 
-        // Completion ends exclusion, but ordinary writes still cannot bypass
+        // Completion ends exclusion, but writes still cannot bypass
         // either original guard. Reading the audit also checks original ownership.
         for partition in ["today", "tomorrow"] {
             let probe = invocation(partition);

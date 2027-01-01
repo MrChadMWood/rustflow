@@ -2,7 +2,7 @@
 
 Keep Python source, signatures and docstrings readable. Do not compress user APIs
 or code text to fit an internal transport budget. The product runs in
-ordinary Python environments; contributor tool pins do not impose a custom interpreter
+Python environments; contributor tool pins do not impose a custom interpreter
 tree on product users.
 
 `pyproject.toml`/`uv.lock` provide optional `quality`, `docs` and `tests` groups.

@@ -380,7 +380,7 @@ fn backup_retention_copied_cut_inherits_reader_deadline() {
             if round == 1 {
                 // Expire the reader during page copy, before the copied-cut
                 // proof begins. Do not inject the error: elapse the lifetime
-                // on the test clock so the ordinary deadline check finds it.
+                // on the test clock so the deadline check finds it.
                 assert!(remaining > 0);
                 crate::deadline_clock::elapse(lifetime);
                 paused_during_copy = true;

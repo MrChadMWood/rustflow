@@ -8,7 +8,7 @@ backend runs the engine conformance cases in `crates/flow-engine/src/conformance
 
 Verify concrete user behavior and failure boundaries at the source being integrated.
 The acceptance catalog states requirements; it does not record progress.
-Replace legacy expectations when the current target changes behavior, preserving
+Replace older expectations when the current target changes behavior, preserving
 real safety oracles and evidence. A test name, source-string assertion, expected
 refusal or model-only pass is not a full product journey. Use race/fault tests for
 claims, cursor/outbox acceptance, protected recovery, export and retention. Scope
@@ -50,7 +50,7 @@ backlog in logical steps; exclude unresolved holds and permanently failing code.
 
 Retain the exact source/config/fixture identity, seed and explicit event/fault
 schedule, boundary observations and failed invariant for replay. Stop at replay
-divergence and minimize useful counterexamples into ordinary regressions. Keep
+divergence and minimize useful counterexamples into regressions. Keep
 secrets and bulk object values out of traces. Apply focused checks while editing,
 affected real-backend/installed journeys at the changed boundary, and the
 maintained complete matrix at coherent qualification cuts. Preserve frozen cuts

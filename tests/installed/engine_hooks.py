@@ -5,7 +5,7 @@
 A fresh venv installs only the wheel. Each case writes one plan and runs it
 with the installed ``rflow run FILE`` (and, on SQLite, the same plan in YAML)
 on a fresh SQLite database or (``--postgres``) a fresh database of a
-disposable socket-only PostgreSQL 16 server. A hook is an ordinary follow-up
+disposable socket-only PostgreSQL 16 server. A hook is a follow-up
 task of its predecessors' committed outcomes (``trigger_rule`` ``on_success``
 or ``on_failure``): it waits until every predecessor is decided, runs when it
 applies and is ``skipped`` when it does not. Its own failure is its history,

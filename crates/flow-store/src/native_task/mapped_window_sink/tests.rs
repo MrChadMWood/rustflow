@@ -356,7 +356,7 @@ fn exact_day_claim_and_verified_bytes_publish_only_on_the_original_fence() {
     ));
     assert!(writer.complete(&completion).is_err());
 
-    // The current DATA row still looks like a valid ordinary receipt, but
+    // The current DATA row still looks like a valid receipt, but
     // its value has changed since the actual admission.
     let changed_parent = ResultBundle::new(
         NAMESPACE,

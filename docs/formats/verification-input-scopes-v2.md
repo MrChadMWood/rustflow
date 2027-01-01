@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -118,7 +118,7 @@ Literal `[lib].path`, `[[bin]]`, `[[example]]`, `[[test]]`, `[[bench]]` paths an
 `package.build` are code roots regardless of suffix; conventional automatic
 lib/bin/example/test/bench/build roots are checked too. Product lib/bin/build
 roots and their embedded inputs inherit manifest scope; test/example/bench roots
-are verification inputs. Scope's ordinary conservative unknown-file rules remain.
+are verification inputs. Scope's conservative unknown-file rules remain.
 
 **Cargo-selected entry points or active package manifests inside the retained
 `ownlogs/management-20261111/` archive explicitly refuse** with
@@ -126,16 +126,16 @@ are verification inputs. Scope's ordinary conservative unknown-file rules remain
 This bounded unsupported-target guard applies to both provenance-derived data and
 the exact raw-copy selections, before either can hide compiled inputs. It does
 not ignore archive bytes or claim arbitrary archive-package module resolution.
-Ordinary explicit `include!`/`#[path]` promotion continues to scan archived code.
+Explicit `include!`/`#[path]` promotion continues to scan archived code.
 Static Cargo admission is not feature resolution, execution of Cargo metadata,
 or discovery of arbitrary dynamic build-script/code-generation inputs.
 
 ### Activated archival modules: bounded fail-closed traversal
 
 A second concrete review counterexample promoted an archived `mod.rs` with
-`#[path]` from ordinary current code. Its implicit `mod child;` left the archived
+`#[path]` from current code. Its implicit `mod child;` left the archived
 child in data status, hiding the child's ignored `include_str!` asset. Direct
-include/path promotion alone was insufficient, even though the ordinary native
+include/path promotion alone was insufficient, even though the native
 dependency journey remained valid at its original cut.
 
 Current policy is

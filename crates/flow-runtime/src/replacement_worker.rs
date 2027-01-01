@@ -1,4 +1,4 @@
-//! Trusted handoff for retry-safe ordinary execution with retained state.
+//! Trusted handoff for retry-safe execution with retained state.
 
 use flow_model::{
     Error,
@@ -45,7 +45,7 @@ impl<'a> ReplacementArtifacts<'a> {
     }
 }
 
-/// One deployment-owned registration of the exact ordinary invocation and
+/// One deployment-owned registration of the exact invocation and
 /// predecessor set. The embedder must bind its dispatch implementation to
 /// these pins and must not route this work through a cold-start fallback.
 pub struct ReplacementWorker<'a> {

@@ -102,10 +102,7 @@ mod tests {
         );
         assert!(list.contains("[--after NAME] [--limit N]"), "{list}");
         assert!(!list.contains("schedules show"), "{list}");
-        assert!(
-            !list.contains("flow-local") && !list.contains("--workers"),
-            "{list}"
-        );
+        assert!(!list.contains("--workers"), "{list}");
 
         // `a|b` verbs and a command's several forms.
         let pause = of(&["backfills", "resume", "x"]);

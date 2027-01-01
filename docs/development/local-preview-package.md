@@ -1,6 +1,6 @@
 # Build the G1 local preview package
 
-This produces a **local test artifact**, not an r3.2 release or a distribution
+This produces a **local test artifact**, not a release or a distribution
 approval. Build from a clean, committed cut containing both the G1 SDK and the
 dedicated Rust `flow-local` target. The wheel is the `rflow` distribution; its
 console command and its Python import package are also named `rflow`. The
@@ -49,7 +49,7 @@ native executable at `rflow/_bin/flow-local`. The supported authoring API is
   build applies the same static checks but has no gate lane of its own yet, so
   the cross-built wheel stays the verified one. musl Linux, macOS and
   Windows are not covered.
-- The supported interpreters are ordinary **GIL-enabled CPython 3.11, 3.12,
+- The supported interpreters are the standard **GIL-enabled CPython 3.11, 3.12,
   3.13 and 3.14** with venv and pip on the Linux baseline above
   (`Requires-Python: >=3.11,<3.15`; the gate's lanes are described in
   [build and test](build-and-test.md#interpreter-matrix)). There is no Python
@@ -129,7 +129,7 @@ env/bin/python -c 'import rflow.local; print(rflow.local.__file__)'
 
 Keep this venv separate from source-tree SDK experiments and from other
 installations of the `rflow` package or command. The wheel
-runs static ordinary Python DAGs, with bounded selection and materialization
+runs static Python DAGs, with bounded selection and materialization
 routes described in the [installed guide](../runbooks/local-preview.md). The
 SQLite path uses a fresh local file for `run` and supports
 [nonsecret typed configuration](ordinary-typed-config.md) on `run` and `resume`.

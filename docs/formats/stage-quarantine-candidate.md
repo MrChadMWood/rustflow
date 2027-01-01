@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Retention-only pending-stage quarantine — LF-T007 candidate
+# Retention-only pending-stage quarantine
 
 `prepare_stage_quarantine(workspace, profile, request)` is an explicit bounded
 operation using the existing owner lock, metadata writer fencing/generation and
@@ -31,7 +31,7 @@ private regular single-link stage. Unbound stages, unfinished/live/unknown lanes
 changed identity, unsafe entries and colliding destination names refuse. A held
 reader blocks the exclusive guard with GC_BUSY; timestamps never steal it.
 
-The same owner-generation acquisition primitive is used by ordinary Store and
+The same owner-generation acquisition primitive is used by Store and
 retention. Both held lock-file identities, generation, root, output/registration,
 file identity/count/mtime and finite invocation budget are rechecked. No managed
 reader/GC can overlap the move. The unique pending output/launch and registered

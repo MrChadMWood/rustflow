@@ -390,7 +390,7 @@ impl SqliteTaskStore {
         })
     }
 
-    /// Submit an explicit typed stage result through the ordinary acceptance
+    /// Submit an explicit typed stage result through the acceptance
     /// transaction. A retained exact replay needs no live source or CAS read.
     pub fn complete_daily_campaign_stage(
         &mut self,

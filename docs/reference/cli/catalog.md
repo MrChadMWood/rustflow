@@ -11,16 +11,16 @@ positional arguments:
   COMMAND
     upstream            read supplied DATA ancestry for one accepted task
                         attempt
-    export-sqlite       publish a retained old-route SQLite run with optional
-                        selected evidence
+    export-sqlite       publish a retained SQLite run recorded outside the
+                        execution engine, with optional selected evidence
     export-postgres     publish a retained run from a dedicated PostgreSQL
                         reader
     export-capture      publish an exact retained SQLite delivery cut
-    export-workspace    publish every run of up to eight execution-engine or
-                        old-route SQLite databases as one catalog
+    export-workspace    publish every run of up to eight SQLite databases,
+                        whichever route wrote them, as one catalog
     export-workspace-postgres
                         publish every run of up to eight PostgreSQL
-                        deployments (execution-engine or old-route, one reader
+                        deployments (whichever route wrote them, one reader
                         profile each) as one catalog
     export-engine       publish every run of up to eight execution-engine
                         deployments as one catalog
@@ -61,7 +61,7 @@ options:
 
 ## rflow catalog export-sqlite
 
-Publish a retained old-route SQLite run with optional selected evidence.
+Publish a retained SQLite run recorded outside the execution engine, with optional selected evidence.
 
 ```text
 usage: rflow catalog export-sqlite [options] DB DIRECTORY RUN [ASSET ...]
@@ -91,7 +91,8 @@ options:
                         SQLite named-output consumer
   --receipt-lineage INCARNATION REVISION
                         select supplied DATA lineage and impact for one
-                        settled old-route SQLite revision
+                        settled SQLite revision recorded outside the execution
+                        engine
   --retained-upstream INPUT ROOT_PIN
                         with --ancestry, pin a retained publication for this
                         exact supplied input
@@ -140,7 +141,7 @@ options:
 
 ## rflow catalog export-workspace
 
-Publish every run of up to eight execution-engine or old-route SQLite databases as one catalog.
+Publish every run of up to eight SQLite databases, whichever route wrote them, as one catalog.
 
 ```text
 usage: rflow catalog export-workspace [-h] [--failure-messages]
@@ -167,7 +168,7 @@ options:
 
 ## rflow catalog export-workspace-postgres
 
-Publish every run of up to eight PostgreSQL deployments (execution-engine or old-route, one reader profile each) as one catalog.
+Publish every run of up to eight PostgreSQL deployments (whichever route wrote them, one reader profile each) as one catalog.
 
 ```text
 usage: rflow catalog export-workspace-postgres [-h] [--failure-messages]

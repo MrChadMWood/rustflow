@@ -33,7 +33,7 @@ def execute_task(channel, binding, task, permission):
             | ({"secret_bindings"} if "secret_bindings" in task else set())
             | ({"result_reporting"} if "result_reporting" in task else set()),
         )
-        # Invocation-level ordinary-Python trust does not widen provider reports.
+        # Invocation-level Python trust does not widen provider reports.
         require(
             task.get("result_reporting", "RESTRICTIVE_V1")
             in ("RESTRICTIVE_V1", "TRUSTED_PYTHON_V1")

@@ -1,4 +1,4 @@
-"""Graph-backed assets lower into ordinary native tasks and exact output ports."""
+"""Graph-backed assets lower into native tasks and exact output ports."""
 
 import copy
 import hashlib

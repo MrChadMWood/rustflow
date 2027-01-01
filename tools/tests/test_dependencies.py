@@ -1,4 +1,4 @@
-"""Fail-closed LF-T002 incorporation controls, independent of remote availability."""
+"""Fail-closed dependency incorporation controls, independent of remote availability."""
 import copy
 import importlib.util
 from pathlib import Path

@@ -1154,7 +1154,7 @@ def retried_linked_rerun(lane, flow, python, *, codec="json"):
 
 def stage_source(root, native, env):
     # Same package-relative native seam as the installed SDK, with no wheel,
-    # network, dependencies or PYTHONPATH inherited by any ordinary worker.
+    # network, dependencies or PYTHONPATH inherited by any worker.
     venv = root / "venv"
     command("source venv", [sys.executable, "-I", "-m", "venv", "--without-pip", venv], root, env)
     python = venv / "bin" / "python"

@@ -189,7 +189,7 @@ impl<'a> GenerationPlan<'a> {
 
     /// Reuse only a completed, exact immutable construction-member identity.
     /// Whole-record measurement, schema/graph and every later gate are unchanged.
-    /// A missing or mismatched witness uses the ordinary identity gate in place.
+    /// A missing or mismatched witness uses the identity gate in place.
     pub fn new_with_construction_identity(
         definition: &'a Value,
         profile: &'a OperationalProfile,
@@ -253,7 +253,7 @@ impl<'a> GenerationPlan<'a> {
             templates.insert(node, ordinal);
         }
 
-        // Propagate the greatest template ancestor rank through every ordinary
+        // Propagate the greatest template ancestor rank through every
         // and logical vertex in the admitted DAG. No template-edges-only graph.
         spend(graph.incoming.len())?;
         let mut counts: Vec<_> = graph.incoming.iter().map(Vec::len).collect();
@@ -561,7 +561,7 @@ impl GenerationReadiness {
     /// Reborrow this exact admitted static plan, without graph/identity admission
     /// or canonical serialization of the Definition. This is not native execution
     /// authority. A borrowed-view memory fit miss is optional: callers may use
-    /// ordinary full admission instead. Actual meter/decoder failures propagate.
+    /// full admission instead. Actual meter/decoder failures propagate.
     pub fn plan_with_meter(
         &self,
         charge: &mut impl FnMut(usize) -> Result<(), Error>,

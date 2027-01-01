@@ -1,4 +1,4 @@
-//! Disposable PostgreSQL old-route materialization stores and internal invocation journeys.
+//! Disposable PostgreSQL PreviewStore materialization stores and internal invocation journeys.
 use super::*;
 use ::postgres::{Client, Config, NoTls};
 use flow_model::{
@@ -17,7 +17,7 @@ use std::{
 mod acknowledged_archive;
 mod supplied_inputs;
 
-/// The frozen old-route writer of the local materialization store these
+/// The frozen PreviewStore writer of the local materialization store these
 /// catalog readers export. `rflow materialize` runs on the execution engine,
 /// so the fixtures seed the old store through the installed package's frozen
 /// native `materialize` command (`tests/installed/old_materialization.py`).
@@ -26,7 +26,7 @@ const OLD_MATERIALIZATION_STORE: &str = concat!(
     "/../../tests/installed/fixtures/old_materialization_store.py"
 );
 
-/// Write an old-route materialization store for `source` into `database` on the
+/// Write a PreviewStore materialization store for `source` into `database` on the
 /// fixture socket with the venv of the wheel-installed `cli`, and return the
 /// native report.
 fn old_materialization_store(cli: &Path, database: &str, source: &Path, cas: &Path) -> Value {
@@ -50,7 +50,7 @@ fn old_materialization_store(cli: &Path, database: &str, source: &Path, cas: &Pa
         .unwrap();
     assert!(
         output.status.success() && output.stderr.is_empty(),
-        "old-route materialization store failed: {}",
+        "PreviewStore materialization store failed: {}",
         output.status
     );
     serde_json::from_slice(&output.stdout).unwrap()

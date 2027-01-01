@@ -529,7 +529,7 @@ impl<S: Store> Engine<S> {
     ///
     /// `replace` names an incarnation to drain in the same transaction (the
     /// explicit takeover): it admits nothing new from this commit on and
-    /// settles what it holds through the ordinary drain and lease rules.
+    /// settles what it holds through the drain and lease rules.
     pub fn register(&mut self, registration: &Registration<'_>) -> Result<Registered> {
         let Registration {
             incarnation,

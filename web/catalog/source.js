@@ -1207,7 +1207,7 @@ function catalogAt(root, base) {
             check(hasPackedHistory === Boolean(root.packed_layout));
             if (hasSuppliedInputs) check(await suppliedInputs(v, root, base), "Invalid supplied input detail");
             if (hasOrdinaryAncestry) check(fields.length === 7 && await ordinaryAncestry(v, root),
-                "Invalid ordinary ancestry detail");
+                "Invalid ancestry detail");
             if (hasReceiptLineage) {
                 check(fields.length === 7 && receiptDirectory(v, root, isPage), "Invalid receipt lineage directory");
                 freeze(v);

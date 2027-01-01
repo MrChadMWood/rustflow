@@ -1,4 +1,4 @@
-//! Automatic backfill: an opt-in policy that starts ordinary
+//! Automatic backfill: an opt-in policy that starts
 //! backfills over the gaps of one schedule.
 //!
 //! A flow's `backfill:` block in the project file (`flows.settings.FLOW`)
@@ -35,7 +35,7 @@
 //!    a tick skipped for another reason, so nothing but gaps can run.
 //! 5. The cursor moves past every tick examined.
 //!
-//! From there the backfill is an ordinary backfill campaign: lazy admission,
+//! From there the backfill is a backfill campaign: lazy admission,
 //! `max-active`, holds and once-only admission as for any run. The cursor
 //! is canonical JSON `{"through": S, "open": NAME, "started": N}`; a bare
 //! number (what apply writes) is a policy that has considered nothing.

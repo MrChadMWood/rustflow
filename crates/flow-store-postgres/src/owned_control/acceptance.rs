@@ -1,4 +1,4 @@
-//! Dedicated owner for ordinary native acceptance.
+//! Dedicated owner for native acceptance.
 
 use super::*;
 use flow_model::result_bundle::ResultBundle;
@@ -331,7 +331,7 @@ impl Acceptance {
         })
     }
 
-    /// Accept one ordinary asset task's local materializations and check
+    /// Accept one asset task's local materializations and check
     /// verdicts. Every referenced blob is verified durable in the trusted
     /// runner's local CAS (at most 64 KiB in total, before
     /// `verification_deadline`) outside SQL; the exact envelope is then

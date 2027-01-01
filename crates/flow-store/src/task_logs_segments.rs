@@ -319,7 +319,7 @@ pub(super) fn read(
         .collect();
     // Pre-growth wire admission: JSON wrappers replace newlines with commas;
     // original file bytes cover all retained headers/entries. Reserve fixed shell
-    // plus 128 bytes/report and the complete legacy representation if present.
+    // plus 128 bytes/report and the complete older representation if present.
     let legacy_name = format!("{source}.report");
     admit_response(
         snapshot.profile,
@@ -364,7 +364,7 @@ fn admit_response<'a>(
     p: &OperationalProfile,
     receipts: impl Iterator<Item = &'a Receipt>,
 ) -> Result<(), Error> {
-    let mut bound = 2048usize; // outer shell + optional legacy wrapper
+    let mut bound = 2048usize; // outer shell + optional older wrapper
     for r in receipts {
         bound = bound
             .checked_add(usize::try_from(r.identity.2).map_err(|_| Error("RESOURCE_LIMIT"))?)

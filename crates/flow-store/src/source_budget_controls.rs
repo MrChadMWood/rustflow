@@ -112,7 +112,7 @@ fn source_budget_expiry_blocks_native_builder_permission_and_compile_authorizati
     let environment_record = object!({"schema_version":1,"record_type":"environment","record_id":environment_id,"payload":serde_json::from_slice::<Value>(&raw).unwrap()});
     operation.finish(&old_store.connection, Ok(())).unwrap();
     drop(old_store);
-    // Start the candidate at genesis; do not reinterpret legacy launch/approval
+    // Start the candidate at genesis; do not reinterpret older launch/approval
     // histories as if they had been written under the new mandatory grammar.
     let path = historical.join("budget-workspace");
     initialize(&path, &event_id("command").unwrap(), &p).unwrap();
@@ -606,7 +606,7 @@ fn source_budget_expiry_blocks_native_builder_permission_and_compile_authorizati
         .unwrap();
     let workspace = state(&store.connection).unwrap();
     projection(&store.connection, "workspace", extra, &workspace, &p).unwrap();
-    // Defer only while exchanging primary keys; restore ordinary enforcement
+    // Defer only while exchanging primary keys; restore enforcement
     // before invoking native readers. Every referenced sequence still exists.
     store
         .connection

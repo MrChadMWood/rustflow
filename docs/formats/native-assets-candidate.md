@@ -1,16 +1,16 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Native asset registry candidate — LF-DX006
+# Native asset registry candidate
 
 The native asset registry names logical data products and records exact native
 execution provenance over existing immutable task Results. It uses the existing
 fenced writer, intents and records table. It does not execute providers or grant
-publication authority. Ordinary prepared Python/SDK code remains the external
+publication authority. Prepared Python/SDK code remains the external
 integration route.
 
 ## Operator commands
@@ -104,7 +104,7 @@ they neither authorize task reuse nor retain state between invocations.
 
 Snapshot deadlines remain anchored to snapshot opening. Writer validation and
 response admission finish before an explicit commit handoff. After that handoff,
-COMMIT and receipt completion are not interrupted or relabeled as an ordinary
+COMMIT and receipt completion are not interrupted or relabeled as a
 budget refusal: SQLite can report a progress interruption after committing.
 Genuine commit IO/ACK uncertainty retains the existing same-intent replay path.
 The deadline is cooperative between bounded Rust stages and during SQLite VM

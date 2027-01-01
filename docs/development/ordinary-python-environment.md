@@ -1,4 +1,4 @@
-# Ordinary Python process selection
+# Python process selection
 
 `flow_runtime::python_environment::PythonEnvironment` builds a `Command` from a
 locally configured interpreter path or an existing standard venv directory. It
@@ -9,7 +9,7 @@ unlaunchable selection fails at spawn; it never falls back to system Python.
 There is no candidate profile, exact executable/tree hash or host admission in
 this helper. An optional lock or immutable image can be implemented separately.
 
-`command()` starts an ordinary interpreter: it inherits the caller's environment
+`command()` starts an interpreter: it inherits the caller's environment
 unchanged and Python honours it, including `PYTHONPATH`, other `PYTHON*` settings
 and the user site. Normal site initialization and venv packages work. RustFlow
 does not filter the environment; the interpreter and its environment (including
@@ -29,7 +29,7 @@ outside SQL. The caller owns output validation and bounds, environment and secre
 provisioning, deadlines, process supervision and durable result preparation.
 Do not translate process errors into successful returns or use this helper to
 dispatch protected work outside its admission and recovery rules. Neither the
-legacy executor nor the native worker is changed by this slice.
+older executor nor the native worker is changed by this slice.
 
 ## Local evidence and limits
 
@@ -54,10 +54,10 @@ reachability and protected/remote execution are outside this slice.
 
 This is a developer launch proof, not an installed feature or an alternative
 execution path. It does not touch native uploads, stores, or acceptance.
-The [ordinary exchange successor](ordinary-attempt-descriptors.md#trusted-launch-in-the-ordinary-exchange-internal-only)
+The [exchange successor](ordinary-attempt-descriptors.md#trusted-launch-in-the-exchange-internal-only)
 uses this topology internally with or without stages, without public activation.
 
-**Why the probe was needed.** Direct ordinary launch passes the worker's environment
+**Why the probe was needed.** Direct launch passes the worker's environment
 and uses a process group for cleanup; that does not enforce an exec-time FD
 allowlist. The former stage handoff opened `/proc/<runner-pid>/fd/<n>` in the
 worker and depended on same-UID procfs and ptrace/DAC policy. The
@@ -75,7 +75,7 @@ util-linux `unshare` and the system's already-provisioned `newuidmap`/`newgidmap
 helpers. The mapping helpers may themselves be installed set-ID or with file
 capabilities; no caller gains host root and the task does not participate in
 mapping. The task pair must not overlap any privileged identity, other account
-or untrusted workload. Refuse this mode if ordinary mapping, group clearing or
+or untrusted workload. Refuse this mode if mapping, group clearing or
 the role transition is unavailable; do not fall back to same-UID execution or
 change procfs, ptrace, or namespace policy.
 
@@ -112,7 +112,7 @@ policy combinations or cross-attempt isolation.
 ### Opt-in local evidence
 
 Use a non-root Linux account **already** provisioned with subordinate IDs and
-ordinary mapping tools. Select one existing allocation from each of
+mapping tools. Select one existing allocation from each of
 `getsubids "$(id -un)"` and `getsubids -g "$(id -un)"`; the scratch parent must
 be searchable by the task. The numbers below are the test host's allocation,
 not defaults. No listener, service, credential, sudo, or machine setup is needed

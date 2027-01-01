@@ -525,7 +525,7 @@ def build_parser():
     ordinary_upstream.add_argument("task", metavar="TASK", help="exact task name")
     ordinary_upstream.add_argument("attempt", metavar="ATTEMPT", help="exact accepted attempt ID")
     export_sqlite = catalog_commands.add_parser(
-        "export-sqlite", help="publish a retained old-route SQLite run with optional selected evidence",
+        "export-sqlite", help="publish a retained SQLite run recorded outside the execution engine, with optional selected evidence",
         usage="%(prog)s [options] DB DIRECTORY RUN [ASSET ...]", allow_abbrev=False,
     )
     export_sqlite.add_argument("db", metavar="DB", help="owner-private native SQLite database")
@@ -554,7 +554,7 @@ def build_parser():
     )
     export_sqlite.add_argument(
         "--receipt-lineage", action="append", nargs=2, metavar=("INCARNATION", "REVISION"),
-        help="select supplied DATA lineage and impact for one settled old-route SQLite revision",
+        help="select supplied DATA lineage and impact for one settled SQLite revision recorded outside the execution engine",
     )
     inactive_ancestry = export_sqlite.add_mutually_exclusive_group()
     inactive_ancestry.add_argument(
@@ -589,7 +589,7 @@ def build_parser():
     export_capture.add_argument("--pins", metavar="PROFILE", required=True)
     export_workspace = catalog_commands.add_parser(
         "export-workspace",
-        help="publish every run of up to eight execution-engine or old-route SQLite databases "
+        help="publish every run of up to eight SQLite databases, whichever route wrote them, "
         "as one catalog",
         allow_abbrev=False,
     )
@@ -598,8 +598,8 @@ def build_parser():
     _add_catalog_export(export_workspace)
     export_workspace_postgres = catalog_commands.add_parser(
         "export-workspace-postgres",
-        help="publish every run of up to eight PostgreSQL deployments (execution-engine or "
-        "old-route, one reader profile each) as one catalog",
+        help="publish every run of up to eight PostgreSQL deployments (whichever route wrote "
+        "them, one reader profile each) as one catalog",
         allow_abbrev=False,
     )
     export_workspace_postgres.add_argument("directory", metavar="DIRECTORY", help="dedicated static directory")
@@ -1894,7 +1894,7 @@ def _main(argv, deployments):
             request = ["mapped", "bind-window", options.profile], local._encode(graph)
         elif options.command == "mapped" and options.operation in ("run-window", "resume-window"):
             mode = "run" if options.operation == "run-window" else "resume"
-            # monthly_window keeps the run on its old route: read the graph
+            # monthly_window keeps the run on its PreviewStore route: read the graph
             # as bind-window does (declared assets are the window's
             # publication, not engine-recorded), so the pins it bound match.
             checked = local._run_request(options.graph, options.db, 1, command=mode, code=False)

@@ -1,11 +1,11 @@
 //! Installed Linux preview for one producer of 1–4 declared, unpartitioned assets,
-//! optionally followed by 1–3 ordinary scalar tasks connected by control edges.
+//! optionally followed by 1–3 scalar tasks connected by control edges.
 //! A standalone producer can instead request one or two declared assets as a
 //! proper subset. Only the selected scopes are reserved and credited.
 //! A standalone single-output producer may instead pin completed-empty coverage
 //! with no artifact, return value or checks. SQLite also pins a standalone
 //! pair with one materialization and one completed-empty slot.
-//! Gated graphs support one ordinary prerequisite and up to two scalar followers;
+//! Gated graphs support one prerequisite and up to two scalar followers;
 //! the prerequisite can opt into a bounded local artifact return. Both stores
 //! also support two scalar prerequisites and up to one scalar follower. No
 //! producer attempt or write reservation precedes prerequisite success.
@@ -77,7 +77,7 @@ pub(super) fn has_key_table(conn: &Connection) -> Result<bool> {
 }
 /// Declared assets of one materialized task.
 pub const MAX_OUTPUTS: usize = 4;
-/// Declared assets per ordinary `rflow run` task (the plan's per-task bound).
+/// Declared assets per `rflow run` task (the plan's per-task bound).
 pub const MAX_ORDINARY_OUTPUTS: usize = 16;
 const ID_LIMITS: Limits = Limits {
     bytes: 4096,
@@ -154,7 +154,7 @@ impl PreviewMaterialization {
         self.selection.as_ref()
     }
 
-    /// Whether this key belongs to the ordinary all-required materialization contract.
+    /// Whether this key belongs to the all-required materialization contract.
     /// Whether this plan may pin the classified staging retry: one
     /// fixed-delay retry on a standalone all-required batch of 2–4 outputs.
     pub fn supports_staging_retry(&self, policy: RetryPolicy) -> bool {
@@ -481,8 +481,8 @@ impl PreviewMaterialization {
         })
     }
 
-    /// Pin the declared outputs of one ordinary `rflow run` asset task: the
-    /// standalone route's slots, bound to the ordinary run, with explicit
+    /// Pin the declared outputs of one `rflow run` asset task: the
+    /// standalone route's slots, bound to the run, with explicit
     /// completeness and named checks. `checks` holds (name, asset, severity).
     pub fn ordinary_contract(
         task: &str,
@@ -752,7 +752,7 @@ impl SqliteTaskStore {
     }
 
     /// Create-only publication of the preview graph, contract and write
-    /// declaration. Use ordinary native claim and verified local completion.
+    /// declaration. Use native claim and verified local completion.
     pub fn submit_preview_materialization(&mut self, plan: &PreviewMaterialization) -> Result<()> {
         self.submit_materialization_graph(plan, None, None)
     }
@@ -806,7 +806,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Atomically install a required-output producer gated by one ordinary
+    /// Atomically install a required-output producer gated by one
     /// prerequisite that may return either an inline scalar or a verified local
     /// preview artifact. Any followers remain scalar and follow the producer.
     /// This binds the native graph and return contract, not the producer's bytes.
@@ -824,7 +824,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Atomically install two distinct ordinary scalar roots, a producer that
+    /// Atomically install two distinct scalar roots, a producer that
     /// requires both to succeed, and at most one scalar control descendant.
     /// If present, the descendant must follow the producer and may also follow
     /// the roots. Input names and value delivery are the caller's responsibility.
@@ -1130,7 +1130,7 @@ pub(super) fn exists(tx: &Connection) -> Result<bool> {
 }
 
 /// The DAG and the pinned standalone coverage routes are closed to generic
-/// submission and assessed release. Preserve legacy standalone paths.
+/// submission and assessed release. Preserve older standalone paths.
 pub(super) fn closed(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM preview_materialization_dag)

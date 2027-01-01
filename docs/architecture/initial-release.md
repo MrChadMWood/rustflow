@@ -43,11 +43,11 @@ useful correctness boundaries, not a promise of upgrade support.
   native engine; RustFlow's own housekeeping runs as engine maintenance jobs
   under the same authority.
   Assets/partitions express data identity, selection, evidence and lineage.
-- Ordinary return values, including `False` and `None`, mean execution success
+- Return values, including `False` and `None`, mean execution success
   unless the author selects another completion contract. Task success,
   completed-empty coverage, materialization, data change, checks and confirmed
   consumption are distinct. Routine IDs and native acceptance are automatic;
-  ordinary work needs no publication ceremony or mandatory business check.
+  work needs no publication ceremony or mandatory business check.
 - SQLite serves local execution and multiple workers on one host. PostgreSQL
   serves shared persistent coordination. Common atomic commands and per-task
   claims replace the run-wide owner lock. No database transaction spans user code.
@@ -60,7 +60,7 @@ useful correctness boundaries, not a promise of upgrade support.
   task-domain ownership are optimizations that preserve hard eligibility and
   task authority. There is no worker-to-asset routing or worker asset-ownership
   layer.
-- Ordinary supported environments, packaging, CLI/SDK commands, durable retries,
+- Supported environments, packaging, CLI/SDK commands, durable retries,
   scoped resume/reconcile/cancel, selection, checkpoints and remote reattachment
   are required. Stronger reproducibility is optional. No custom interpreter,
   SQLite build or single filesystem is the definition of supported operation.
@@ -76,7 +76,7 @@ useful correctness boundaries, not a promise of upgrade support.
 - Standard OpenLineage storage replay preserves origin/raw facets without
   native execution authority. Declared, execution and observed lineage remain
   distinct. A coherent static asset/run catalog works with RustFlow stopped.
-  dbt/dlt/SQLMesh and other tools normally run as ordinary tasks/packages.
+  dbt/dlt/SQLMesh and other tools normally run as tasks/packages.
 
 The absence of worker asset ownership does not remove the plan's native
 overlapping-output admission and resource-generation checks. Those protect
@@ -85,12 +85,12 @@ Native fencing also does not guarantee exactly-once arbitrary external effects.
 
 ## Initial-release Python object passing
 
-An ordinary Python task can return a supported object and a downstream task
-receives the reconstructed value as an ordinary argument, including after a
+A Python task can return a supported object and a downstream task
+receives the reconstructed value as an argument, including after a
 restart or on a separately provisioned compatible worker. No task-body
 serialization, artifact handle, filename or asset declaration is required.
 Support structured values, Python-specific containers and importable custom
-classes, representative NumPy and pandas/Polars values, and ordinary packaged
+classes, representative NumPy and pandas/Polars values, and packaged
 custom codecs. Document what each codec preserves, including numeric precision,
 container type, and array/table dtype, schema, index, null and timezone
 metadata. Reject unsupported values rather than silently changing their type or
@@ -101,7 +101,7 @@ checkpoints retain their separate progress contract.
 RustFlow retains an immutable, versioned output contract alongside exact native
 receipt and byte identity. It resolves the same decoder and compatibility
 requirements in dependency binding, retry, resume, selected rerun and checkpoint
-re-entry. Ordinary scalar, structured and custom results use the same input
+re-entry. Scalar, structured and custom results use the same input
 resolution, scheduling, placement, acceptance and recovery semantics. Small
 inline values and external artifacts are representations, not separate execution
 routes. Retire superseded preview handling as the shared implementation replaces
@@ -115,7 +115,7 @@ repetition of an effectful body. Passive operations never load object payloads,
 import project code or require scientific dependencies.
 
 Pickle and custom codecs are explicit trusted execution policies, not implied by
-byte integrity. Importable project code and compatible packages use ordinary
+byte integrity. Importable project code and compatible packages use
 environments, not exact host/interpreter paths. Explain and enforce decoder,
 execution and storage-access compatibility before dispatch when known, and
 report load failures without running the consumer body. The shared installed
@@ -125,8 +125,8 @@ are incremental evidence only. Python 3.11 and PostgreSQL 16 are target floors;
 record separately the versions and isolation actually qualified.
 
 Python and YAML lower codec choices to the same model. Named outputs, resource
-and asset I/O use that model without treating an ordinary object as asset
-coverage. Ordinary object handoff does not depend on the full asset feature
+and asset I/O use that model without treating an object as asset
+coverage. Object handoff does not depend on the full asset feature
 set. Native artifact tests are a foundation; they do not show installed object
 passing.
 
@@ -153,20 +153,20 @@ This section adds to [Python object passing](#initial-release-python-object-pass
 It describes required initial-release behavior, not implemented support or a
 test result.
 
-Support ordinary, unmodified dependencies and external systems, retaining the
+Support unmodified dependencies and external systems, retaining the
 Python 3.11+ and PostgreSQL 16+ support direction. Separate required correctness
 capabilities, optional accelerators and actually tested versions/configurations.
 Development locks and benchmark fixtures do not impose exact runtime versions.
 Do not require a private interpreter/database fork, mandatory database extension
 or another distributed service merely to obtain the optimized path.
 
-Microbatch processing is repeated finite work through the ordinary task
+Microbatch processing is repeated finite work through the task
 lifecycle. Keep arbitrary supported Python values, variable task durations and
 useful graph/payload sizes; document finite resource policies and diagnostics.
 Fixed-size events, scalar-only returns, tiny preview caps, uniform task durations
 or compulsory manual serialization/splitting must not define the benchmarkable
 product. The object requirement owns the general codec, module, dependency and
-managed payload contract. Ordinary tasks, capture, consumers, assets, checks,
+managed payload contract. Tasks, capture, consumers, assets, checks,
 user-written maintenance, backfills and integrations use one native lifecycle, with suitable
 adapters and codecs rather than another scheduler, retry store or result engine.
 
@@ -185,7 +185,7 @@ atomically accepts its cursor revision, exact immutable references or explicit
 completed-empty evidence, schema evidence and completion; consumers account for
 exact accepted inputs at a fixed cut under their selected destination/effect
 contract. Empty polls preserve backlog. Confirmed no-op consumption need not
-imply materialization or data change. Ordinary success gains no universal
+imply materialization or data change. Success gains no universal
 external-receipt requirement. Logical source/application identities survive
 restart and regrouping; request groups and page tokens do not define them.
 
@@ -197,7 +197,7 @@ work continues. Bound outstanding requests, task slots, bytes, connections and
 staging; reserve progress for renewal/cancellation/control work and maintain
 useful fairness among microbatches, regular tasks, maintenance and backfills.
 Basic operation does not depend on optional task-domain ownership or affinity.
-External timers and optional loops may wake ordinary evaluators; all-off systems
+External timers and optional loops may wake evaluators; all-off systems
 make no scheduling progress until something wakes them.
 
 Choose portable optimizations from measurements of equivalent real workloads at
@@ -251,8 +251,8 @@ RustFlow's own housekeeping (retention, history export, lineage emission,
 catalog and contract generation) is engine maintenance: claimable jobs under
 the same leases, fences, eligibility and one authority as tasks, performed by
 any worker whose role allows it, in bounded batches. It is not a second
-scheduler and needs no resident process. Maintenance a user writes remains an
-ordinary task. Workers hold every role by default.
+scheduler and needs no resident process. Maintenance a user writes remains a
+task. Workers hold every role by default.
 
 Decided 25 December 2026: a run never applies the project file on its
 own, on any backend. A run on a target that has not applied the project as it
@@ -293,7 +293,7 @@ Acceptance cases:
 ## Core semantics
 
 Tasks are the sole execution unit. Assets/partitions identify logical data, and
-ordinary functions can consume or produce none, one or many. A non-subsettable
+functions can consume or produce none, one or many. A non-subsettable
 MultiAsset remains one invocation, while task-group members remain
 independently executable tasks. Authoring conveniences, YAML and maintained
 tool packages lower to or invoke this same model.
@@ -342,7 +342,7 @@ ordering/holds, progress and current catalog queries. Use immutable local/S3
 artifacts in useful native formats. Export scan-oriented history in typed,
 bounded Parquet batches with small manifests; keep old-run point reads
 efficient. Parquet is not the coordination database and S3 is not a control
-backend. Iceberg is outside internal persistence scope, while ordinary tasks
+backend. Iceberg is outside internal persistence scope, while tasks
 can operate on user Iceberg assets.
 
 Export reserves exact outbox membership, writes files, publishes an accepted

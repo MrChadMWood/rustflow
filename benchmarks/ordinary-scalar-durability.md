@@ -210,9 +210,9 @@ completed resume, and source-free inspection.
 These are end-to-end times for a waiting-heavy workload on one host.
 They measure neither sustained throughput nor independently deployed workers.
 
-### Installed ordinary plan task-count boundary
+### Installed plan task-count boundary
 
-The exact `2a593c9d` wheels each ran a 64-task, four-layer ordinary
+The exact `2a593c9d` wheels each ran a 64-task, four-layer
 JSON graph with four inputs per non-root task, 4–16 KiB generated
 payloads, 5 ms body sleeps, and two local worker slots. The fixture
 used SQLite format 85 or dedicated-socket PostgreSQL 16.4. Both slots
@@ -370,7 +370,7 @@ receipts on completed resume, and source-free inspection. One worker ran
 each sample. The batch used SQLite format 88 WAL with `synchronous=FULL`
 and dedicated PostgreSQL 16.4 with synchronous commits, `fsync`, and
 `full_page_writes`. Both stores used the same persistent Btrfs filesystem.
-The maintained gate had finished; ordinary host load remained (one-minute
+The maintained gate had finished; host load remained (one-minute
 load average 1.71 before sampling and 1.67 afterward).
 
 | Backend | Requested sleep per task | Fresh run median (range) | Completed resume median | Source-free inspect median |
@@ -498,7 +498,7 @@ The numbers are descriptive of this machine and fixture. With five runs per
 backend/duration, the median and range are useful context; p95 and p99 would
 essentially describe the last sample. No tail, scale or general backend
 performance claim follows. This does not measure CPU use, WAL traffic, queue
-fairness, shared workers, artifact I/O, fault recovery or full M6-02.
+fairness, shared workers, artifact I/O, fault recovery or multi-host scale.
 
 ## Format-80 development wheel
 

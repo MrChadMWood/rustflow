@@ -161,7 +161,7 @@ fn retains_the_observed_reader_and_pre_switch_unacknowledged_export() {
     );
     assert_eq!(observed_head(f, "successor"), s.head);
 
-    // Ordinary recovery still owns the ACK, using the very objects reported.
+    // Recovery still owns the ACK, using the very objects reported.
     assert_eq!(
         f.acquire(&s.scope).unwrap().export_next(1).unwrap(),
         Some(archive.manifest)

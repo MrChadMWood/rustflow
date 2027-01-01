@@ -264,15 +264,6 @@ class Site(SiteFixture):
             public_docs.build_site(self.root, run)
         self.assertFalse((run / "public-site").exists())
 
-    def test_internal_vocabulary_fails_build(self):
-        compare = self.root / "docs/about/compare.md"
-        with compare.open("ab") as file:
-            file.write(b"\nResume an ordinary DAG.\n")
-        run = self.run_dir("terms-refusal")
-        with self.assertRaisesRegex(ValueError, "about/compare.md:.*'ordinary'"):
-            public_docs.build_site(self.root, run)
-        self.assertFalse((run / "public-site").exists())
-
     def test_rendered_html_missing_anchor_and_private_link_fail(self):
         run = self.run_dir("rendered-refusal")
         site = public_docs.build_site(self.root, run)

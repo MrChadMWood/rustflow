@@ -6,7 +6,7 @@ Implementation entry points: `crates/flow-runtime/src/exec` (the worker loop) an
 `crates/flow-artifacts`; the rest of `flow-runtime` is frozen.
 New work goes on the execution-engine path; see [where new work goes](../../../AGENTS.md#where-new-work-goes).
 
-Runtime executes compatible work after committed admission. Support ordinary
+Runtime executes compatible work after committed admission. Support
 interpreters/environments and actual platform facilities rather than exact
 candidate machine hashes. Keep resource construction/cleanup, process handling,
 timeouts, absolute deadlines, remote continuation and truthful cancellation
@@ -17,7 +17,7 @@ it is not a sandbox or permission to manufacture accepted outcomes.
 
 ### Variable-duration work on the common task path
 
-Required composition: ordinary scalar/object returns and finite microbatch work
+Required composition: scalar/object returns and finite microbatch work
 use the same installed lifecycle and native authority. Reuse existing renewal,
 artifact and recovery commands; a reusable native helper or an embedding test
 does not by itself qualify the installed caller. Keep the Python-object contract
@@ -67,7 +67,7 @@ unconfirmed submission, use `check` rather than treating the failed reply
 as proof of non-commit. The dedicated runner still requires fresh reservation
 and dispatch-authorization acknowledgments. This route cannot bypass an
 active worker policy. Deployment routing must
-not register the same protected body as ordinary unscoped work under another
+not register the same protected body as unscoped work under another
 invocation ID.
 
 Trusted Rust workers can use `gated_once_worker::run_registered_once` with a
@@ -79,7 +79,7 @@ or bytes loaded during preflight, and runs only after fresh reservation and
 dispatch-authorization acknowledgments. The registration must bind the actual
 implementation and output encoder to the planner's definition and contract;
 the Rust API is not a sandbox or a way to attest arbitrary code. A miss or
-ambiguous reply never falls back to ordinary or replacement execution. This
+ambiguous reply never falls back to unprotected or replacement execution. This
 is an embedding entry point, not a generic CLI worker or a combined
 destination-and-output runner.
 
@@ -226,7 +226,7 @@ invocation, including on an inactive SQLite copy. It verifies the audit,
 full accepted bundle and confirmation, and the exact consumed-input links in
 one matching-incarnation snapshot. An exact miss is distinct from invalid
 retained history. This does not read artifact bytes or the destination, replay
-the decision, or grant authority. Legacy reconciliation lookup stays separate.
+the decision, or grant authority. Older reconciliation lookup stays separate.
 
 On Linux, use the read-only SQLite CLI projection:
 
@@ -247,7 +247,7 @@ For a first-attempt write-once task on SQLite or PostgreSQL, trusted workers use
 keys and write scopes after restart. `run_gated_once` checks pinned input
 availability through a read-only caller callback, then requires both a fresh
 reservation and a separately acknowledged dispatch grant before running the
-body or preparing its ordinary outcome. The native reservation rechecks
+body or preparing its outcome. The native reservation rechecks
 predecessors and excludes named recovery replacements. Missing acknowledgments
 do not prove non-commit and cause no retry or fallback. This seam does not
 construct task bodies, fetch input bytes, or provide a public worker route.
@@ -275,7 +275,7 @@ input and completion pins from exact accepted materializations, requires
 `Hold` on loss, and persists the native predecessor set with the protected
 binding. The registered worker uses `GatedTaskPlan::run`, which goes through
 the existing reservation and one-shot grant. A protected task is never run
-as an ordinary task, and a ready predecessor alone grants no authority.
+as a task, and a ready predecessor alone grants no authority.
 
 After restart, `GatedTaskPlan::recover` can reconstruct this route by exact
 invocation ID on an active SQLite deployment. The recipe pins the capture
@@ -284,9 +284,9 @@ selection against the retained intent rather than scanning pending inputs.
 The worker supplies the expected operation, scope digest and full writes from
 the same trusted configuration that provisions its destination adapter. The
 database does not supply destination connection settings or credentials.
-Missing recipes and mismatches do not authorize ordinary or replacement
+Missing recipes and mismatches do not authorize unprotected or replacement
 execution. An inactive copy must be validated and freshly activated before
-recovery. This does not expose public planner declarations, change ordinary
+recovery. This does not expose public planner declarations, change
 polling, or add PostgreSQL planner wiring or protected routing metadata.
 
 `native_worker::discover_gated_tasks` scans a separate bounded SQLite candidate
@@ -300,7 +300,7 @@ keys and write exclusion must still pass the recovery and dispatch checks.
 library entry point. It reads the explicit exact accepted selection, checks
 artifact availability through a required caller-provided verifier, and obtains
 an acknowledged native claim for the exact persisted consumption intent before
-calling the destination. A plain protected claim, ordinary task, different
+calling the destination. A plain protected claim, unprotected task, different
 selection, or failed/ambiguous native claim does not grant this authority.
 
 The trusted destination adapter binds the stable operation to the exact
@@ -316,7 +316,7 @@ second destination call.
 
 The caller owns authorization for consumer, generation, operation and the
 complete canonical scopes. An availability check is not a retention pin.
-This entry point is not a global policy gate for ordinary submissions and does
+This entry point is not a global policy gate for submissions and does
 not reconcile a held attempt after lease expiry, process loss or restore. It
 does not fence a destination that ignores the stable operation or can still
 accept a delayed write. Public planner wiring and production adapters are
@@ -468,7 +468,7 @@ The selection `policy` must be the digest of that
 [completed-empty order](store.md#postgresql-completed-empty-ordered-boundary),
 so the predicate is fixed for the scope. Under `task_success` the exact empty
 receipt satisfies the boundary. Under `materialization` the successor stays
-`not_admitted`. Later units use ordinary `after` orders.
+`not_admitted`. Later units use `after` orders.
 An ordered run lacking predecessor confirmation returns `not_admitted`
 without spending a native attempt or application key. The ordered reservation
 does not grant dispatch; the common dispatch gate still must acknowledge a
@@ -647,7 +647,7 @@ the same reply, the losing descriptor and substituted bytes refuse. The
 winning landing must contain its complete interval. If the shorter interval
 wins, the longer file is re-observed from the actual winning cursor and only
 the remaining change is accepted at the next revision. This is private
-ordinary capture evidence, not scheduled admission, destination application
+capture evidence, not scheduled admission, destination application
 or a guarantee that a losing attempt leaves no unreferenced CAS bytes.
 
 Use the same exact-wheel provenance procedure linked above, with the fixture
@@ -678,7 +678,7 @@ store and local CAS; the source read and artifact verification are each bounded
 to 4 KiB. This is not a hard I/O deadline on general filesystems.
 
 Changed bytes at the same interval, an attempt to re-pin those bytes, and a
-missing source do not produce a completion. A second ordinary attempt on a
+missing source do not produce a completion. A second attempt on a
 separate landing scope is cancelled through the native hold path; its stale
 fence cannot publish even when it returns the exact source observation.
 A different active attempt with the already-advanced source predecessor also refuses.
@@ -697,7 +697,7 @@ cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox \
 The [installed owner-issued orders poll](../../runbooks/local-captures.md#run-an-owner-issued-orders-poll)
 retains the original plan under a stable invocation identity for this
 workspace and source predecessor. Only the trusted stock reader runs under
-that ordinary claim. Native completion requires the exact issued observation
+that claim. Native completion requires the exact issued observation
 and the original fence; a plain successful return cannot satisfy either
 batch or empty capture. If source or artifact preparation fails, the
 admitted task is held. After an uncertain completion, an exact stopped read
@@ -724,11 +724,11 @@ source and refuses declaration replacement or a version-1 downgrade.
 python3 -B tests/installed/ordinary_capture_declaration.py "$wheel"
 ```
 
-On SQLite, [an ordinary DAG can link an accepted landing](../../runbooks/local-capture-freshness.md#supply-an-accepted-landing-to-a-dag)
+On SQLite, [a DAG can link an accepted landing](../../runbooks/local-capture-freshness.md#supply-an-accepted-landing-to-a-dag)
 using the owner plan and exact materialization. It seals the native capture
 bundle and original receipt in the existing linked DATA record, stages the
 verified bytes under the target CAS namespace, and runs only the downstream
-ordinary graph. Resume reuses the same proof with no producer workspace. The
+graph. Resume reuses the same proof with no producer workspace. The
 installed `tests/installed/ordinary_capture_link.py` checks stopped inspection,
 missing exact bytes, and empty or crossed source evidence. Reading a DATA
 input here does not confirm a protected destination.
@@ -748,7 +748,7 @@ The [explicit schedule route](../../runbooks/local-captures.md#schedule-one-seal
 joins an immutable canonical occurrence to the same file reader and capture
 recorder. Manual submission and scheduled admission arbitrate the source
 position in native SQLite writes; an admitted but unclaimed scheduled root
-does not enter ordinary readiness. The source fixture
+does not enter readiness. The source fixture
 `scheduled_sealed_json_capture_reopens_and_feeds_exact_inbox` covers wake replay,
 manual/scheduled races, held reads, source-offline original receipts, and
 independent inbox confirmation after empty coverage.
@@ -919,7 +919,7 @@ contract is the existing explicit-empty contract for that source revision.
 The fixture reads the actual snapshot after claim, outside SQLite's
 transaction. Only the verified empty result reaches `complete_empty_capture`
 with the original fence; there is no inbox capture submission, second run
-or ordinary scalar result on the capture path.
+or plain scalar result on the capture path.
 
 After discarding the completion response and removing the source, the test
 reopens SQLite and resolves the exact completed-empty receipt by commit,
@@ -928,7 +928,7 @@ another claim or source read. A substituted snapshot and changed replay
 window are refused, the latter without changing durable SQLite bytes.
 A separate one-run control pins a noncurrent source predecessor and reaches
 native `Stale` without advancing it. A scalar `False` control on that root
-has an ordinary success receipt, but no exact empty-capture evidence; the
+has a success receipt, but no exact empty-capture evidence; the
 receipt cannot be replaced with capture. In the positive case, trigger and
 source each advance once, and there is one task, one attempt and no
 landing materialization or consumption.
@@ -1320,7 +1320,7 @@ lost reservation or grant response permits no destination call, including
 lookup. Only a separately acknowledged fresh gate grant allows dispatch.
 The route preserves the original operation identity and does not establish
 physical stop or prevent duplicate effects at an independent destination.
-Ordinary dispatch and the public audit endpoint do not select this route.
+Dispatch and the public audit endpoint do not select this route.
 
 On Linux with native SQLite:
 

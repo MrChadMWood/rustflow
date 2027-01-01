@@ -1,4 +1,4 @@
-"""LF-T013 exact identity conformance; no projection erases provenance fields."""
+"""Exact frontend identity conformance; no projection erases provenance fields."""
 
 import copy
 import base64

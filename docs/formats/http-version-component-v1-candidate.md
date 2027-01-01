@@ -1,16 +1,16 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# HTTP version component and native resource authority — LF-DX005
+# HTTP version component and native resource authority
 
 **Historical component scope:** closed artifact selection, operator-resource
 metadata review and isolated I/O. Its packets do not cover later integration.
 See [the native reporting successor](credentialed-driver-v1-candidate.md) for
-task-permit delivery, bounded framing and writer enforcement. Ordinary secret
+task-permit delivery, bounded framing and writer enforcement. Secret
 tasks retain the restrictive null/failure policy; task/provider exit remains open.
 
 ## Source and operator authority

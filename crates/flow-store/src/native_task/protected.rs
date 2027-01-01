@@ -114,7 +114,7 @@ impl SqliteTaskStore {
     }
 
     /// Reserve native admission explicitly. This library does not dispatch or
-    /// retry an external operation. Ordinary workers cannot claim this work.
+    /// retry an external operation. Workers cannot claim this work.
     pub fn claim_protected(
         &mut self,
         id: &InvocationId,
@@ -253,7 +253,7 @@ impl SqliteTaskStore {
                         && stored.invocation.loss_policy == LossPolicy::Hold
                         && stored.invocation.output_contract == local_preview::output_contract()
                     {
-                        // A noninitial ordinary Hold claim needs positive proof;
+                        // A noninitial Hold claim needs positive proof;
                         // losing both deferral witnesses cannot cold-start it.
                         return Err(CommandError::Format);
                     } else {
@@ -412,7 +412,7 @@ impl SqliteTaskStore {
             #[cfg(target_os = "linux")]
             let gated = gated || matches!(route, ClaimRoute::CampaignApply);
             let write_once = matches!(route, ClaimRoute::Once | ClaimRoute::GatedOnce);
-            // A declared ordinary once scope uses the regular preview claim,
+            // A declared once scope uses the regular preview claim,
             // with the same guards, reservation and hold as the once route.
             #[cfg(target_os = "linux")]
             let write_once = write_once

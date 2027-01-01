@@ -97,7 +97,7 @@ impl PendingApproval {
         let approval: Approval = serde_json::from_slice(&raw).map_err(|_| REFUSED)?;
         // Typed decoding refuses duplicate known fields. Comparing the shape
         // also rejects extra fields in the shared native ID structs, whose
-        // ordinary serde decoding allows additions.
+        // serde decoding allows additions.
         let shape: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| REFUSED)?;
         if shape != serde_json::to_value(&approval).map_err(|_| REFUSED)?
             || approval.version

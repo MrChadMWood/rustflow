@@ -15,7 +15,7 @@ exists on the engine), the **source checkpoint** (what has been read from the
 source; new here) and **consumer progress** (which landed versions each
 consumer has applied; new here).
 
-## 1. What r3.2 promises
+## 1. What the design promises
 
 | Promise | Source | Cases |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ consumer has applied; new here).
 | Each consumer has its own progress; a target rebuild is a separate, explicit event. Consumer and application identities survive restart, re-entry and regrouping. | PROTOCOLS 4.2, 4.4, 4.5; REVISED-PLAN 8.4 | W14, W19, W20, W25, W26, P29 to P34 |
 | Schema identity is evidence bound to the source, the batch and the reader separately; a schema change is not a data change and gives no DDL authority. | REVISED-PLAN 8.7; WORKFLOW-CASE-STUDY 4 | W06, W07 |
 | OpenLineage events are read from local or S3 storage; the raw event is kept, accepted progress is atomic or replay-safe, and an imported `COMPLETE` grants no completion or publication authority. | REVISED-PLAN 10 and "Ingestion contract" | R32-G, S20, S21, S23, P20, W17 |
-| All of it is part of the ordinary installed lifecycle. Ordinary success needs no external receipt. | initial-release.md | R32-J |
+| All of it is part of the installed lifecycle. Success needs no external receipt. | initial-release.md | R32-J |
 
 ## 2. What the earlier route implements
 
@@ -46,7 +46,7 @@ W14, W17, W26).
   (`orders_snapshot()`, `sealed_json_rows()`) that raise when called; a
   declaration is accepted only when its syntax tree equals one of two
   templates. The runbook states that arbitrary Python extraction functions
-  are outside the route. The spec promises capture for ordinary task code.
+  are outside the route. The spec promises capture for task code.
 - **Destinations are fixed.** Loading goes to a SQLite inbox or to a
   built-in PostgreSQL "orders" destination
   (`flow_store::destination_inbox::orders`, the `orders_merge_operator`
@@ -75,7 +75,7 @@ W14, W17, W26).
 Divergence from the spec, in short: the semantics of sections 4.1 and 4.2
 are implemented, but not for user code, not for user destinations, not on a
 deployment (no workers, roles, schedules, sensors, partitions, retention or
-history of the engine) and not in the wheel's ordinary lifecycle.
+history of the engine) and not in the wheel's lifecycle.
 The size of this route is about 78,000 lines in `crates/` (95 files matching
 capture or inbox, 19 consumption, 42 observation, 12 fixed "orders" files),
 17 installed journeys and 11 documentation pages.
@@ -89,7 +89,7 @@ scopes, once admissions, holds and the five resolution actions.
 ### 3.1 Sources
 
 A **source** is a named piece of deployment state: a revision and a bounded
-cursor. A task that captures from it is an ordinary task.
+cursor. A task that captures from it is a task.
 
 - Table `source`: `name` (at most 128 bytes), `revision` (starts at 0),
   `cursor` (opaque text, at most 3,072 bytes, the bound a sensor cursor
@@ -152,7 +152,7 @@ cursor. A task that captures from it is an ordinary task.
 
 ### 3.2 Landed versions
 
-A landed batch is an ordinary materialization of an asset the capturing
+A landed batch is a materialization of an asset the capturing
 task declares: a `reported` output port over a dynamic partition domain
 (sparse landing, `SLOT@KEY`), or successive versions of an unpartitioned
 asset. No new table. A corrected or late batch for a partition that was
@@ -409,7 +409,7 @@ Each item moves the binding route of its cases to `engine`.
 | CAP-06 Readers | History export, lineage emission and catalog pages for sources, polls, consumers, applications and imported occurrences; restore validation | W17, R32-H, R32-I | catalog commands `capture_window`, `exact_consumption`; `flow_store::{asset_capture, source_capture, freshness::capture_attestation}` | none |
 | CAP-07 Close | The worked case end to end on both SQL stores; removal of what remains of the route; generated reference pages | R32-J | `flow_model::{native_consumption, native_selection, capture_policy}`, `flow_core::capture_order`, remaining capture code and the four capture runbooks and two reference pages | `rflow capture` and `rflow observation` dispatch entries |
 
-A case listed with other old-route features (R32-E, H, I, S03, WP11, WP13,
+A case listed with other PreviewStore features (R32-E, H, I, S03, WP11, WP13,
 P09) loses only its capture or observation dependency in the item named; it
 reaches route `engine` when its other features have moved too.
 
@@ -452,7 +452,7 @@ sequential backfill drains a consumer, a sensor's two automation-role jobs
 start one evaluation and its cursor stays apart from the source's) and the
 conformance case `a_consumer_trigger_requests_a_load_while_versions_are_pending`;
 P09, WP13 and R32-E bind that journey in place of their capture steps and
-keep their other old-route steps. Deleted: the `schedule_operator` test
+keep their other PreviewStore steps. Deleted: the `schedule_operator` test
 modules `installed_public_batch_capture` and `installed_public_empty_capture`
 and the gate lane `postgres-ordered-merge-sensor-race` (the
 `ordinary_postgres_orders_merge.py --sensor-race` mode), which no case bound
@@ -600,8 +600,8 @@ attested capture catalogs through `publish-managed --attested-capture-pins`),
 `exact_consumption` (its projection serves that path; R32-J's
 `native_consumption_browser_test.py` runs its fixtures),
 `freshness::capture_attestation` (the same R32-I journey's `rflow capture
-freshness`), `source_capture` (the frozen old-route runtime and PostgreSQL
-store) and `asset_capture` (`rflow asset capture`, which the old-route
+freshness`), `source_capture` (the frozen PreviewStore runtime and PostgreSQL
+store) and `asset_capture` (`rflow asset capture`, which the PreviewStore
 checked SQL and joined asset graph runbooks still use). They go with
 CAP-07.
 

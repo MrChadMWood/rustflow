@@ -21,7 +21,7 @@
 //! node, depth and other limits are unchanged. Deadline oracles inside the
 //! fixtures stay deterministic: they back-date a reader's opening anchor
 //! (`deadline_clock::now() - lifetime`) or advance an active operation's clock sample to its
-//! deadline, so the ordinary deadline check still discovers and latches the
+//! deadline, so the deadline check still discovers and latches the
 //! refusal. Real elapsed-time expiry is covered by the few real-clock opt-in
 //! tests listed in `crate::deadline_clock`.
 use flow_model::{identity, profile, profile::OperationalProfile};

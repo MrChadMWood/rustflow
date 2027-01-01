@@ -715,7 +715,7 @@ fn lookup(
 
 /// A context reader has authenticated the registration fact. Bind its expected
 /// operation/sequence in the same query that obtains receipt metadata, then run
-/// every ordinary namespace, bounds, digest, canonical and field check below.
+/// every namespace, bounds, digest, canonical and field check below.
 fn lookup_registration_receipt(
     connection: &Connection,
     intent: &str,
@@ -1300,8 +1300,8 @@ impl<'a> Initializer<'a> {
         Self::prepare_contracts(path, intent, profile, None)
     }
 
-    /// Explicit candidate initializer for prepared module identity v1. Ordinary
-    /// initialization keeps its prior required contracts; existing workspaces
+    /// Explicit candidate initializer for prepared module identity v1.
+    /// Initialization keeps its prior required contracts; existing workspaces
     /// are never upgraded or resealed by this entry point.
     pub fn prepare_module_identity_v1(
         path: &Path,
@@ -1950,7 +1950,7 @@ impl<'a> Store<'a> {
             "definition" => {
                 definition::validate(record, self.profile.limits)?;
                 declared_expansions::require_definition(&self.connection, self.profile, record)?;
-                // All ordinary registration/replay variants share this admission
+                // All registration/replay variants share this admission
                 // before write admission, not only SOURCE construction.
                 partition_domains::time_window::check_definition(
                     &self.connection,

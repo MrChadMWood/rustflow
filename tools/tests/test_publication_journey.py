@@ -255,7 +255,7 @@ class PublicationJourney(unittest.TestCase):
             }
 
     def paged_publication_fixture(self, value=2):
-        # Ordinary source/check/policy/acceptance authority, not forged SQL rows.
+        # Source/check/policy/acceptance authority, not forged SQL rows.
         materials = [self.produce(f"    return {value}", 10)]
         for name in ("second", "third"):
             self.asset_name = name
@@ -1907,7 +1907,7 @@ class PublicationJourney(unittest.TestCase):
         self.assertEqual(
             self.native("asset", "published")["data"]["head_acceptance"], parent
         )
-        # Ordinary implementation updates get fresh exact native provenance and
+        # Implementation updates get fresh exact native provenance and
         # checks. They do not require another operator policy activation.
         second = self.produce("    value = 2\n    return value", 11)
         self.assertNotEqual(

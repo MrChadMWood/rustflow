@@ -1,7 +1,7 @@
 //! Real native child grants/completions; process observations are synthetic.
 use super::*;
 
-/// The ordinary grant sequence used by discovery_controls::child_membership_controls,
+/// The grant sequence used by discovery_controls::child_membership_controls,
 /// followed by the existing scalar-completion path in genuine_fixture_configured.
 /// No completion/family/Result rows are installed by SQL in this positive helper.
 fn complete_child(

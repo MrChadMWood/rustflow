@@ -82,7 +82,7 @@ fn raw_membership_work_matches_decoded_text_proxy_and_latches_shared_limits() {
         }
     }
     // The retained old index/vector allowances cover the smaller hybrid cells,
-    // including the legacy Box header without changing an early admission gate.
+    // including the older Box header without changing an early admission gate.
     assert!(std::mem::size_of::<Membership>() <= std::mem::size_of::<read_operation::ReadValue>());
     assert!(
         16 * (std::mem::size_of::<read_operation::ReadValue>() - std::mem::size_of::<Membership>())

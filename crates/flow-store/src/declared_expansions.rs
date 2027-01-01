@@ -603,7 +603,7 @@ fn prepared_static_plan<'a>(
 // GLOB already loads this same key under SQLITE_LIMIT_LENGTH before the guard.
 // The digest's unary + is a pinned-engine materialization barrier: no opcode,
 // but it prevents the function's direct-Column P5 metadata-only annotation.
-// Retain its ordinary full Column load and old SQLITE_TOOBIG checkpoint; plain
+// Retain its full Column load and old SQLITE_TOOBIG checkpoint; plain
 // octet_length(body_digest) is NOT equivalent under SQLITE_LIMIT_LENGTH.
 pub(super) const ROLE_NAMESPACE_ROWS_QUERY: &str = "SELECT CASE WHEN octet_length(entity_key)<=?1 THEN entity_key ELSE NULL END,projection_name,projection_version,valid_from,valid_to,tombstone,CASE WHEN length(body)<=?1 THEN body ELSE NULL END,CASE WHEN octet_length(+body_digest)=71 THEN body_digest ELSE NULL END FROM read_projection_versions WHERE entity_key GLOB 'declared-keyed-role:*' ORDER BY entity_key,valid_from";
 
@@ -1189,7 +1189,7 @@ pub(super) fn require_activation_owner(
 
 impl Store<'_> {
     /// Advance the existing complete declared batch, never dispatch a worker.
-    /// False means ordinary prerequisites are still pending/blocked. Published
+    /// False means prerequisites are still pending/blocked. Published
     /// discoveries survive loss, but none is an executable prefix without a seal.
     pub fn activate_declared_keyed_expansions(&mut self, workflow: &str) -> Result<bool, Error> {
         let operation = read_operation::Operation::begin(

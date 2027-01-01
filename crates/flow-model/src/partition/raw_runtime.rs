@@ -23,7 +23,7 @@ pub(super) fn text_equals(raw: &[u8], expected: &str) -> bool {
 impl PartitionSelection {
     /// Parse only canonical structural JSON at the supplied limits. This checks
     /// portable selection syntax, not native space registration or membership.
-    /// Encoding errors can differ from the legacy Value adapter's encoder errors.
+    /// Encoding errors can differ from the older Value adapter's encoder errors.
     pub fn parse_canonical(raw: &[u8], limits: Limits) -> Result<Self, Error> {
         let (count, [space, member, time]) = json::canonical_object_members(
             raw,

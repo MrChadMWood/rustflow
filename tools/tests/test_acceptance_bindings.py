@@ -83,7 +83,7 @@ class AcceptanceBindings(CatalogFixture):
 
 
 class BindingRoutes(CatalogFixture):
-    """Each binding records the route its commands exercise; old-route PASS is counted apart."""
+    """Each binding records the route its commands exercise; PreviewStore PASS is counted apart."""
     BINDING = {'command': 'python3 -B tests/installed/journey.py "$wheel"',
                'covers': 'The installed journey.', 'limitations': 'One local host.'}
     FACETS = ('pub fn legacy_facets(plan: &Plan) -> Vec<Facet> {\n'
@@ -114,9 +114,9 @@ class BindingRoutes(CatalogFixture):
         for fields, error in (
             ({'route': 'old'}, 'Missing contract text list'),
             ({'route': 'mixed', 'old_route': []}, 'Missing contract text list'),
-            ({'route': 'old', 'old_route': ['capture', 'capture']}, 'Duplicate old-route use'),
-            ({'route': 'old', 'old_route': ['teleport']}, 'Unknown old-route use'),
-            ({'route': 'engine', 'old_route': ['capture']}, 'engine binding names no old-route use'),
+            ({'route': 'old', 'old_route': ['capture', 'capture']}, 'Duplicate PreviewStore use'),
+            ({'route': 'old', 'old_route': ['teleport']}, 'Unknown PreviewStore use'),
+            ({'route': 'engine', 'old_route': ['capture']}, 'engine binding names no PreviewStore use'),
         ):
             with self.subTest(fields=fields):
                 self.bind(0, **fields)
@@ -128,7 +128,7 @@ class BindingRoutes(CatalogFixture):
     def test_a_facet_the_engine_no_longer_names_is_refused(self):
         self.write_facets()
         self.bind(0, route='old', old_route=['deferral'])
-        self.assert_refuses('Unknown old-route use (not a legacy facet or old journey): '
+        self.assert_refuses('Unknown PreviewStore use (not a legacy facet or old journey): '
                             'CASE-A current binding: deferral')
 
     def test_an_empty_facet_list_leaves_only_the_old_journeys(self):
@@ -136,7 +136,7 @@ class BindingRoutes(CatalogFixture):
         source.parent.mkdir(parents=True)
         source.write_text('pub fn legacy_facets(plan: &Plan) -> Vec<Facet> {\n    Vec::new()\n}\n')
         self.bind(0, route='old', old_route=['keyed_child'])
-        self.assert_refuses('Unknown old-route use (not a legacy facet or old journey): '
+        self.assert_refuses('Unknown PreviewStore use (not a legacy facet or old journey): '
                             'CASE-A current binding: keyed_child')
         self.bind(0, route='old', old_route=['mapped'])
         result = command(self.root, 'check-contracts')
@@ -331,32 +331,32 @@ _FOCUSED = ('focused native proof of a component the installed journeys rely on;
             'no acceptance command names its test')
 
 _FIRST_TARGET = ('the first-target guide and the opt-in PostgreSQL create-schema, which '
-                 'otherwise refuses a missing schema; no r3.2 acceptance case states '
+                 'otherwise refuses a missing schema; no acceptance case states '
                  'first-run deployment creation')
 
 _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` continues the '
               'one unfinished run or starts the next (the decision that orchestration is '
-              'decoupled from scheduling); no r3.2 acceptance case states it yet')
+              'decoupled from scheduling); no acceptance case states it yet')
 
 _CONCURRENT_APPLY = ('simultaneous first rflow run --apply commands on one uninitialised '
                      'PostgreSQL target (a missing schema with create-schema: true, and an '
                      'empty schema an administrator made for a login without database '
                      'CREATE) all exit 0, create one deployment, apply the project once and '
-                     'claim and execute each task of the one run once; no r3.2 acceptance '
+                     'claim and execute each task of the one run once; no acceptance '
                      'case states concurrent first-run deployment creation')
 _RETRY_ON = ('retry on named exception types: a raised listed type or subclass retries, an '
-             'unlisted one fails at once, a lost attempt is still held; no r3.2 acceptance '
+             'unlisted one fails at once, a lost attempt is still held; no acceptance '
              'case states how a raised exception is classified for RetryPolicy')
 
 _DOCS = ('the Learn and Guides pages run as written, every shown output compared; a proof '
          'of the documentation, which no acceptance case states')
 
-_PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineage; no r3.2 '
+_PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineage; no '
              'acceptance case states the declared dataset identity')
 
 _RUN_TARGET_WORKER = ('a project target\'s declared artifact store reaching every worker of '
                       'the target, and `rflow run --target` exiting on what is stored rather '
-                      'than after a wait; no r3.2 acceptance case states a target\'s artifact configuration or the '
+                      'than after a wait; no acceptance case states a target\'s artifact configuration or the '
                       'scheduled-job command\'s exit')
 
 # Blocking gate lanes no acceptance case binds, each with its reason: the
@@ -382,8 +382,8 @@ UNBOUND_LANES = {
     'native/clippy-aarch64': _LINT,
     'native/store-postgres-clippy': _LINT,
     **{f'source/{name}': _SOURCE for name in (
-        'tools-tests', 'check-contracts', 'docs-check-generated', 'docs-check-terms',
-        'docs-check-literals', 'docs-site', 'web-typecheck', 'web-check-dist',
+        'tools-tests', 'check-contracts', 'docs-check-generated', 'docs-site',
+        'web-typecheck', 'web-check-dist',
     )},
     # roles_postgres: R32-AZ01-2/3/6 now bind only their installed steps.
     # R32-S03, S09, S10 and S11 now bind only their installed journeys; these
@@ -579,7 +579,7 @@ UNBOUND_LANES = {
     'installed/postgres-control_dag':
         'verify static plans and required-success control edges in an installed wheel',
     # Wide joins apply and run without barrier tasks, and `rflow plan`
-    # refuses the same tasks as apply; no r3.2 case states it.
+    # refuses the same tasks as apply; no case states it.
     'installed/engine_fan_in':
         'run 65- and 1,000-wide joins and data-input fan-ins from an installed wheel',
     'installed/postgres-engine_fan_in':

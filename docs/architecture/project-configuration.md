@@ -1438,10 +1438,10 @@ arithmetic and the schedule's request rows. A tick with no request
 or one `skipped` for `run_limit`, `operator` or `missed_deadline` is a gap;
 a tick that ran is never one, so a failed tick is never re-run
 automatically (`rflow backfills create --reprocess failed` is the
-operator's). One evaluation starts at most one ordinary backfill
+operator's). One evaluation starts at most one backfill
 `SCHEDULE.fill-KEY` over its gaps (`reprocess: missing`, started by
 `policy SCHEDULE.fill`), in the transaction that moves its cursor, and
-starts no other while that one is open. Its members are ordinary runs:
+starts no other while that one is open. Its members are runs:
 holds, once-only admission and `max-active` apply (W15). Excluded tasks and
 their dependants are recorded `skipped: not_selected` through the run
 context's `exclude`, also in a repair. `rflow schedules show` shows the
@@ -1453,7 +1453,7 @@ or the schedule retires it.
 
 Store format 216 (no format change): a recovery
 evaluator is an `automation` row of kind `recovery` whose evaluations are
-runs of its evaluator flow and whose actions are ordinary
+runs of its evaluator flow and whose actions are plain
 `task_resolution` rows with actor `evaluator:NAME`.
 
 Authoring. `@recovery(flow=..., task=..., reason=...)` on a function of a
@@ -1667,7 +1667,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | AU10-2 failed ticks never re-run (R32-AU10-2) | A tick whose run failed or was cancelled is never a gap: no policy backfill includes or re-runs it, and a failed member of a policy backfill is not run again by a later evaluation; only `rflow backfills create --reprocess failed` re-runs it |
 | AU10-3 one backfill through kills and lost commits (R32-AU10-3) | A lost evaluation commit stores neither the backfill nor the policy's cursor and a lost acknowledgement both; a second evaluator and a replacement process start nothing twice; two workers SIGKILLed while the policy backfill's first member runs leave exactly one policy backfill whose members each ran once |
 | AU10-4 task exclusion (R32-AU10-4) | `flows.settings.FLOW.tasks.TASK.backfill: false` excludes the task and its dependants from the flow's automatic backfills: their invocations are `skipped: not_selected` through the run context's `exclude`, also in a repair, while the other tasks run; only `false` is accepted and only with the flow's block, an unknown task or an exclusion of every task is refused |
-| AU10-5 held policy member (R32-AU10-5) | A policy backfill's members are ordinary runs: a held write scope blocks its member like any run, and a member whose worker was killed is held, never passed or re-dispatched under `sequential` until `rflow recovery resolve` releases it |
+| AU10-5 held policy member (R32-AU10-5) | A policy backfill's members are runs: a held write scope blocks its member like any run, and a member whose worker was killed is held, never passed or re-dispatched under `sequential` until `rflow recovery resolve` releases it |
 | AU10-6 plan and apply (R32-AU10-6) | A policy is planned `create condition SCHEDULE.fill` and applied as a project condition; a missing `lookback`, an unknown schedule, an exclusion of an unknown task or of every task, out-of-range bounds or a wrong name are refused (`BACKFILL_POLICY_INVALID` at plan, with the file and line at load); changing the block plans only the policy; removing it retires the policy; `rflow triggers` does not list or steer it |
 | AU11-1 evaluator from code | An `@recovery` function with `recovery.settings.NAME.allow` is planned and applied as evaluator and evaluator flow `FILE_FLOW.FUNCTION`; a missing `allow`, an unknown action, `reconcile_completion` or settings for no evaluator are refused with file and line; `rflow recovery evaluators` lists it; `rflow recovery evaluate --dry-run` prints the decision and writes nothing; `rflow run --target T EVALUATOR_FLOW` is refused with `FLOW_IS_EVALUATOR` |
 | AU11-2 one action through the operator's rules | Engine conformance on the memory, SQLite and PostgreSQL stores: each matching hold is offered once with its bounded context; a returned action is recorded once as `evaluator:NAME` with its reason and evidence digest; `no_action` and an action outside `allow` record nothing; every `decide_resolve` refusal an operator gets is the evaluator's (`resolution_refused` with the same word); an operator actor `evaluator:` is refused |
@@ -1745,7 +1745,7 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PT09-3 chunks, reprocess and coverage by slice | `--chunk N` puts up to N consecutive time partitions in one member run as a range; `--reprocess missing` runs nothing when every partition is current, `stale` runs only the stale partitions, and with `--asset K` only the tasks that record K; `show` reports the requested, materialized and not-run partitions by status |
 | PT09-4 partition campaign refusals | Two domains without `DOMAIN=`, an unknown domain, `--chunk 0`, `--reprocess stale` without partitions and an `--asset` not recorded on the domain are `BACKFILL_INVALID`; a key outside the domain is `PARTITION_KEY_INVALID` |
 | PT09-5 partition necessity of automatic backfill | For a flow whose outputs use one partition domain, its `backfill:` policy starts one partition campaign (`reprocess: missing`) over the missing partitions inside the lookback, never a partition a scheduled run failed to write, and stops before a partition in progress; a later evaluation goes on after it (AU-12). Over a multi domain, the partitions are the combinations of its dimensions' partitions, examined in dimension order beyond the frontier its cursor records, so a new dynamic member is caught up along time |
-| PT09-6 reprocess failed over partitions | `rflow backfills create FLOW --partitions ... --reprocess failed` reads the earlier campaigns of the flow over the same domain: a partition whose newest member run failed runs again unless a record of every judged asset of it was accepted after that run ended (as `rflow partitions status` reads it, such as one an ordinary run wrote since), one whose newest member run succeeded does not, even if an older member failed, and one no earlier campaign ran is run when it is missing; `show` counts the partitions not run as `succeeded`, a failed one written since among them |
+| PT09-6 reprocess failed over partitions | `rflow backfills create FLOW --partitions ... --reprocess failed` reads the earlier campaigns of the flow over the same domain: a partition whose newest member run failed runs again unless a record of every judged asset of it was accepted after that run ended (as `rflow partitions status` reads it, such as one a run wrote since), one whose newest member run succeeded does not, even if an older member failed, and one no earlier campaign ran is run when it is missing; `show` counts the partitions not run as `succeeded`, a failed one written since among them |
 
 ## PT-05 partition domains as project resources
 

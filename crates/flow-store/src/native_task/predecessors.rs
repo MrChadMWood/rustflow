@@ -84,7 +84,7 @@ pub(super) fn successful(
     Ok(Some(rows))
 }
 
-/// Only a current, accepted ordinary scalar receipt can count as a completed
+/// Only a current, accepted scalar receipt can count as a completed
 /// parent here. Negative terminal-looking states do not substitute for it.
 #[cfg(target_os = "linux")]
 pub(super) fn terminal(

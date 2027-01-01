@@ -1,4 +1,4 @@
-"""Exercise installed ordinary YAML JSON values on the engine, on both local stores.
+"""Exercise installed YAML JSON values on the engine, on both local stores.
 
 A JSON value above the inline limit is one object in the local
 content-addressed store (`cas/sha256/<aa>/<62 hex>`). Missing or corrupt
@@ -213,13 +213,13 @@ def check_scope(case):
     assert case.report("plan", *case.authoring, "--json") == expected
     case.manifest.write_text(MANIFEST, encoding="utf-8")
     before = case.snapshot()
-    # YAML with body repair is the old route's linked repair.
+    # YAML with body repair is the PreviewStore route's linked repair.
     rerun = [
         *case.authoring, *(["--postgres"] if case.pg else ["--from-db", case.db]),
         "--artifact-root", case.cas, "--task", "z_consumer", "--dry-run",
         "--repair-source", python, "--repair-task", "z_consumer",
     ]
-    assert not case.cli("old-route YAML repair", "rerun", *rerun, code=2,
+    assert not case.cli("PreviewStore YAML repair", "rerun", *rerun, code=2,
                         error="YAML_WITH_REPAIR").strip()
     assert case.snapshot() == before and not list(case.cas.iterdir())
     case.effects()
@@ -228,7 +228,7 @@ def check_scope(case):
                          # A custom codec runs installed code: refused without
                          # the trust policy before any state. On PostgreSQL
                          # with a store the request builder first pins the
-                         # module's installed origin (old-route frame field)
+                         # module's installed origin (PreviewStore frame field)
                          # and refuses a module outside an installed package.
                          ("{id: custom, module: should_not_import}",
                           "execution requires the compatible installed custom codec package"

@@ -1,17 +1,17 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Native credentialed driver reporting — LF-DX005 integration candidate
+# Native credentialed driver reporting
 
 This successor wires the earlier [model](credential-use-v1-candidate.md) and
 [HTTP component](http-version-component-v1-candidate.md) through the existing
 native scheduler, permission, fresh worker and fenced output-set transaction.
 It does not qualify external providers, supported defaults or the full
-LF-DX005/release exit. Explicit trusted ordinary-Python reporting follows the
+LF-DX005/release exit. Explicit trusted Python reporting follows the
 separately adopted [result policy](trusted-python-results-candidate.md).
 
 ## Authoring and operator authority
@@ -22,7 +22,7 @@ resource_scope=..., subject_id=...)` declares three required JSON ports: `data`,
 are not arguments. The helper emits explicit `provider_operation` implementation
 metadata, with separately sealed semantic contract and implementation artifact
 identities. Native runtime selects the provider executor; this is not a magic
-ordinary Python callable. Ordinary SDK tasks use the separate Python executor.
+Python callable. SDK tasks use the separate Python executor.
 
 The operator supplies both `--secret-env REFERENCE CAPABILITY_SCOPE ENV_NAME`
 and `--resources operator-resources.json --allow-resource NAME`. Resource
@@ -55,7 +55,7 @@ original environment dependency checks. See selected dependency closure below.
 The fresh worker verifies code digest and binding before receiving the private
 credential frame. It executes only that verified shipped artifact: captured author
 source is verified as provenance but is not imported/evaluated in this mode.
-The ordinary SDK and standard-library loader restrictions remain. No package
+The SDK and standard-library loader restrictions remain. No package
 lookup/install, ambient driver import or new listener is introduced.
 
 Private runtime types transition from resolved to delivered credentials only
@@ -120,7 +120,7 @@ or general exactly-once semantics.
 
 ### Selected dependency closure (implementation descriptor v2)
 
-The base Python environment contains interpreter, SDK, builder and ordinary task
+The base Python environment contains interpreter, SDK, builder and task
 dependencies. It does not include the optional provider executor or every shipped
 driver. Provider selection becomes known after Python evaluation at native binding.
 The selected task's existing `dependency_contract.code_ids` contains its sealed
@@ -143,7 +143,7 @@ does not promise fresh execution of old workspaces under the current runtime.
 The accepted publication checkpoint `5d69cee` remains its matched historical cut.
 
 Complete executable/build provenance is retained by the source/binary evidence and
-selected descriptor. Unused-driver changes leave ordinary environment/task identity
+selected descriptor. Unused-driver changes leave environment/task identity
 stable; selected-driver/executor changes alter the selected implementation and
 Definition identities. Opaque environments/tasks remain noncacheable. This is not
 a new reuse capability or a claim of arbitrary Python dependency discovery.
@@ -155,7 +155,7 @@ Exact predecessor `894174c0…` is retained at
 context/report authority semantics deliberately changed the exact digest. The
 current lf/2 successor separates catalogue layout, semantic manifest and raw DDL
 provenance; see `contracts/storage-contracts-v1.json` and
-[trusted ordinary Python results](trusted-python-results-candidate.md). Context
+[trusted Python results](trusted-python-results-candidate.md). Context
 fields remain closed; consistently resealed unknown authority refuses readback.
 The [transition matrix](candidate-store-transitions-v1.json)
 now covers five actual matched historical readers. There is no migration,

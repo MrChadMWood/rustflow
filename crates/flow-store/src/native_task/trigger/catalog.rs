@@ -172,7 +172,7 @@ impl SqliteTaskStore {
         ))
     }
 
-    /// Inspect the stock ordinary queue without selecting or admitting a run.
+    /// Inspect the stock queue without selecting or admitting a run.
     pub fn inspect_pending_ordinary_daily_schedule(
         &self,
         schedule: &DailyCivilSchedule<'_>,
@@ -264,7 +264,7 @@ impl SqliteTaskStore {
         self.write_schedule_registration(schedule, None)
     }
 
-    /// Publish the exact ordinary root cut and its immutable schedule together.
+    /// Publish the exact root cut and its immutable schedule together.
     pub fn provision_daily_ordinary_schedule(
         &mut self,
         schedule: &DailyCivilSchedule<'_>,
@@ -638,7 +638,7 @@ impl SqliteTaskStore {
         self.write(|tx, _| publish_cut(tx, cut, digest))
     }
 
-    /// Trusted catalog writer: catch up the projection for one ordinary
+    /// Trusted catalog writer: catch up the projection for one
     /// request linked to an exact accepted evaluation. The current trigger
     /// cursor is not a substitute for that historical evaluation. This
     /// publishes only metadata; it does not create, plan, or acknowledge a run.

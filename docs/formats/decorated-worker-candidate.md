@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Fresh decorated literal-task worker — LF-T008 candidate
+# Fresh decorated literal-task worker
 
 The native task-context review can now select a root decorated task from a
 validated construction. Its callable is exactly a simple captured-module name
@@ -28,7 +28,7 @@ reseals all prepared inputs immediately before granting permission. SDK and
 source digests, AST/implementation descriptor, qualified module/name and actual
 function source filename are checked. The decorated export must be exactly the
 builtin Task declaration type; its preserved original function is invoked with
-decoded literal keyword arguments. Legacy context-first literal tasks retain
+decoded literal keyword arguments. Older context-first literal tasks retain
 their existing dispatch. No task/function result is interpreted with eval/pickle.
 
 Each explicit command spawns a fresh supervised namespace/interpreter. Module
@@ -57,4 +57,4 @@ full LF-T008, Q07/Q10/Q12, supported-profile or release qualification.
 The [scalar completion increment](scalar-task-output-candidate.md) supersedes the
 decorated None-only output pilot: returned supported values, including PRESENT
 null, now commit native inline Results atomically with completion. Nondecorated
-legacy tasks remain output-less, and dependent DATA scheduling stays unsupported.
+older tasks remain output-less, and dependent DATA scheduling stays unsupported.

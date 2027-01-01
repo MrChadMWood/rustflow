@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -47,7 +47,7 @@ context and nonserializable store-issued task permit.
 
 ## Private transport
 
-Ordinary argv targets retain null stdin. This verified bootstrap variant receives
+Argv targets retain null stdin. This verified bootstrap variant receives
 the existing private full-duplex control socket as fd 0 after native release.
 Stdout/stderr remain the bounded log pipe. Namespace init watches socket hangup
 and target exit without consuming worker frames. No socket pathname is exposed,

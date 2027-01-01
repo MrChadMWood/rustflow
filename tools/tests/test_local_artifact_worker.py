@@ -485,7 +485,7 @@ class ArtifactWorkerTests(unittest.TestCase):
     def test_two_input_batch_restrictions_do_not_change_ordinary_input_handling(self):
         frame = _two_input_frame("return seed + other", {"bytes_hex": "00"}, {"bytes_hex": "ff"})
         del frame["materialization_assets"]
-        # The ordinary artifact worker may still read two bytes inputs, even aliases.
+        # The artifact worker may still read two bytes inputs, even aliases.
         frame["source"] = frame["source"].replace("'other': 'second'", "'other': 'gate'")
         self.assertEqual(_run(json.dumps(frame).encode()), {
             "version": 1, "status": "succeeded", "value": {"bytes_hex": "00ff"},

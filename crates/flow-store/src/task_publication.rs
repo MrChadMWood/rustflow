@@ -100,7 +100,7 @@ impl Authority {
             [cut], |row| row.get(0),
         ).map_err(db_error)?;
         // Presence is independent of the claimed generation. A forged reset to
-        // the producer generation must not select the legacy authority lane.
+        // the producer generation must not select the older authority lane.
         let reconciled: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM facts WHERE sequence>?1 AND sequence<=?2 AND (kind IN ('OWNER_ACQUIRED','EXTERNAL_EFFECT_RECONCILIATION_OWNER_V1') OR owner_generation!=?3 OR incarnation!=?4))",
             params![number(&retained["committed_sequence"])?,cut,segment.generation,retained["incarnation"].as_str()],

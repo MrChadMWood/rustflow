@@ -266,6 +266,37 @@ class RuntimeErrors(unittest.TestCase):
             self.assertIn(code, described)
 
 
+class MessageLiterals(unittest.TestCase):
+    """The runtime error reference reads codes from the messages users see."""
+
+    def test_rust_messages_skip_comments_panics_and_lint_reasons(self):
+        source = """
+// a comment
+fn f() -> &'static str {
+    let _ = x.expect("attempt reservation");
+    let _ = b"some bytes";
+    #[allow(dead_code, reason = "kept for the binary")]
+    let c = '"';
+    "resume the DAG"
+}
+#[cfg(test)]
+mod tests {
+    const NOTE: &str = "a test note";
+}
+"""
+        self.assertEqual(
+            [message for _, message in public_docs.rust_messages(source)],
+            ["resume the DAG"],
+        )
+
+    def test_python_docstrings_are_messages(self):
+        source = '"""Run a task."""\nPHASE = "running"\n'
+        self.assertEqual(
+            [message for _, message in public_docs.python_messages(source)],
+            ["Run a task.", "running"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 

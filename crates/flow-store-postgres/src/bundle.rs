@@ -1,4 +1,4 @@
-//! Canonical ordinary results. Artifact I/O stays outside SQL.
+//! Canonical results. Artifact I/O stays outside SQL.
 
 use super::*;
 use flow_model::{
@@ -145,7 +145,7 @@ impl PostgresTasks {
         self.complete_inner(completion, None, Some(bundle))
     }
 
-    /// Accept one bounded local JSON object, an ordinary byte return,
+    /// Accept one bounded local JSON object, a byte return,
     /// or the exact artifact-capable prerequisite of a materialization preview.
     /// The trusted preview runner supplies its CAS; no artifact I/O runs in SQL.
     #[cfg(target_os = "linux")]
@@ -200,7 +200,7 @@ impl PostgresTasks {
         self.complete_verified_local_bundle(completion, bundle)
     }
 
-    /// Bind one ordinary shared artifact return. The runtime must supply a
+    /// Bind one shared artifact return. The runtime must supply a
     /// trusted reader and a version returned from a completed durable upload;
     /// neither the bundle nor its producer selects the storage configuration.
     pub fn complete_s3_bundle(

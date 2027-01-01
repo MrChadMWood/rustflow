@@ -14,7 +14,7 @@ use std::{
 pub(crate) struct Root {
     pub file: File,
     // Installed only by the private historical opener after manifest/file proof.
-    // Clones retain the same held-root binding; ordinary Root::open has none.
+    // Clones retain the same held-root binding; Root::open has none.
     copied_payloads: Option<std::sync::Arc<CopiedPayloads>>,
 }
 
@@ -207,7 +207,7 @@ impl Root {
         self.sqlite_named_path("metadata.sqlite")
     }
 
-    /// A historical container has no ordinary native database/header pair.
+    /// A historical container has no native database/header pair.
     pub fn reject_historical_layout(&self) -> Result<(), Error> {
         if self.database_file_size("historical.sqlite")?.is_some() {
             return Err(Error("INACTIVE_WORKSPACE"));

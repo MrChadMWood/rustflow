@@ -137,7 +137,7 @@ pub(super) fn decode_retained_bundle(
 }
 
 impl SqliteTaskStore {
-    /// Accept an ordinary successful inline result without outputs or checks.
+    /// Accept a successful inline result without outputs or checks.
     /// The store namespace must be the bundle's stable workspace ID. Required
     /// resource admission must already have happened at claim; any prebound
     /// exclusion releases with acceptance. This path does not publish semantic
@@ -156,7 +156,7 @@ impl SqliteTaskStore {
         self.complete_prepared(completion, Some(bundle), None)
     }
 
-    /// Accept one ordinary return backed by this deployment's trusted local CAS.
+    /// Accept one return backed by this deployment's trusted local CAS.
     /// No asset outputs or checks are accepted here. Verification and sync run
     /// before entering SQL; the CAS must not be mutated or collected behind the API.
     #[cfg(target_os = "linux")]
@@ -599,7 +599,7 @@ impl SqliteTaskStore {
             }
             #[cfg(target_os = "linux")]
             let objects = super::ordinary_object::read(tx)?;
-            // An ordinary asset task's outputs are verified against its own
+            // An asset task's outputs are verified against its own
             // pin below; it shares only the plan's failure encoding.
             #[cfg(target_os = "linux")]
             let asset_task = super::ordinary_assets::route(tx, &fence.invocation)?;
@@ -781,7 +781,7 @@ impl SqliteTaskStore {
             tx.execute("UPDATE attempt SET state = 'accepted' WHERE id = ?1", [&fence.attempt])?;
             tx.execute("UPDATE invocation SET state = 'accepted' WHERE (run, revision, task) = (?1, ?2, ?3)",
                 params![id.run, id.revision, id.task])?;
-            // A deliberate ordinary once replacement's success is also the
+            // A deliberate once replacement's success is also the
             // original's accepted result, in this same transaction.
             #[cfg(target_os = "linux")]
             if (id.run == super::preview_once::REPEAT_RUN

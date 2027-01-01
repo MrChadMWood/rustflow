@@ -279,7 +279,7 @@ pub fn validate_manifest(manifest: &Value) -> Result<(), Error> {
         .as_object()
         .ok_or(Error("INVALID_STORE_CONTRACT"))?
     {
-        // Absence retains the legacy decoder, not new writing authority. The
+        // Absence retains the older decoder, not new writing authority. The
         // cancellation writer separately requires this declared capability.
         if matches!(
             name.as_str(),

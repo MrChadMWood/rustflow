@@ -13,9 +13,9 @@ use crate::{
 pub enum ControlDecision {
     /// The control predicate holds now; common admission guards still apply.
     Satisfied,
-    /// Not satisfied now, but ordinary terminal completion could satisfy it.
+    /// Not satisfied now, but terminal completion could satisfy it.
     Waiting,
-    /// Ordinary terminal completion cannot satisfy this predicate. This is not
+    /// Terminal completion cannot satisfy this predicate. This is not
     /// a persisted task outcome or permission to propagate a synthetic failure.
     Unsatisfied,
     /// A relevant recorded B-class parent barrier prevents eligibility.

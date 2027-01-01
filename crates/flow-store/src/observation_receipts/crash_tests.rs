@@ -1111,7 +1111,7 @@ fn observation_crash_child() {
         );
         drop(snapshot);
         // Inject an authenticated pending-deletion recovery state through the
-        // existing fenced native fact writer, not SQL tampering. Ordinary deletion
+        // existing fenced native fact writer, not SQL tampering. Deletion
         // of the protected root is not authorized by this test-only setup.
         let mut blob = retention_state::blob(
             &store.connection,

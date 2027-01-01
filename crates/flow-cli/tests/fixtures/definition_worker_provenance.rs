@@ -1,4 +1,4 @@
-// One privately staged Definition, ordinary plan and native attempt.
+// One privately staged Definition, plan and native attempt.
 
 use flow_store::native_artifacts::unbounded_deadline;
 use super::*;

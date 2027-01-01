@@ -115,7 +115,7 @@ fn of_job(events: &[Value], job: &str) -> Vec<(String, String, String)> {
 }
 
 /// `poll` defers once in run `once` and twice in run `twice`, then
-/// succeeds, and its dependant `then` reads its value; the ordinary run
+/// succeeds, and its dependant `then` reads its value; the run
 /// `plain` runs beside them.
 fn deferred_runs(db: &Path) {
     let mut engine =

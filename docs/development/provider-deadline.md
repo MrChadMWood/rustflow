@@ -1,4 +1,4 @@
-# Shared ordinary deployment and provider supervision
+# Shared deployment and provider supervision
 
 ## First installed shared deployment
 
@@ -81,7 +81,7 @@ nor proves cancellation of an effect.
 
 ## Attempt-correlated local cleanup
 
-The internal ordinary bridge can attach one owned, CLOEXEC Unix stream to a
+The internal bridge can attach one owned, CLOEXEC Unix stream to a
 `ProviderPermit` after reservation. The deployment supplies the caller's end
 of a fresh private connected pair exclusively for that attempt, bound to the
 configured GET/PUT paths. This is an ownership capability, not a pathname
@@ -166,7 +166,7 @@ such a record. No numeric PID signal, replacement, or fallback follows.
 Leave the attempt directory reserved for deployment retirement; never adopt it
 as a new attempt.
 
-### Live private handoff and ordinary preparation
+### Live private handoff and preparation
 
 `AttemptProviderOwner.provision_for_caller` and the internal Rust
 `ProviderHandoff` consume the opposite ends of an **already connected**
@@ -196,9 +196,9 @@ deployment accounting, as well as the peak per-exchange topology and any
 unresolved owner process. Only data IPC, not this handoff, uses the protected
 GET/PUT socket names.
 
-The private native `provider_attempt::prepare` shares the ordinary staging,
+The private native `provider_attempt::prepare` shares the staging,
 descriptor request and reply path with local execution. It requires the
-ordinary caller's acknowledged `Hold` fence and exact resolved predecessors,
+caller's acknowledged `Hold` fence and exact resolved predecessors,
 charges one local and one provider permit, and requires the fixed cutoff to
 fit in the last confirmed lease (also capped from before claim). It uses the
 trusted task launcher only: verified input stages, one child exchange, one
@@ -213,7 +213,7 @@ acceptance verifier.
 There is **no installed provisioning or shared dispatch route**. The mapped
 offline fixture below can start a real owner (UID/GID 0), provider (1), native
 caller (2), and independent task probe (3). It cannot compose the current
-ordinary `TrustedLaunch` under that same caller: from UID/GID 2 in the outer
+`TrustedLaunch` under that same caller: from UID/GID 2 in the outer
 user namespace, the nested map of child UID 1 to outer UID 3 fails in
 `newuidmap` with `uid range [1-2) -> [3-4) not allowed`. The provider owner
 has authority to drop to the three outer roles; the running caller does not
@@ -252,9 +252,9 @@ ran. An unprivileged Rust test also exercises wrong ticket/cutoff/directory,
 missing/multiple/wrong rights, late and lost handoffs, with fail-closed
 accounting and rights-disposal checks.
 
-The deployment-owned case runs the actual ordinary preparer and the same
+The deployment-owned case runs the actual preparer and the same
 worker, framing, stage descriptors, JSON codec and upload/verification path.
-An independently reaped fixture launcher hands UID 2 only the ordinary
+An independently reaped fixture launcher hands UID 2 only the
 request/reply and launch lifetime/status endpoints, separately from the
 provider handoff. PID 1 waits for the framed request to start after exact input
 staging, and uses the existing task-exec and owner-loss watchdog code. Startup
@@ -274,7 +274,7 @@ These are local cleanup checks, not proof that arbitrary effects stopped. No
 SQL, live storage, deployment installation, or shared-environment support is
 implied.
 
-### Offline ordinary bridge fixture
+### Offline bridge fixture
 
 Using the offline helper packages and mapped Linux roles described below:
 
@@ -370,7 +370,7 @@ database path, or fenced acceptance was exercised.
 ### Native provider and PostgreSQL fenced completion (opt-in)
 
 This companion test keeps the same native client, supervised provider and
-offline Botocore transport, but sends the provisional version to the ordinary
+offline Botocore transport, but sends the provisional version to the
 managed-object path in `PostgresTasks::complete_s3_bundle`. The Rust caller
 claims a real attempt from a pinned shared `ObjectPlan`; it does not verify
 the bytes separately or manufacture acceptance evidence. The store's existing
@@ -412,9 +412,9 @@ S3 durability. This is not installed activation, trusted deployment
 provisioning, scheduler recovery, TLS, cross-host qualification, or complete
 shared-environment and task/DAG support.
 
-### Deployment-owned ordinary attempt with PostgreSQL acceptance (opt-in)
+### Deployment-owned attempt with PostgreSQL acceptance (opt-in)
 
-This composes the mapped ordinary exchange with the same disposable cached
+This composes the mapped exchange with the same disposable cached
 PostgreSQL 16.4 fixture. Only the native caller (UID 2) receives the socket
 directory FD; the provider (UID 1) and deployment-launched Python task
 (UID 3) retain their startup FD and credential assertions. The provider owner
@@ -437,7 +437,7 @@ in-memory reader over the same bytes preloaded in the offline provider; it
 does not run a producer. Before seed acceptance, the consumer's real claim
 returns no admission and leaves no attempt. The one-slot reservation can then
 be taken again for the successful claim. The consumer gets its input reference
-from the real claim and retained SQL receipt and bundle. The ordinary preparation
+from the real claim and retained SQL receipt and bundle. The preparation
 does one exact `retained-v1` GET, runs the Python task, then submits one sealed
 provisional PUT with the task's `{"count":42}` return. A separate SQL session
 sees no consumer acceptance at this point. The original provider reservation
@@ -464,14 +464,14 @@ shared-environment and task/DAG support.
 
 Use the same command with the exact test name
 `runner::object_io::provider::attempt_fenced_fixture::lost_native_claim_commit_postgres`.
-Before seeding the predecessor, the real ordinary claim returns an acknowledged
+Before seeding the predecessor, the real claim returns an acknowledged
 miss: a separate session sees `ready`, epoch 0 and no attempt, and the one-slot
 reservation is reusable. After seeding, the same preclaim boundary calls the
-ordinary native claim once through a test-only Unix relay. The relay withholds
+native claim once through a test-only Unix relay. The relay withholds
 the claim's `COMMIT` and idle `ReadyForQuery`. **Before** disconnecting the caller,
 an independent PostgreSQL session sees exactly one active epoch-1 attempt for
 the intended invocation and worker. The caller gets `Unacknowledged`, not a
-grant or a miss. It retains exactly one task slot and the ordinary attempt's
+grant or a miss. It retains exactly one task slot and the attempt's
 SQL/FD headroom, with no provider, staging or control charge. There is no
 consumer receipt, bundle, outbox entry or ready retry. The mapped supervisor
 observes no task launch connection, provider handoff ticket, GET or PUT.
@@ -486,12 +486,12 @@ the real PostgreSQL `COMMIT` response and idle `ReadyForQuery`; it does not
 disconnect the caller to make the call return. An independent session sees
 the committed attempt while the response is held. The same no-handoff,
 no-launch, no-retry and debt assertions apply. The claim owner opens its own
-connection only after the ordinary preclaim reservation and does not borrow
+connection only after the preclaim reservation and does not borrow
 renewal or acceptance capacity. The preceding mapped miss still uses the
 synchronous session.
 
 Both wrappers use the entire native `ClaimRequest` decision via
-`TransactionSql`, not ordinary-only SQL: active deployment, worker,
+`TransactionSql`, not a task-only SQL subset: active deployment, worker,
 invocation/cutoff/route and pins, predecessor evidence, scope and coverage,
 consumption/retry, protected keys, attempt/lease insertion and once retention.
 The same savepoint rolls back **all** newly inserted keys on a partial key
@@ -515,7 +515,7 @@ acknowledged miss, rejection, and admission. The one-shot owner is not used
 by the public runner, and this does not enable shared dispatch, remote TLS,
 or capacity recovery.
 
-### Fresh worker consumes an accepted ordinary return (opt-in)
+### Fresh worker consumes an accepted return (opt-in)
 
 Use the command above with the exact test name
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_postgres`.
@@ -523,14 +523,14 @@ For the independent lost-publication case use
 `runner::object_io::provider::attempt_fenced_fixture::deployment_owned_replacement_publication_lost_postgres`.
 This case starts with an owner-provisioned database and empty offline object
 store. A native worker with data-plane (not admin) grants submits the graph,
-claims once through the bounded native owner, and runs its ordinary producer
+claims once through the bounded native owner, and runs its producer
 under the existing deployment-owned Python launch. The
 producer keeps its original local fixture cutoff (`floor(CLOCK_MONOTONIC) + 22 s`)
 and persisted native task cutoff (42 s
 from submission), but starts with a 12-second native lease. The role-separated
 body runs for more than 12 seconds, checking authority through the existing
 acknowledged lease watch in the caller. The reserved PostgreSQL owner renews at
-the ordinary 10-second cadence. The caller joins that owner before freezing or
+the 10-second cadence. The caller joins that owner before freezing or
 uploading the result. PostgreSQL's clock after the PUT must be beyond the first
 lease and below the acknowledged renewed lease, which is capped at the original
 persisted task deadline. The task launch and absolute local cutoff do not move.
@@ -559,7 +559,7 @@ unacknowledged, not success or rollback. The retired connection cannot be used
 again. An independent observer sees the receipt and bundle. The fixture checks
 one native attempt, one pin, one producer outbox entry, one PUT and one output
 GET. Renewal, inventory publication and acceptance have distinct retained local
-control charges, separate from the ordinary attempt and from the inventory's
+control charges, separate from the attempt and from the inventory's
 durable row quota. Local socket closure does not prove server cleanup or refund
 capacity.
 
@@ -571,21 +571,21 @@ original envelope, digest, worker state or provider transport is passed to this
 caller. The fixture then execs a fresh worker in its own directory with a new
 worker incarnation, fresh provider rendezvous and task launch. The worker opens (does not
 initialize or resubmit to) the same socket-only PostgreSQL 16.4 database.
-While its ordinary lane is occupied, local saturation refuses the consumer
+While its lane is occupied, local saturation refuses the consumer
 before native claim; an independent SQL connection sees it still ready at epoch
 zero with no attempt row. After the occupied capacity is released, the worker
 claims and prepares using one reservation. It resolves the input solely from
 the acknowledged claim and verified producer
 receipt/bundle. The GET selects the accepted version and digest even though
-another version of the same key contains identical bytes. The ordinary Python
+another version of the same key contains identical bytes. The Python
 consumer checks it received a `dict` with integer `41` and returns
 `{"count":42}`, which is separately uploaded, verified and accepted with a
 timely final response on its own deadline-owned connection.
 
 For the refusal, the fixture removes only the accepted version and starts
 another fresh worker for a distinct downstream task, not a retry. It claims
-the same retained input and obtains `NoSuchVersion` on the exact GET. Ordinary
-staging reports `InputRead` before starting the body; there is no fallback
+the same retained input and obtains `NoSuchVersion` on the exact GET.
+Staging reports `InputRead` before starting the body; there is no fallback
 GET, PUT or new SQL receipt/bundle/outbox event.
 
 The lost-publication case withholds the inventory connection's COMMIT and idle

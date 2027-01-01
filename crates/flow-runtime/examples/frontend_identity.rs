@@ -1,4 +1,4 @@
-//! LF-T013 adapter over existing native APIs; no new product semantics.
+//! Frontend identity adapter over existing native APIs; no new product semantics.
 //! SOURCE execution and construction reads share the existing owner on an owned fixture.
 use flow_model::{Error, identity, json, profile};
 use flow_runtime::sdk_bundle::SdkPackage;

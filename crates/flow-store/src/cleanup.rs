@@ -1,4 +1,4 @@
-//! Durable lifecycle intent. Ordinary task execution remains the only executor.
+//! Durable lifecycle intent. Task execution remains the only executor.
 use super::*;
 use super::{json_read::JsonRead, task_command::TaskCommand};
 use crate::storage_format;
@@ -269,7 +269,7 @@ pub(super) fn command_reserved(c: &Connection, id: &str) -> Result<bool, Error> 
 
 /// Derive cleanup role from native reservation, not a caller's claimed role.
 /// The proof authenticates producer testimony; it is not an independent external
-/// observer and grants no permission without the ordinary admission lifecycle.
+/// observer and grants no permission without the admission lifecycle.
 pub(super) fn review_task(
     c: &Connection,
     p: &OperationalProfile,
@@ -359,7 +359,7 @@ fn check_task_reservation_with_selectors(
 ) -> Result<Option<Value>, Error> {
     let path = command.path()?;
     let key = match command {
-        // Keep arbitrary legacy Values and role_key's original encoder errors.
+        // Keep arbitrary older Values and role_key's original encoder errors.
         TaskCommand::Legacy(command) => {
             role_key(&command.value()["arguments"]["construction_id"], &path, p)?
         }
@@ -455,7 +455,7 @@ fn check_task_reservation_with_selectors(
 const RESOLVED: &str = "RESOURCE_SCOPE_RESOLVED";
 
 impl Store<'_> {
-    /// Resolve trusted owned-release testimony from an already committed ordinary
+    /// Resolve trusted owned-release testimony from an already committed
     /// cleanup receipt. This never launches work or changes production outcomes.
     pub fn resolve_cleanup(&mut self, command: &Value) -> Result<Value, Error> {
         let operation = read_operation::Operation::begin(

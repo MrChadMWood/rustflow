@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Native inline scalar Result completion — LF-T008 candidate
+# Native inline scalar Result completion
 
 Decorated json/v1 tasks now propose one named result slot as a typed Value map:
 output_name=result, presence=PRESENT, codec=json, codec_version=1, schema_id=null
@@ -17,7 +17,7 @@ objects/unsupported returns fail without pickle and produce no Result.
 Native runtime and storage independently validate the closed slot, declared
 required managed json/v1/null-schema contract, output name, worker binding and
 effective finite Value/frame/inline limits. Claimed success with a missing slot
-rejects; failed tasks cannot smuggle output. Legacy nondecorated context-first
+rejects; failed tasks cannot smuggle output. Older nondecorated context-first
 tasks retain their existing output-less completion contract.
 
 The parent constructs the unchanged six-field Result payload: codec/version,

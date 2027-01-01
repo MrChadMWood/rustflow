@@ -1,4 +1,4 @@
-"""Exercise an owner-issued capture as a retained ordinary SQLite DAG input."""
+"""Exercise an owner-issued capture as a retained SQLite DAG input."""
 
 import argparse
 import json

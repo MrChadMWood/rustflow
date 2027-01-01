@@ -465,7 +465,7 @@ class NativeGate(unittest.TestCase):
                 finally:
                     replace(original)
 
-        # Reach the native getter separately, with its ordinary opening already
+        # Reach the native getter separately, with its opening already
         # successful against valid history. No preflight/owner fence is bypassed.
         process = subprocess.Popen(self.argv('receipt-open'),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def cleanup():

@@ -1,4 +1,4 @@
-//! Ordered apply handoff over an exact ordinary stage receipt.
+//! Ordered apply handoff over an exact stage receipt.
 use super::*;
 
 #[derive(Debug)]

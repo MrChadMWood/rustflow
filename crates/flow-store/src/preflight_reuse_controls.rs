@@ -172,7 +172,7 @@ pub(crate) fn check_private(store: &Store<'_>, command: &Value, initial: &Workfl
         assert_eq!(collection_inputs::take_projection_probe(), (2, 0));
     }
 
-    // Root-allocation fallback: remove alone, then use the ordinary comparator.
+    // Root-allocation fallback: remove alone, then use the comparator.
     // No foreign expected-root injection into a second projection pass is needed.
     {
         let operation = read_operation::Operation::begin(c, p, std::time::Instant::now()).unwrap();

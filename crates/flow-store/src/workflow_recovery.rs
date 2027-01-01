@@ -16,7 +16,7 @@ fn generation_roles(initial: &WorkflowInitialView) -> bool {
         .is_some_and(|roles| roles["format_version"] == 2)
 }
 
-/// Inspect both authority lanes before any absence or legacy fallback. An
+/// Inspect both authority lanes before any absence or older fallback. An
 /// immutable publication preceding a later finalization remains legitimate;
 /// publications after its evidence cut must reference that exact authority.
 fn authority_lane(
@@ -529,8 +529,8 @@ impl PublicationAuthority {
 
 impl Store<'_> {
     /// Close an interrupted, already-quiescent workflow in one transaction. The
-    /// legacy lane requires a leaf seal; a separate capability admits closed
-    /// ordinary evidence and authenticated execution-successor history.
+    /// older lane requires a leaf seal; a separate capability admits closed
+    /// evidence and authenticated execution-successor history.
     /// Missing production, pending SOURCE, held admissions/files or unresolved
     /// launches refuse. This grants no new task permission or execution lease.
     pub fn recover_quiescent_workflow(
@@ -734,7 +734,7 @@ fn recover(
         .into();
     }
     // GEN requires this extension. Its predecessor was already fully proved
-    // above in this unchanged cut, as was the legacy extended predecessor.
+    // above in this unchanged cut, as was the older extended predecessor.
     if extension {
         if let Some(reference) = previous_segment {
             authority_body["previous_execution_segment"] = reference;

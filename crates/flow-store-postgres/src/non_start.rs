@@ -149,7 +149,7 @@ impl PostgresTasks {
             if self.deployment != request.authority {
                 return Err(Rejection::Stale.into());
             }
-            // Same order as ordinary claims: worker, invocation(s),
+            // Same order as claims: worker, invocation(s),
             // ordered write anchors, then the exact consumption progress scope.
             submission::registered_slot(tx, &self.deployment, worker)?;
             lock_invocations(tx, request)?;

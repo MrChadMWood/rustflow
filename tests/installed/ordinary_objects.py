@@ -1,6 +1,6 @@
-"""Exercise ordinary object passing with a composed wheel and local SQLite.
+"""Exercise object passing with a composed wheel and local SQLite.
 
-This covers ordinary Python and YAML value handoff with built-in JSON, trusted
+This covers Python and YAML value handoff with built-in JSON, trusted
 pickle and an installed custom codec, on the execution engine: the run report,
 `rflow inspect` and the engine's own store rows are the oracles. A value above
 the inline limit is held in the local content-addressed root
@@ -228,7 +228,7 @@ def install(root, wheel, env, *, codec_source=CODEC):
 
 
 def legacy_rows(report):
-    """The tasks of an old-route v1 report (routes a facet still selects)."""
+    """The tasks of a PreviewStore v1 report (routes a facet still selects)."""
     require(
         report.keys() == {"version", "tasks"}
         and type(report["version"]) is int
@@ -240,7 +240,7 @@ def legacy_rows(report):
 
 
 def legacy_check_consumer(row):
-    """An old-route consumer that verified the exact decoded value."""
+    """A PreviewStore consumer that verified the exact decoded value."""
     require(
         row.keys() == {"status", "value", "worker"}
         and row["status"] == "succeeded"
@@ -253,7 +253,7 @@ def legacy_check_consumer(row):
 
 
 def legacy_check_object(row, codec, cas):
-    """An old-route accepted object reference that pins its CAS bytes."""
+    """A PreviewStore accepted object reference that pins its CAS bytes."""
     require(
         row.keys() == {"status", "worker", "object"}
         and row["status"] == "succeeded"
@@ -532,7 +532,7 @@ def check_resume(case, codec, *, failure=None, stopped=None):
             end_receipts.keys() == {"producer", "consumer"},
             "consumer result was not accepted",
         )
-    # Ordinary value passing is task data, never asset coverage.
+    # Value passing is task data, never asset coverage.
     require("assets" not in finished, "ordinary value passing reported assets")
     case.inspect(finished)
     return finished

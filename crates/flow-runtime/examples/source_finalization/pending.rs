@@ -96,7 +96,7 @@ fn execute_until<'p>(
     executable: &Path,
     stop: Stop,
 ) -> Result<Value, Error> {
-    // Keep the diagnostic bounded to the ordinary run fixture. Exact SOURCE
+    // Keep the diagnostic bounded to the run fixture. Exact SOURCE
     // joins in Store, rather than this driver, authenticate all child wiring.
     let args = &command["arguments"];
     if command["operation"] != "run_source"
@@ -270,7 +270,7 @@ fn execute_until<'p>(
         );
     }
     if let Stop::Steps(count) = stop {
-        // Fixed finite diagnostic cut through ordinary steps. Tests use the
+        // Fixed finite diagnostic cut through steps. Tests use the
         // single-worker profile, then physically lose this controller before
         // explicitly recovering. No production pause hook or second scheduler.
         for _ in 0..count {
@@ -281,7 +281,7 @@ fn execute_until<'p>(
             "children":children,"workflow_command":workflow_command,"steps":count}));
     }
     if let Stop::DeclaredMetadata(seal) = stop {
-        // One ordinary producer step, then existing metadata APIs only. The
+        // One producer step, then existing metadata APIs only. The
         // finite protocol pauses outside all native transactions for SIGKILL;
         // no production fault hook, child dispatcher or execution acquisition.
         workflow.step()?.ok_or(Error("WORKFLOW_ALREADY_COMPLETE"))?;

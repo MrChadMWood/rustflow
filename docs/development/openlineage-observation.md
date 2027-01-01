@@ -13,7 +13,7 @@ URLs, extension data and raw events are retained, not redacted.
    registered directories, source IDs and producer registration IDs.
    The fixed CLI profile uses the existing indexed genesis, owner lock, journal
    and projection. It does not accept a `--candidate-profile` override.
-   The ordinary registration, manifest and head fields are in
+   The registration, manifest and head fields are in
    [the indexed observation schema](../../schemas/observation-indexed-dev-v1.schema.json).
 2. In the registration select `openlineage-2-0-2-json/1` for one JSON document
    per segment, or `openlineage-2-0-2-jsonl/1` for one record per LF-terminated
@@ -98,11 +98,11 @@ process cannot keep it held until that child's `exec`.
 `OBSERVATION_PUBLICATION_BUSY` means another publisher
 holds it; wait for that publisher to resolve its outcome before retrying.
 
-The marker uses the old exclusive-create name, so a legacy publisher cannot
-run over a current marker. A regular marker from a legacy publisher is refused
+The marker uses the old exclusive-create name, so an older publisher cannot
+run over a current marker. A regular marker from an older publisher is refused
 as `OBSERVATION_LEGACY_OWNER_MARKER`, even when its process is known stopped.
-Use a fresh registered generation and private producer directory if a legacy
-marker is stranded. A fresh or quiescent directory with no legacy marker can
+Use a fresh registered generation and private producer directory if an older
+marker is stranded. A fresh or quiescent directory with no older marker can
 use the current SDK without changing its head or manifest format.
 
 After a crash, quiesce publication and inspect the registered head. If it still
@@ -212,9 +212,9 @@ readers while writer ownership is held.
   inventing a latest facet. Historical captures remain inspectable either way.
 - Input/output membership does not imply edges. The event-local lineage view
   presents explicit dataset/job targets and inputs as reported. On overlapping
-  dataset targets the recognized explicit facet takes precedence; the legacy
+  dataset targets the recognized explicit facet takes precedence; the older
   column claim remains retained and marked ineffective. With an uninterpreted
-  explicit facet, legacy precedence is unknown rather than assumed. The view
+  explicit facet, older precedence is unknown rather than assumed. The view
   does not join distinct events into a synthetic edge or resolve an omitted
   job identity beyond the declaring event context.
 
@@ -297,7 +297,7 @@ progress unchanged. These checks do not requalify the installed HTTPS fixture.
 The installed route admits the local journal's Linux local-filesystem/SQLite
 boundary (see the [storage capabilities](../runbooks/storage.md#storage-capabilities)), with a fixed 16 KiB object and frame cap and bounded
 journal reads. Large histories can hit a resource limit. The workspace is
-separate from the ordinary task database. There is no background tail watcher,
+separate from the task database. There is no background tail watcher,
 all-facet qualification, or native catalog/Parquet join on this route.
 
 ## Trusted in-process sealed S3 adapter
@@ -419,7 +419,7 @@ only `s3:GetObjectVersion` on
 `rustflow/artifacts/<workspace hex>/blob-<payload digest hex>` in that bucket.
 Bind its callback to that reference's exact digest, byte count and opaque
 version, the provisioned endpoint, partition and expected bucket owner.
-Do not reuse the ordinary fixture's combined PUT/GET credentials. A separate
+Do not reuse the plain fixture's combined PUT/GET credentials. A separate
 producer uploads [the immutable 1311-byte JSONL fixture](../../crates/flow-runtime/tests/fixtures/installed-openlineage.jsonl)
 (`sha256:a30eb44b6671032ebb196120a0e5bc944bc0f437d2e9d652a92756a0818fdd06`)
 through the deployment-owned procedure below; the fixture then places a newer
@@ -437,7 +437,7 @@ or installed live result for this private caller are implied.
 `tools.tests.installed_observation_reader` supplies the fixture launcher and
 setup. It reuses the stock HTTPS MinIO fixture and supervised provider callback.
 Only this fixture mode provisions a PUT-only producer and a
-`GetObjectVersion`-only reader for the same exact managed key. The ordinary
+`GetObjectVersion`-only reader for the same exact managed key. The
 shared-worker fixture keeps its existing policy. The reader and provider run as
 distinct mapped nonroot UIDs. The observation caller and the passive
 `rflow observation` commands run from a fresh installation; only initialization
@@ -562,14 +562,14 @@ input report, live image check, receipt evidence and terminal
 
 For a stock local workspace, use `rflow observation lineage-snapshot WORKSPACE
 CATALOG_INTENT SOURCE_INTENT` to read the handoff directly. Use
-[`rflow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-old-route-stores-with-the-engine-stopped)
+[`rflow catalog export-sqlite --observation`](../runbooks/local-catalogs.md#browse-PreviewStore-stores-with-the-engine-stopped)
 to publish that source's lineage alongside one native run for stopped
 inspection. Both use the same fixed local profile. The development
 `indexed-lineage-snapshot` command still takes an explicit workspace/profile
 for the candidate reader fixtures.
 
 The [owner-managed catalog path](../runbooks/local-history.md#include-observed-lineage-in-a-managed-catalog-generation)
-also accepts one exact stock observation selection in the ordinary generation
+also accepts one exact stock observation selection in the generation
 request. The catalog binds the selected workspace, incarnation and registered
 source to the independently acquired observation cut and its sealed pages.
 The existing managed intent retains those bytes with the same-run native
@@ -600,7 +600,7 @@ cross-database snapshot coherence from it.
   are hashes of physical source/version/position and are checked against the
   selected source/catalog's applied receipts. Event time is reported separately
   from both the cut and applied receipt. Conflicts remain labeled, not resolved.
-  Suppressed or indeterminate legacy column claims are not emitted. No raw
+  Suppressed or indeterminate older column claims are not emitted. No raw
   facets, SQL, producer URLs, storage selectors, or execution grants are exposed.
   Identifiers are producer-authored nonsecret text, not URLs to load or HTML to
   render. This is an attributed view of supported claims, not an assertion of

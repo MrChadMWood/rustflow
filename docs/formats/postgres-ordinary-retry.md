@@ -1,7 +1,7 @@
-# PostgreSQL ordinary preview retry
+# PostgreSQL preview retry
 
 The PostgreSQL 16+ local preview can pin a retry budget for an explicitly
-classified ordinary task failure. The delay is 1–60,000 ms. As on SQLite, the
+classified task failure. The delay is 1–60,000 ms. As on SQLite, the
 unconfigured scalar route accepts `max_retries` 1–3 and fixed or exponential
 backoff; the delay of retry *n* is `delay_ms << (n - 1)` capped at 60,000 ms
 for exponential backoff. The
@@ -11,7 +11,7 @@ scoped and write-once tasks do not use this route.
 ## Native records and authority
 
 - `submit_preview_retry` requires the active preview marker. The invocation row
-  pins its definition, inputs, ordinary output contract, canonical predecessor
+  pins its definition, inputs, output contract, canonical predecessor
   set, nullable `ordinary_retry_delay_ms`, `ordinary_retry_max` (default 1)
   and `ordinary_retry_exponential` (default false) together. An exact replay cannot
   reset any state; changing the delay, adding or removing the policy, or
@@ -32,7 +32,7 @@ scoped and write-once tasks do not use this route.
   even if the delay has elapsed. A future retry does not keep the runner active.
 - A fresh live fence with no policy or no retry remaining gets `false` from
   `record_preview_retry`. An unclassified failure is terminal even on an
-  opted-in task. After exhaustion, a classified failure is also terminal. Ordinary success
+  opted-in task. After exhaustion, a classified failure is also terminal. Success
   can be accepted at any admitted epoch and retains the exact inline result bundle.
 
 Lease expiry, cancellation and an ambiguous body outcome never schedule a

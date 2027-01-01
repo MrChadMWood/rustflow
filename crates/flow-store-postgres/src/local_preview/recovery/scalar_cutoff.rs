@@ -38,7 +38,7 @@ pub(super) fn validate_evidence(
     deployment: &Deployment,
     captured_at_ms: i64,
 ) -> Result<(), Error> {
-    // The ordinary reader proves the receipt's cutoff <-> attempt relation
+    // The reader proves the receipt's cutoff <-> attempt relation
     // and validates its bundle. Here require original authority for every
     // admitted attempt and exclude cutoff evidence dated after this cut.
     if !tx

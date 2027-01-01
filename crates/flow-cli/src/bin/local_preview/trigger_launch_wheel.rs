@@ -1,4 +1,4 @@
-//! Legacy installed fixture for fixed completed-empty capture handoffs.
+//! Older installed fixture for fixed completed-empty capture handoffs.
 
 #[path = "trigger_launch_wheel/empty_capture.rs"]
 mod empty_capture;

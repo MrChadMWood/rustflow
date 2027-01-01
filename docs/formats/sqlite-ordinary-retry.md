@@ -1,7 +1,7 @@
-# SQLite ordinary preview retry
+# SQLite preview retry
 
 Native task SQLite format 44 (`application_id` `0x52465431`, `user_version`
-`44`) adds one fixed-delay retry for an explicitly classified ordinary preview
+`44`) adds one fixed-delay retry for an explicitly classified preview
 failure. Format 43 and older files are refused by both native open paths;
 there is no in-place migration and no inference of a policy or classified
 failure from old receipts, held attempts, or lease-loss recovery history.
@@ -12,7 +12,7 @@ The [shared retry contract](retry-details.md) defines the caller obligations.
 - `invocation.retry_delay_ms` is nullable and immutable through native commands.
   `submit_preview_retry` inserts it with the invocation and canonical required-
   success predecessor set under the same immediate transaction. The opt-in
-  route is ordinary preview with `LossPolicy::Hold`: no protected admission, write scope, or dispatch gate. Generic submission cannot
+  route is preview with `LossPolicy::Hold`: no protected admission, write scope, or dispatch gate. Generic submission cannot
   replay an opt-in invocation by omitting its policy.
 - `verify_preview_retry` compares the exact invocation, predecessor set, policy
   and route in one active-deployment read snapshot. It neither inserts missing
@@ -31,14 +31,14 @@ The [shared retry contract](retry-details.md) defines the caller obligations.
   or expired fence cannot schedule a fresh retry. On a live valid fence without
   an opt-in or after the retry was used, the command returns `false` without
   writing; the runner may accept the final failure normally. An unclassified
-  exception follows ordinary acceptance without using the retry policy.
+  exception follows acceptance without using the retry policy.
 
 ## Readiness, reopen and restore
 
-The ordinary readiness scan and the immediate fresh-claim transaction both
+The readiness scan and the immediate fresh-claim transaction both
 require the persisted not-before time to have arrived before admitting epoch 2.
 Delayed candidates count toward the scan cursor; an empty page with a cursor
-does not establish that the sweep is finished. The ordinary claim also checks
+does not establish that the sweep is finished. The claim also checks
 the predecessor receipts; they remain the exact accepted successful results
 for the same run and revision. There is no worker-slot reservation while waiting.
 A preview snapshot projects `RetryWaiting { eligible_at_ms }` for a scheduled

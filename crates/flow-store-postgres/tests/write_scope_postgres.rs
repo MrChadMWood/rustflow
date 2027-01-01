@@ -299,7 +299,7 @@ fn ordinary_compaction_and_ingestion_share_resource_admission() {
         )
         .unwrap();
 
-    // Ordinary task body on a separate warehouse session, outside native control.
+    // Task body on a separate warehouse session, outside native control.
     assert!(
         admin
             .query_one(

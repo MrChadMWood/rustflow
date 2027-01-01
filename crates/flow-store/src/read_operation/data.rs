@@ -35,7 +35,7 @@ pub(super) enum Sidecar {
 
 impl ReadData {
     pub(super) fn for_memo(&self) -> Self {
-        // The ordinary memo has never carried the slot encoding. Keep the
+        // The memo has never carried the slot encoding. Keep the
         // original (conservative) retention charge even when it is omitted.
         let sidecar = match &self.sidecar {
             Sidecar::Allocation { encoding, .. } => Sidecar::Allocation {

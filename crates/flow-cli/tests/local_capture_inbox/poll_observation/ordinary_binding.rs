@@ -1,4 +1,4 @@
-//! Trusted fixture caller of the ordinary native claim and capture completion.
+//! Trusted fixture caller of the native claim and capture completion.
 #[path = "exact_version_check.rs"]
 mod exact_version_check;
 
@@ -286,7 +286,7 @@ fn admitted_ordinary_attempt_accepts_exact_observation() {
         }
     );
 
-    // Even an active ordinary attempt with the same bound predecessor cannot
+    // Even an active attempt with the same bound predecessor cannot
     // publish a fresh result at that cut once the original attempt has won.
     let loser = invocation("old-predecessor", &outputs);
     store

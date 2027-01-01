@@ -1,4 +1,4 @@
-"""Fresh native CLI / ordinary Python producer integration, no positive SQL."""
+"""Fresh native CLI / Python producer integration, no positive SQL."""
 from contextlib import closing
 import hashlib
 import json

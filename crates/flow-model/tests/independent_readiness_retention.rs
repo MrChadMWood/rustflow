@@ -133,7 +133,7 @@ fn oversized_enclosing_sibling_cannot_escape_the_retained_memory_bound() {
     let limit = profile.limit("parser_memory_bytes").unwrap();
     let padding_bytes = limit.checked_mul(2).unwrap();
     // Allocate once, outside admission. The issue is the lifetime extended by
-    // into_readiness, not preventing an ordinary caller's initial allocation.
+    // into_readiness, not preventing a caller's initial allocation.
     let mut envelope = serde_json::Map::new();
     envelope.insert("definition".into(), (*definition).clone());
     envelope.insert("padding".into(), Value::String("p".repeat(padding_bytes)));

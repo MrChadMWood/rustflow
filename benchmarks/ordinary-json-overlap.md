@@ -1,4 +1,4 @@
-# Installed ordinary microbatch: same managed-JSON DAG
+# Installed microbatch: same managed-JSON DAG
 
 This is a bounded workload measurement for the exact **`e996b11f`**
 CPython 3.14 wheel. The earlier [PostgreSQL JSON refusal](ordinary-postgres-microbatch.md)

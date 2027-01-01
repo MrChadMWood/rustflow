@@ -16,7 +16,7 @@
 //! wall-clock deadline there is a false failure.
 //!
 //! Deadline oracles stay deterministic on the frozen clock, through the
-//! ordinary deadline checks:
+//! deadline checks:
 //! - back-date an anchor from this clock (`deadline_clock::now() - lifetime`),
 //!   which lands at or before the frozen instant;
 //! - advance an active read operation's clock sample to its deadline with

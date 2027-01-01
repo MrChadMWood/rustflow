@@ -2045,7 +2045,7 @@ fn check_pair_with_policy(
         assert_eq!(fs::read(&dest).unwrap(), before);
         if !lose_ack && !sensor {
             // A manifest without the owner's publication record retains the
-            // legacy audit-only predecessor gate.
+            // older audit-only predecessor gate.
             let mut legacy = pair.clone();
             legacy.as_object_mut().unwrap().remove("publication");
             let path = root.0.join("legacy-pair.json");

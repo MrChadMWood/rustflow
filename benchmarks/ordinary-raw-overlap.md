@@ -1,7 +1,7 @@
-# Installed ordinary microbatch: identical raw-artifact overlap
+# Installed microbatch: identical raw-artifact overlap
 
 An opt-in measurement of the bounded intersection of the installed
-SQLite and same-host PostgreSQL ordinary paths. This uses the raw graph from
+SQLite and same-host PostgreSQL paths. This uses the raw graph from
 the [PostgreSQL fixture](ordinary-postgres-microbatch.md) **on both backends**.
 It does not reuse timings from that fixture or from the
 [SQLite JSON fixture](ordinary-sqlite-microbatch.md). The earlier JSON and

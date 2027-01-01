@@ -397,7 +397,7 @@ def _indexed_owner(directory, registration, previous_head, maximum_bytes):
         uid = os.geteuid()
         if root.st_uid != uid or stat.S_IMODE(root.st_mode) != 0o700:
             raise ValueError("UNSAFE_OBSERVATION_SOURCE")
-        # mkdir is atomic and uses the old exclusive-create pathname. A legacy
+        # mkdir is atomic and uses the old exclusive-create pathname. An older
         # owner can neither acquire over this directory nor mistake it for a
         # marker it created. Never remove either kind of occupied entry.
         try:
@@ -429,7 +429,7 @@ def _indexed_owner(directory, registration, previous_head, maximum_bytes):
                 return _indexed_predecessor(fd, registration, registration_id, previous_head, maximum_bytes)
 
             last = recheck()
-            os.fsync(fd)  # make the legacy exclusion directory durable before publication
+            os.fsync(fd)  # make the older exclusion directory durable before publication
             yield fd, registration_id, last, recheck
         finally:
             try:

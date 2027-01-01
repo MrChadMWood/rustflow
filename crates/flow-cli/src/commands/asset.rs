@@ -211,7 +211,7 @@ pub fn execute(arguments: &[OsString]) -> Result<Output, Error> {
                 receipt.clone()
             } else {
                 let mut final_receipt = None;
-                // Four bounded ordinary registry operations, never one outer
+                // Four bounded registry operations, never one outer
                 // operation whose first commit handoff would unmeter later work.
                 for (member_intent, record) in proposal.members() {
                     let mut store = flow_store::Store::open(&workspace, &profile)?;

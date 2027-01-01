@@ -1,9 +1,9 @@
 # PostgreSQL preview task cancellation
 
 `PostgresTasks::cancel_local_preview_task(name)` selects one exact,
-case-sensitive task name in an existing [ordinary local preview](postgres-local-preview.md).
+case-sensitive task name in an existing [local preview](postgres-local-preview.md).
 It needs no workflow source or inputs. It checks the active deployment, the
-matching preview marker, and the retained ordinary preview pins. It cannot
+matching preview marker, and the retained preview pins. It cannot
 initialize a database, select another run or revision, or cancel protected work.
 An unknown name in a valid preview returns `NotFound` without a write.
 

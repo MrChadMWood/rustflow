@@ -189,7 +189,7 @@ class Corrections(unittest.TestCase):
         self.parent_prefix_case(True)
 
     def test_parent_alias_prefix_single_scan_continuation(self):
-        # Distinct ordinary finite history. The two-scan alias continuation's
+        # Distinct finite history. The two-scan alias continuation's
         # retained resource failure remains a separate held test above.
         self.parent_prefix_case(True, other_scan=False)
 
@@ -253,7 +253,7 @@ class Corrections(unittest.TestCase):
 
     def test_same_five_occurrence_corpus_in_finite_pairwise_workspaces(self):
         # Full corpus retained unchanged in one producer directory. These are
-        # separate ordinary workspace consumers, not a replacement PASS for the
+        # separate workspace consumers, not a replacement PASS for the
         # held five-receipt single-workspace invocation/history obligation.
         fixture = fixtures.LocalObservation()
         fixture.setUp()

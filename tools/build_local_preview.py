@@ -799,7 +799,7 @@ def package(path: Path, info: str, version: str, tag: str, requires_python: str,
                               f"Root-Is-Purelib: false\nTag: {tag}\n").encode()
     files[f"{info}/entry_points.txt"] = b"[console_scripts]\nrflow = rflow._local_cli:main\n"
     headers = ["Metadata-Version: 2.4", "Name: rflow", f"Version: {version}",
-               "Summary: RustFlow local ordinary-task preview (not for publication)",
+               "Summary: RustFlow local task preview (not for publication)",
                f"Requires-Python: {requires_python}", "License-Expression: AGPL-3.0-or-later"]
     headers += [f"Provides-Extra: {extra}" for extra in EXTRAS]
     headers += [f'Requires-Dist: {UI_DIST}=={version}; extra == "{extra}"' for extra in EXTRAS]

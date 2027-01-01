@@ -1,4 +1,4 @@
-"""Compare ordinary Python and YAML plans and runs from a composed wheel."""
+"""Compare Python and YAML plans and runs from a composed wheel."""
 
 import argparse
 import json

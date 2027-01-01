@@ -594,7 +594,7 @@ fn selected_join_rejects_noncanonical_rules_but_preserves_missing_legacy_default
     .unwrap();
     assert_eq!(summary.ready(), &["join"]);
     assert!(summary.blocked().is_empty());
-    // Workflow's narrow activation must not broaden the public legacy parser.
+    // Workflow's narrow activation must not broaden the public older parser.
     assert_eq!(
         flow_model::control::ControlRule::try_from(SELECTED_JOIN).err(),
         Some(Error("INVALID_CONTROL_RULE"))

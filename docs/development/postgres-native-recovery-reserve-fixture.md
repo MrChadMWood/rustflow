@@ -37,9 +37,9 @@ The existing socket-only Docker allocation keeps
 `superuser_reserved_connections=1`; the TLS relay is loopback within its
 isolated network namespaces. After production, a separate peer-owner setup
 validates the live settings and adds its disposable probe roles. The harness
-uses one setup start, two distinct held ordinary backends, one held control
+uses one setup start, two distinct held backends, one held control
 backend, and two starts for the separate overflow login (preflight and
-required reserve denial). Ordinary and control must still answer with their
+required reserve denial). Task and control sessions must still answer with their
 original backend identities after both native cases. The two remaining
 non-admin reserved slots accommodate discovery and oracle starts, including
 overlap between their retire/start boundaries; no privileged admin is held

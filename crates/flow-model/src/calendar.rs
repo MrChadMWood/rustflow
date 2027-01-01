@@ -1,5 +1,5 @@
 //! Finite offset calendars pinned to exact TZif bytes, without ambient timezone
-//! lookup. Legacy explicit-only and opt-in finite future-rule compilers retain
+//! lookup. Older explicit-only and opt-in finite future-rule compilers retain
 //! distinct semantics; native future callers require a matched workspace fence.
 //! Leap-second calendars refuse.
 use crate::{Error, Limits, identity};

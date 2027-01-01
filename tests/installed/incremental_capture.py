@@ -830,7 +830,7 @@ def event_time_journey(root, flow, env, catalog_output=None, inactive_catalog_ou
     )
     capture.invoke("record", TIMESTAMPED_SOURCE, *raw_record, code=2)
 
-    # An original ordinary capture of the same bytes and window cannot later
+    # An original capture of the same bytes and window cannot later
     # acquire an attachment, even with policy pinned to its own deployment.
     ordinary = Capture(root, flow, env, "ordinary-timestamped-capture", TIMESTAMPED_SOURCE)
     ordinary_id = ordinary.invoke("init")

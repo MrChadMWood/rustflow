@@ -539,7 +539,7 @@ fn preview_once_holds_reconcile_and_adopt_one_deliberate_replacement() {
     assert_eq!(call(owner.inspect_hold(&failed)), Some(failed_hold));
 
     // Downstream tasks consume the reconciled, adopted and lost-then-
-    // reconciled values through ordinary readiness.
+    // reconciled values through readiness.
     let mut ready = call(workers.commands.preview_ready(None, until())).ready;
     ready.sort();
     let mut expected: Vec<_> = ["reconciled_child", "repeated_child", "lost_child"]
@@ -630,7 +630,7 @@ fn preview_once_holds_reconcile_and_adopt_one_deliberate_replacement() {
     }
 }
 
-/// Run-wide cancellation and a deliberate repeat of an ordinary once hold
+/// Run-wide cancellation and a deliberate repeat of a once hold
 /// exclude each other in either order.
 #[test]
 #[ignore = "requires two fresh disposable PostgreSQL databases and their Unix socket"]

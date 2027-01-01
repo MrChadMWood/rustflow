@@ -436,7 +436,7 @@ def maximum(low):
                 "AND backend_type='client backend' AND client_addr IS NULL",
             )
             # The engine's one worker serves both slots over its own
-            # deployment session (the old route held a coordinator session
+            # deployment session (the PreviewStore route held a coordinator session
             # and one session per worker).
             require(int(peers) >= 1, "expected the worker's DB session")
         finally:

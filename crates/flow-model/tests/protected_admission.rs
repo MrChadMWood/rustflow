@@ -191,7 +191,7 @@ fn hold_covers_all_declared_outputs_and_shared_resources_but_not_independent_wor
         ]),
     )
     .unwrap();
-    // Ordinary writers also check these exclusions, even with a different or no
+    // Writers also check these exclusions, even with a different or no
     // operation/app binding. Whole-asset scopes conflict with partition scopes
     // in both directions.
     for conflict in [

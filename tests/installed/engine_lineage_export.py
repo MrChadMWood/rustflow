@@ -1,4 +1,4 @@
-"""Export ordinary execution-engine runs as lineage and as a catalog, from an exact installed wheel.
+"""Export execution-engine runs as lineage and as a catalog, from an exact installed wheel.
 
 A fresh venv installs only the wheel. One SQLite deployment holds two runs
 of a three-input fan-in workflow, a run with descriptive task names whose

@@ -1,7 +1,7 @@
 # SQLite mapped-window publication
 
 The installed `rflow mapped` window commands support an explicitly selected
-civil-day output in a fresh ordinary Linux SQLite deployment, alone (v1) or
+civil-day output in a fresh Linux SQLite deployment, alone (v1) or
 with one unpartitioned sibling (v2). Version 3 selects two or more civil days
 of the same asset in one month and one unpartitioned sibling. The commands continue to run and inspect existing
 scalar-only and single-output profiles with unchanged pins and receipt
@@ -11,11 +11,11 @@ output coordinate.
 ## Implemented native boundary
 
 `SqliteTaskStore::submit_mapped_window_sink` accepts a trusted planner
-declaration in a fresh ordinary Linux SQLite deployment. It builds a closed
+declaration in a fresh Linux SQLite deployment. It builds a closed
 graph consisting of one sink and its exact named scalar roots (one root per
 input, no other tasks or control edges). The transaction inserts the roots,
 sink, sink predecessor list, and sliced required-output and write declaration,
-then seals the versioned request in the ordinary input-plan field. A failure
+then seals the versioned request in the input-plan field. A failure
 sealing or revalidating the graph rolls back all writes. This does not reserve
 a live generation. Subsequent generic graph submissions cannot extend the
 sealed graph.
@@ -90,7 +90,7 @@ checks the exact profile/graph pins and incarnation against this cut.
    reads. The native mapped-specific checks leave `coverage::check_pin` and
    its standalone/protected restrictions closed. Inactive copy and activation
    remain refused.
-4. **Accept on the original attempt.** Let the ordinary worker deliver the
+4. **Accept on the original attempt.** Let the worker deliver the
    pinned scalar arguments as today and the sink return one `bytes` value
    (up to 2,048 bytes on the installed inline wire). Stage bytes
    outside the transaction. Use `complete_local_materializations` with the
@@ -143,7 +143,7 @@ missing slot or interrupted staging leaves the original fence unresolved;
 expiry holds it, without repeat permission. Bytes already installed by a
 failed staging attempt may remain as unaccepted CAS objects, not coverage.
 
-The v2 route remains ordinary owner-private SQLite only. It does not open
+The v2 route remains owner-private SQLite only. It does not open
 PostgreSQL, protected or standalone sliced publication, inactive restore,
 arbitrary output shapes, multiple selected days, or optional/empty slots.
 
@@ -272,9 +272,9 @@ revision. The pin keeps every selected date and its UTC intervals, coordinate ID
 bindings and logical `civil-day:<local start>` write slices, and a separate
 whole-asset slot. Each day uses the same coordinate and logical write slice
 that an individual v1/v2 request would derive for that date, but its binding
-commits to the v3 plan. The legacy APIs cannot claim or read a partial v3 pin.
+commits to the v3 plan. The older APIs cannot claim or read a partial v3 pin.
 
-After the ordinary scalar roots accept, `claim_mapped_window_two_day_sink`
+After the scalar roots accept, `claim_mapped_window_two_day_sink`
 requires the full v3 pin. It binds the original named DATA receipts to one
 attempt, fence and reservation generation covering every day and the whole
 asset. Submit

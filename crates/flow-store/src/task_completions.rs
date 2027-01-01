@@ -428,7 +428,7 @@ fn output_results_read(
         profile,
         FileCandidates::Owned(files),
     )?;
-    // The legacy writer API supplied owned file Values. Preserve that owned
+    // The older writer API supplied owned file Values. Preserve that owned
     // return boundary without offering a generic canonical candidate export.
     candidates
         .into_iter()
@@ -1479,7 +1479,7 @@ impl Store<'_> {
             self.profile.limits,
             self.profile.limit("inline_value_bytes")?,
         );
-        // Legacy undecorated literal workers report no managed slots. All file
+        // Older undecorated literal workers report no managed slots. All file
         // workers are decorated and therefore require the complete declared set.
         let slots = if decorated(&admission) {
             Some(slots?)

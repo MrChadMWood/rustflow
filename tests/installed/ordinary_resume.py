@@ -1,4 +1,4 @@
-"""Resume installed ordinary Python and scalar YAML DAGs after runner loss."""
+"""Resume installed Python and scalar YAML DAGs after runner loss."""
 
 import argparse
 import json

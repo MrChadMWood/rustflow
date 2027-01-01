@@ -7,7 +7,7 @@ use flow_model::result_bundle::{
 use flow_store::native_task::local_preview::RUN;
 
 pub(super) enum RequiredOutputs {
-    /// An ordinary asset task's declared outputs; matching needs the commit.
+    /// An asset task's declared outputs; matching needs the commit.
     Asset(AssetOutputContract),
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),
@@ -132,7 +132,7 @@ pub(super) fn check_pin(
     raw: &str,
 ) -> Result<RequiredOutputs, Error> {
     if AssetOutputContract::is_pin(raw) {
-        // Only the ordinary asset route retains this pin; `read` checks the
+        // Only the asset route retains this pin; `read` checks the
         // route, the canonical pin, its digest and the declared writes.
         let contract = ordinary_assets::read(tx, id)?.ok_or(Error::Invariant)?;
         if namespace != flow_store::native_task::local_preview::NAMESPACE

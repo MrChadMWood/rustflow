@@ -194,7 +194,7 @@ fn contend(
             .is_none()
     );
 
-    // A new run, definition, and worker on ordinary and protected routes
+    // A new run, definition, and worker on unprotected and protected routes
     // still declare the actual overlapping writes; neither can bypass history.
     let ordinary = invocation(&format!("{name}-ordinary"));
     store.submit_scoped(&ordinary, &overlap).unwrap();
@@ -366,7 +366,7 @@ fn restore_retains_once_admission() {
             .is_none()
     );
 
-    // A sibling remains claimable under the new incarnation, and an ordinary
+    // A sibling remains claimable under the new incarnation, and a
     // scoped task cannot claim through the once route even if it is disjoint.
     let ordinary_sibling = invocation("fresh-ordinary-sibling");
     store

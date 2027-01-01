@@ -29,14 +29,14 @@ inline slice, canonical null/false bundles, not arbitrary task payloads,
 credentials or raw errors. Plain function return values are not truth tests.
 
 SQLite serializes short writes with `BEGIN IMMEDIATE`. PostgreSQL should use
-READ COMMITTED with deterministic lock order: deployment (shared for ordinary
+READ COMMITTED with deterministic lock order: deployment (shared for
 commands; exclusive for deployment activation), worker registration when needed,
 invocation, then attempt and acceptance. Re-read mutable predicates after
 acquiring locks.
 Use binary ordering for keyset discovery. Uniqueness of commit ID and accepted
 invocation arbitrates concurrent completion; resolve uniqueness losers through
-the original committed receipt without publishing a partial outcome. Ordinary
-commands must not take an exclusive deployment or run lock. Future protected
+the original committed receipt without publishing a partial outcome.
+Commands must not take an exclusive deployment or run lock. Future protected
 scope records need a documented lock/revision order before admission.
 
 An I/O exception, lost connection or commit timeout is not a domain rejection or
@@ -115,20 +115,20 @@ effects. Even explicitly retry-safe work with a prior dispatch is held rather
 than labelled never started. Cancellation replay returns the retained disposition;
 unknown tasks do not create tombstones. Dependency success still requires an
 accepted successful outcome. Run-wide intent and physical cancellation are separate:
-the ordinary preview's run-wide intent (`cancel_local_preview_run` on both
+the preview's run-wide intent (`cancel_local_preview_run` on both
 backends) is a durable record committed with every task's per-task decision in
 one transaction; it never relabels an accepted or dispatched task.
 
 ### Private SQLite outcome hook
 
 The Linux `flow-runtime` example `outcome_hook` is a source-built, one-shot
-operator for one independently configured ordinary producer invocation and one
+operator for one independently configured producer invocation and one
 no-input notification. It is not a general classifier for arbitrary accepted
 tasks. Use it on a fresh, private stock native SQLite deployment. The trusted
-deployment owner selects the ordinary producer and owns the trigger slot; the
+deployment owner selects the producer and owns the trigger slot; the
 trusted catalog owner publishes the cut separately using
 `SqliteTaskStore::publish_catalog_task_cut`. Submit the producer separately;
-both tasks run through ordinary native claims and completion. The operator does
+both tasks run through native claims and completion. The operator does
 not submit the producer, publish a cut, claim tasks or execute bodies.
 
 Provision a version-1 JSON object with these exact fields:
@@ -137,7 +137,7 @@ Provision a version-1 JSON object with these exact fields:
 | --- | --- |
 | `version`, `native_db` | `1` and the absolute path of the existing native database |
 | `namespace`, `incarnation` | The expected active `Deployment` from trusted provisioning |
-| `producer_run`, `producer_revision`, `producer_task` | The complete, independently selected ordinary `InvocationId` submitted by the owner |
+| `producer_run`, `producer_revision`, `producer_task` | The complete, independently selected `InvocationId` submitted by the owner |
 | `trigger` | `outcome-hook-v1:sha256:` followed by lowercase SHA-256 hex of the exact producer keys, in the order above, joined by one NUL byte between keys (no trailing NUL) |
 | `target_task`, `target_definition`, `target_inputs`, `target_output_contract` | The exact `CatalogTaskCut` metadata; the input pin must hash the two bytes `[]`, and the task key must differ from the producer's |
 
@@ -167,7 +167,7 @@ operator="$CARGO_TARGET_DIR/debug/examples/outcome_hook"
 one exact evaluation on success.
 An unavailable invocation, an uncommitted attempt, a recovery hold or a
 committed failure returns `no_success` and cannot create a request. The exact
-committed success envelope and one ordinary catalog request are retained by
+committed success envelope and one catalog request are retained by
 the existing trigger evaluation command. The slot is stable per producer; the receipt
 commit is the request key, and the target cut digest is pinned in the request.
 An exact replay returns the same `recorded` result, trigger and request key. A
@@ -175,15 +175,15 @@ changed target cannot fork a second request. No producer acknowledgment, wake
 hint or history-outbox acknowledgment is required.
 
 `deliver-once` rechecks the point lookup and exact retained evaluation before
-calling ordinary trigger delivery. It creates or recovers the same logical
-run, plans an ordinary root from the exact provisioned cut and acknowledges
+calling trigger delivery. It creates or recovers the same logical
+run, plans a root from the exact provisioned cut and acknowledges
 delivery only after the plan exists. It reports `not_delivered` if there is no
 eligible retained observation or the cut is absent. In the latter case the
 request remains pending even if a logical run ID exists. A mismatching retained
 evaluation is an error, not alternate authority. Repeat either operation with
 the unchanged profile if the response is lost. An exact replay of delivery
 reports `delivered` and the same invocation without moving it back to ready.
-The ordinary worker claim governs execution; delivery is not a claim or
+The worker claim governs execution; delivery is not a claim or
 permission to repeat an external effect. Failed notification acceptance
 belongs to the notification's own run and task, not the producer's. This path
 does not use ordered capture delivery or destination confirmation: there is no
@@ -239,7 +239,7 @@ not trigger/cursor acceptance or a multi-sink broker.
 
 ### Completed-empty source checkpoints
 
-An ordinary task return does not advance capture progress. The explicit
+A task return does not advance capture progress. The explicit
 `complete_empty_capture` command checks a current task fence, the invocation's
 pinned source/revision contract, and the expected source checkpoint revision.
 Use `EmptyCapture::contract_for` to pin the source and revision before the
@@ -271,7 +271,7 @@ artifact inputs and checkpoint reads share a 1 MiB budget, including EOF probes,
 and one deadline.
 
 The Linux SQLite `flow-runtime` `replacement_worker` test exercises one
-private typed checkpoint. The first worker uses the ordinary SDK JSON v1
+private typed checkpoint. The first worker uses the SDK JSON v1
 encoder, then installs and commits the bytes under its own fence. After
 expiry and native recovery, a separately registered worker passes the
 runner's verified bytes directly to the same SDK codec's decoder before
@@ -322,7 +322,7 @@ references and authorizing any processing-generation change. The store does not
 infer those decisions from run IDs, artifact bytes or a planning result.
 
 Only `claim_protected`, with the matching declaration, can claim this work.
-Ordinary ready discovery and claim do not offer it to workers. The native
+Ready discovery and claim do not offer it to workers. The native
 transaction commits the attempt, write reservation, and all operation and
 application keys together. A conflict on even one key refuses the entire claim.
 Success may release the write reservation, but cannot erase those keys. Loss,
@@ -336,7 +336,7 @@ materialization IDs, stable logical consumer and authorized processing generatio
 a new group, policy or destination incarnation does not reset them. A trusted
 planner must supply canonical destination scopes and identities. This is a
 native command composition, not an external dispatcher or a policy gate on
-ordinary submissions. Historical consumption confirmed without protected
+submissions. Historical consumption confirmed without protected
 admission does not retroactively create protected keys. At claim, the store
 checks the persisted exact IDs against confirmed progress for the pinned scope.
 A single previously consumed input refuses the whole claim before any attempt

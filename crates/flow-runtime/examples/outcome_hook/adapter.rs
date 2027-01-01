@@ -111,7 +111,7 @@ impl<'a> OutcomeHook<'a> {
     }
 
     // Checked consumer: reconstruct the observation, then match the exact
-    // durable evaluation before using the ordinary trigger delivery route.
+    // durable evaluation before using the trigger delivery route.
     pub(super) fn deliver(&self) -> Result<Option<Invocation>> {
         let Some(expected) = self.observe()? else {
             return Ok(None);

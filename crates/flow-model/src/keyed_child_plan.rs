@@ -1,4 +1,4 @@
-//! Bounded stock keyed child projection from an accepted ordinary JSON return.
+//! Bounded stock keyed child projection from an accepted JSON return.
 //! This value neither accepts a producer outcome nor publishes native work.
 
 use serde_json::Value;

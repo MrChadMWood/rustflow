@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -10,7 +10,7 @@
 This candidate does not activate the full common
 trigger library, branch skips, general operators or LF-DX009 exit qualification.
 
-## Ordinary handler bodies, native eligibility
+## Handler bodies, native eligibility
 
 ```python
 from rflow import DAG, task
@@ -32,7 +32,7 @@ with DAG("handlers") as workflow:
     producer >> [report_failure(), report_completion()]
 ```
 
-Handlers execute as separately inspectable ordinary tasks through the same
+Handlers execute as separately inspectable tasks through the same
 native frontier, worker permissions and fenced writer. The SDK does not schedule
 them. Python may implement reporting or compensation, but cannot authenticate
 native completion, process quiescence or reserved task identities. A successful
@@ -81,7 +81,7 @@ this bounded BaselineV1 subset.
   No branch K is inferred from an absent task or optional output.
 
 Progress and direct Store readiness use the same classification adapter. The
-first handler lane conservatively refuses further ordinary dispatch for any
+first handler lane conservatively refuses further dispatch for any
 authenticated unresolved authored invocation task, including U hidden upstream
 of an intermediate terminal C. A still-supervised running sibling is not U.
 Generated uncertainty is not falsely advertised as covered by the authored-task
@@ -100,7 +100,7 @@ unbudgeted invocation still requires explicit existing recovery authority; this
 candidate does not silently acquire a segment, reset deadlines or retry a task.
 Completed outcome inspection/replay does not re-execute handlers.
 
-Focused ordinary-worker tests and synthetic-process native proof/corruption tests
+Focused worker tests and synthetic-process native proof/corruption tests
 have different meanings. Neither this document nor a focused PASS is
 task/profile/platform/release qualification. Full
 common triggers, native branch choice/skip evidence, bounded/nested groups,

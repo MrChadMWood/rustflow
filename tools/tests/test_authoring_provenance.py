@@ -129,7 +129,7 @@ workflow=pipeline()
         process.stdin.flush()
         self.assertTrue(select.select([process.stdout], [], [])[0])
         self.assertEqual(json.loads(process.stdout.readline())['state'], 'SOURCE_MAP_CONTROLS_REFUSED')
-        # Compare while the writer is still held; ordinary Store drop may perform
+        # Compare while the writer is still held; Store drop may perform
         # a SQLite WAL checkpoint, which is not a rejected candidate mutation.
         self.assertEqual(files(), before)
         output, error = process.communicate(input='release\n')

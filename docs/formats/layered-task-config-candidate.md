@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -25,7 +25,7 @@ task path. Repeated decorated calls get separate entries for their actual paths.
 Native bridge removes this transient field before validating/sealing the closed
 Definition. `flow-core::task_config::lower` calls the same pure CFG-1 resolver used
 by passive `rflow config`, then installs each effective tagged map as the task's
-ordinary `configuration`. Unknown/duplicate task paths, malformed layers, unknown
+`configuration`. Unknown/duplicate task paths, malformed layers, unknown
 fields, incompatible types, unsupported schema keywords and forbidden invocation
 overrides reject. A task cannot combine a layered request with an independently
 nonempty literal `configuration`: this is `AMBIGUOUS_TASK_CONFIGURATION`, not an

@@ -7,7 +7,7 @@ use flow_model::{
 };
 use serde_json::{Value, json};
 
-/// The opted-in evaluator set contains both the unchanged legacy predicates
+/// The opted-in evaluator set contains both the unchanged older predicates
 /// and the schema predicate. A publication validation binds the whole set.
 pub fn implementation_id(limits: Limits) -> Result<String, Error> {
     identity::content_id(

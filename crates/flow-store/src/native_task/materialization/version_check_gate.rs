@@ -4,14 +4,14 @@ use super::*;
 use flow_model::{check::Verdict, identity::blob_digest, result_bundle::CheckSlot};
 
 impl SqliteTaskStore {
-    /// Submit ordinary work only after an explicitly selected, accepted
+    /// Submit work only after an explicitly selected, accepted
     /// same-run/revision evaluation passes the exact required check slot.
     /// False means no submission by this call. The caller must retry submission
     /// with applicable evidence; no waiting invocation is created.
     ///
     /// `invocation.inputs` is the ungated input digest. The stored input digest
     /// binds that digest, the required slot and the accepted evaluation commit.
-    /// The evaluation itself becomes an ordinary required-success predecessor.
+    /// The evaluation itself becomes a required-success predecessor.
     /// This trusted planner port does not resolve "latest" or verify data bytes.
     pub fn submit_after_exact_check(
         &mut self,

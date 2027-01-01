@@ -231,7 +231,7 @@ def main():
             assert not verify(fixture, event, "EXPIRED", at=120)["freshness"]["reaches_horizon"]
 
     absent = stage("wrong-producer", grant, space_id, bundle)
-    # Ordinary ungranted producer remains accepted, never promotes its ordinary data.
+    # Ungranted producer remains accepted, never promotes its data.
     absent.prepare("from rflow import asset, AssetKey\n@asset(key=AssetKey('demo',['covered']))\n"
                    "def produce():\n    return {'rows': []}\n", {"fixture_data": "EMPTY = []\n"})
     run, material = absent.produce_one()

@@ -20,7 +20,7 @@ with one veth port on that bridge:
   the declared database endpoint.
 
 ``worker_host(..., socket_relay=True)`` adds the one exception: a host-local
-relay that exposes the declared address as a Unix socket, for the legacy
+relay that exposes the declared address as a Unix socket, for the older
 capture commands of ``automation_independent_hosts.py`` (R32-E), which only
 reach PostgreSQL through a socket DSN (``socket_env``). It is removed with
 those commands.
@@ -291,7 +291,7 @@ def host_init(name, own, hide, relay, own_root=False):
             f"UNIX-CONNECT:/run/host/{S3_SOCKET}",
         ]
     elif relay == "socket-worker":
-        # Legacy capture commands only (see the module docstring).
+        # Older capture commands only (see the module docstring).
         os.makedirs("/run/host/pg", 0o700, exist_ok=True)
         args = [
             "socat", f"UNIX-LISTEN:/run/host/pg/{PG_SOCKET},fork,mode=0600,unlink-early",
@@ -554,7 +554,7 @@ class Lab:
 
     def worker_host(self, name, index, own_root=False, socket_relay=False):
         """Start a worker host; ``own_root`` gives it a root-owned ``/`` (see
-        private_root), ``socket_relay`` the legacy socket relay."""
+        private_root), ``socket_relay`` the older socket relay."""
         require(self.socket_dir is not None, "start the database host first")
         host = Host(self, name, f"{SUBNET}.{20 + index}",
                     "socket-worker" if socket_relay else "worker", own_root)

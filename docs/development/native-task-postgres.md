@@ -11,7 +11,7 @@ authorize writes or dispatch. A previously attached handle is rejected once the
 current incarnation changes.
 There is no peer discovery, leader, inbound worker RPC or broker in this slice.
 
-## Focused ordinary conformance on PostgreSQL 16.4
+## Focused conformance on PostgreSQL 16.4
 
 Use a disposable PostgreSQL primary, accessible only on loopback, with fresh
 databases for the tests below. Enable `fsync`, `full_page_writes`, and
@@ -101,9 +101,9 @@ cargo test -p flow-store-postgres --test ordinary_object_postgres --locked \
 The test uses real SQL sessions and a local version-reader double, not an S3
 service or a public runner.
 
-## Bounded ordinary renewal: keep PostgreSQL control disabled
+## Bounded renewal: keep PostgreSQL control disabled
 
-The ordinary preview's SQLite renewer reserves a separate control handle
+The preview's SQLite renewer reserves a separate control handle
 before claim and joins the renewal before handing a prepared result to
 acceptance. Do not enable that loop for `PostgresTasks`. Its synchronous
 `renew` uses the native deployment, invocation and attempt checks, reads the
@@ -231,13 +231,13 @@ asserts them as ceilings:
 | fresh plan creation (launcher, after connection startup) | 31 |
 | resume plan verification (launcher) | 34 |
 | owner attachment with full format verification | 14 |
-| `has_work` poll with ordinary work ready, steady (first on a connection: 19) | 14 |
+| `has_work` poll with work ready, steady (first on a connection: 19) | 14 |
 | final `ready` page, including the declared once-only candidates | 5 |
-| ordinary claim | 16 |
+| claim | 16 |
 | renewal | 6 |
 | installed inline completion (two transactions) | 33 |
 
-A poll that finds no ordinary ready task also reads the declared once-only
+A poll that finds no ready task also reads the declared once-only
 candidates, one more round trip. A claim reads the claimant's slot and its
 retained runtime observation in one statement.
 
@@ -291,8 +291,8 @@ assert return in under 3 s with scheduling slack. Neither test measures server
 teardown or qualifies the installed runner.
 
 The `flow-local` tests also attach that distinct owner before claim using the
-ordinary admission envelope's reserved control lane. They run the existing
-ordinary `Watch`/`Window` supervisor and child preparation. Startup shares one
+admission envelope's reserved control lane. They run the existing
+`Watch`/`Window` supervisor and child preparation. Startup shares one
 absolute deadline across connect and attach, capped by the preselected local
 work cutoff. Each renewal is capped by the exchange budget (one seventh of the
 lease, 5 s for the 35 s preview lease) inside the last confirmed window and the
@@ -321,7 +321,7 @@ This tests the preparation handoff, not bounded completion, provider I/O
 interruptibility, backend cleanup or remote TLS. Public PostgreSQL dispatch
 continues to leave renewal disabled.
 
-### Ordinary completion: lost COMMIT response
+### Completion: lost COMMIT response
 
 Point `RUSTFLOW_TEST_POSTGRES_COMPLETION_ADDR` at a **fresh disposable**
 PostgreSQL 16+ loopback server, database and role `postgres`, fixture-only password
@@ -357,7 +357,7 @@ fence checks, and atomic receipt, outbox and finalization writes are shared.
 Inline and other evidence routes retain their synchronous entry points.
 
 The Unix `test-seams` feature adds a distinct owned acceptance connection
-for one ordinary versioned S3 return. It does not select a runner or share a
+for one versioned S3 return. It does not select a runner or share a
 renewal connection. Attach has an absolute monotonic deadline through schema
 verification and its final response. Preflight probes for the commit and, on
 a hit, checks exact replay under the active deployment lock with the same
@@ -387,7 +387,7 @@ RUSTFLOW_TEST_POSTGRES_OWNED_SOCKET_DIR=/path/to/fixture/socket-dir \
   owned_control::tests::acceptance_tests::exact_completion_ack_loss_and_lock_wait -- --ignored --exact
 ```
 
-The fixture covers trusted wrong-version refusal, ordinary success and exact
+The fixture covers trusted wrong-version refusal, success and exact
 replay with no extra GET, withheld `COMMIT` and `ReadyForQuery`, local closure
 and retirement, and independent observation of the committed receipt, canonical
 bundle and outbox. It also observes a real invocation lock wait, a metadata
@@ -395,7 +395,7 @@ miss while the first writer is unresolved, and a separately acknowledged stale
 rejection after native cancellation. It uses a deterministic reader, with no
 S3 service or PUT, and checks that replay adds no attempts or outbox events.
 
-The [role-separated provider replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
+The [role-separated provider replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-return-opt-in)
 also joins these owners in one producer attempt: a timely renewal during the
 Python body, a single exact provider verification, and metadata-only resolution
 after the final acceptance acknowledgement is withheld.
@@ -479,7 +479,7 @@ automatic reconciliation, PITR or distributed failover in this slice.
 `READ COMMITTED` writers share-lock deployment. Claims then share-lock the
 registered worker before locking the invocation. Renewal, recovery, and
 completion use the invocation/attempt fence. Neither a deployment-wide exclusive lock nor a run lock is
-taken by ordinary commands. The deployment predicate is rechecked
+taken by commands. The deployment predicate is rechecked
 on every write, and the deadline uses `clock_timestamp()` after row lock
 acquisition. A committed attempt row is durable dispatch intent, not proof that
 execution started or stopped. Dispatch only after a confirmed claim; execute
@@ -514,7 +514,7 @@ Keep raw cursor and schema payloads out of the command and secrets out of source
 Read the declared source interval outside the transaction. To publish an
 explicit completed-empty interval, call `complete_empty_capture` with a
 successful completion whose outcome is `EmptyCapture::outcome_digest`.
-This is not inferred from missing files or an ordinary return value and does
+This is not inferred from missing files or a return value and does
 not publish a materialization or acknowledge downstream consumption.
 
 After locking the invocation, PostgreSQL serializes contenders on the source
@@ -525,7 +525,7 @@ cursor, window and schema digests at the next source revision commit together.
 A stale or rejected attempt leaves all of them unchanged. The source head is
 derived from indexed immutable evidence, not written separately. Exact capture
 replay returns the original receipt even after later source progress and does
-not requeue an acknowledged event. Ordinary `complete` and capture completion
+not requeue an acknowledged event. `complete` and capture completion
 cannot replay each other's commits. `lookup` remains a passive receipt read;
 retry the original command and evidence to verify capture acceptance.
 
@@ -564,7 +564,7 @@ exact-input application keys, and complete declared write set. It requires
 hold-on-loss and the deployment's stable namespace. The trusted planner must
 validate that the input references are accepted, correspond to the actual
 pinned inputs, and use an authorized processing generation. The store does not
-derive those facts from an opaque input pin. Ordinary READY discovery and
+derive those facts from an opaque input pin. READY discovery and
 `claim` exclude these invocations. `claim_protected` rejects a changed pin;
 there can be up to 256 application keys and 256 declared write scopes.
 
@@ -625,8 +625,8 @@ invocation must pin the resulting selection digest and the contract digest
 for that selection and destination operation. Submission atomically stores
 the protected binding, confirmation contract, and canonical intent (scope,
 operation, selection digest, and ordered exact inputs) with the hold-on-loss
-write declaration. Replay compares the retained intent exactly. Ordinary
-discovery and claim exclude the invocation.
+write declaration. Replay compares the retained intent exactly.
+Discovery and claim exclude the invocation.
 
 Claim with the returned declaration via `claim_protected`. Exact history does
 not establish pending state: after locking the declared write anchors, the
@@ -665,7 +665,7 @@ command rechecks the active operator authority and, under the invocation lock,
 the exact held attempt, complete declared writes, retained intent and keys. It
 serializes with assessed release and cannot replace an accepted failure.
 
-One commit accepts the result, enqueues the ordinary outcome, confirms all
+One commit accepts the result, enqueues the outcome, confirms all
 applied inputs (including no-ops), releases the reservation, and records the
 operator, reason, prior hold state and a digest over the decision. The receipt
 identifies the **historical** attempt's deployment and worker; the audit records
@@ -679,7 +679,7 @@ verification or requeuing.
 validated audit and original receipt by exact invocation in one read-only
 snapshot. An attached identity can read while staged inactive; after activation,
 the fresh identity can read the same decision, but the stale handle cannot.
-Ordinary acceptance and assessed exclusion release are not reconciliation
+Acceptance and assessed exclusion release are not reconciliation
 records. A missing or invalid audit for reconciled acceptance is an error.
 The historical authority is evidence only; the read neither replays the decision
 nor grants permission to dispatch.
@@ -738,7 +738,7 @@ the cancellation state constraint; initialize a fresh dedicated database.
 The `cancellation_postgres` fixture observes real lock waits in both orders
 between cancellation and completion, with an independent task of the same run
 claiming and committing in each order before the winner commits. It also checks
-queued cancellation and that ordinary loss recovery cannot erase the earlier
+queued cancellation and that loss recovery cannot erase the earlier
 dispatch or let cancellation release it for reuse.
 
 ## Trigger cursors and request intents
@@ -877,7 +877,7 @@ branch of the same run before the first returns. PostgreSQL reports both
 sessions idle outside transactions during the overlap. The fixture uses parent
 pipes only to pause and observe bodies; workers do not share files, use peer
 networking or acquire a run owner. `None` and `Some(false)` are accepted with the
-digests of their ordinary JSON values. A separate session looks up and replays
+digests of their JSON values. A separate session looks up and replays
 the joining worker's envelope. The fixture also recovers a paused process's
 expired retry-safe task via a database sweep, accepts a replacement worker's
 result, and rejects the original process's late completion.
@@ -923,20 +923,20 @@ expired retry-safe lease is recovered only after the scanner crosses its
 lower key. The scanner continues from the filtered key into a second run in
 the same deployment and accepts a task with the same revision and task key as
 the first run's held invocation. The first run's dependent still cannot
-claim. After the sweep ends, an ordinary predecessor acceptance unblocks
+claim. After the sweep ends, a predecessor acceptance unblocks
 another earlier key. The scanner disconnects, and a fresh worker incarnation
 starts again at `None`. It claims and accepts the recovered retry through
 native `run_ordinary` at the next epoch; the original attempt cannot complete
 late. Its claim of the unblocked child gets the predecessor's exact accepted
-commit and digest. Readback checks the ordinary bundles, receipts, one outbox
+commit and digest. Readback checks the bundles, receipts, one outbox
 event per acceptance, and unchanged held invocation and attempt rows.
 
 `ordinary_retry_exact_restart_fences_and_restore` also passes a delayed
-[ordinary preview retry](../formats/postgres-retry.md) as a filtered
+[preview retry](../formats/postgres-retry.md) as a filtered
 candidate before it is due. After database-time eligibility, continuing from
 that token still skips the retry, but a fresh sweep on a reconnected session
 finds it without a hint. Two claimants get one epoch-2 admission and one
-ordinary acceptance. This is native command coverage, not an installed
+acceptance. This is native command coverage, not an installed
 worker's polling/reconnect or timed retry path. These fixtures do not
 measure scheduling latency or cross-workload fairness, and do not cover
 delivery of actual wake notifications, trigger-rule variants, mapped data
@@ -973,7 +973,7 @@ fenced acceptance continue to use the original plan and evidence.
 **Approved runs.** One deployment operator owns plan approval for a local
 PostgreSQL database; separate untrusted plan owners are out of scope (the
 direct Python launcher is for mutually trusted code, and they would need a
-reviewed isolation and credential boundary). The route covers ordinary
+reviewed isolation and credential boundary). The route covers
 inline scalar plans of up to 64 tasks with Hold or `retry_safe` loss policy
 and data or `after` predecessors. Classified retry, deadlines, checkpoints,
 hooks, assets, objects, named outputs and resources are refused.
@@ -1103,7 +1103,7 @@ incarnation cannot replay the old authority's request.
 by exact run, revision, and task in a read-only snapshot. It returns the original
 authority and hold (including the exact attempt and complete write set), actor,
 reason code, evidence digest, and both generations. No assessed decision returns
-`None`, including when ordinary success released the reservation. Lookup uses
+`None`, including when success released the reservation. Lookup uses
 the same binding validation as restore and rejects inconsistent audit data.
 It works when attached to the staged inactive identity and, after activation,
 when attached to the new identity. Handles for the old identity are inactive
@@ -1138,7 +1138,7 @@ The release shares `write_exclusion_release` with the assessed kind and uses the
 same generation sequence. A NULL `evidence` marks the exclusion-only kind, and
 its fingerprint uses its own domain. The original attempt, any failed result,
 its once guards and protected keys stay, so queued gated replacements, queued
-reruns, ordinary writers on the guarded scope and the original itself still
+reruns, unprotected writers on the guarded scope and the original itself still
 cannot start. Released resources can be claimed by independent work.
 `recover_expired` reports `ExclusionReleased`. The release records no once
 recovery or repeat decision; a deliberate repeat stays separate history.

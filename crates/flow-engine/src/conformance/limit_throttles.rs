@@ -193,7 +193,7 @@ fn five_throttles<B: Backend>(h: &mut Harness<B>) {
         h.controls.advance(1);
         now += 2 * SECOND;
     }
-    // Its own retry is still whole: an ordinary failure uses it...
+    // Its own retry is still whole: a failure uses it...
     let attempt = admit(&mut e, &worker, &call);
     e.complete(&fail(&attempt, "boom", "Boom")).unwrap();
     let stored = row(&mut e, &call);

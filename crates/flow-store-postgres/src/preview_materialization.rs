@@ -265,7 +265,7 @@ impl PostgresTasks {
         })
     }
 
-    /// Take the fresh, one-shot claim. Ordinary discovery and claim do not
+    /// Take the fresh, one-shot claim. Discovery and claim do not
     /// expose this graph, and an expired attempt does not become dispatchable.
     pub fn claim_preview_materialization(
         &mut self,

@@ -1,7 +1,7 @@
 //! Automatic backfill on every backend: a policy fills only the
 //! gaps of its schedule inside its lookback (fixed or rolling), never a
 //! failed tick, offers each tick once, starts one backfill through lost
-//! commits and a second evaluator, runs ordinary campaigns that exclude
+//! commits and a second evaluator, runs campaigns that exclude
 //! `backfill: false` tasks and their dependants (`skipped: not_selected`)
 //! and meet a held scope like any run (R32-W15), and is checked at plan
 //! and applied as a project condition.
@@ -188,7 +188,7 @@ fn gaps<B: Backend>(h: &mut Harness<B>) {
             .contains(&(POLICY.to_owned(), EvaluationResult::Requested)),
         "{evaluated:?}"
     );
-    // One ordinary backfill from the first to the last gap, started by the
+    // One backfill from the first to the last gap, started by the
     // policy, missing-only, of the flow's current revision.
     let name = format!("{POLICY}-{}", key(at(5)));
     let started = backfills(&mut e);

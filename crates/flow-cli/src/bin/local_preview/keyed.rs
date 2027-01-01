@@ -1,4 +1,4 @@
-//! Stock keyed children use the ordinary SQLite worker and completion path.
+//! Stock keyed children use the SQLite worker and completion path.
 
 use super::*;
 use flow_store::native_task::{

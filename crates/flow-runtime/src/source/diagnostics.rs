@@ -75,7 +75,7 @@ impl Write for Count {
 
 impl TaskLogCapture {
     /// Durable opt-in reserves summary/framing space inside the existing caps.
-    /// Legacy transient capture admission is intentionally unchanged.
+    /// Older transient capture admission is intentionally unchanged.
     pub fn for_retention(profile: &OperationalProfile) -> Self {
         let cap = profile
             .limit("log_spool_bytes")
@@ -111,7 +111,7 @@ impl TaskLogCapture {
         self.bytes.extend_from_slice(&summary[..size]);
         flow_store::ControllerAttestedTaskLogs::attest(self.bytes, profile)
     }
-    /// The profile has already been validated by the ordinary execution path.
+    /// The profile has already been validated by the execution path.
     /// Optional allocation failure disables retention, never native execution.
     pub fn new(profile: &OperationalProfile) -> Self {
         let limit = profile

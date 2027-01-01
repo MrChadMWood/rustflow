@@ -1,4 +1,4 @@
-//! Stable local-preview projection over the ordinary native task schema.
+//! Stable local-preview projection over the native task schema.
 
 use super::*;
 use flow_model::preview_submission::{
@@ -115,7 +115,7 @@ impl PostgresTasks {
         })
     }
 
-    /// Register an entire ordinary DAG in an empty preview. No task is
+    /// Register an entire DAG in an empty preview. No task is
     /// visible until every invocation and its exact pins have committed.
     pub fn submit_local_preview_plan(
         &mut self,
@@ -124,7 +124,7 @@ impl PostgresTasks {
         self.submit_local_preview_plan_with_inputs(tasks, None)
     }
 
-    /// Install the ordinary graph and its optional supplied-input evidence in
+    /// Install the graph and its optional supplied-input evidence in
     /// the same transaction, before any worker can observe it.
     pub fn submit_local_preview_plan_with_inputs(
         &mut self,
@@ -176,7 +176,7 @@ impl PostgresTasks {
         })
     }
 
-    /// Cancel one exact name in an existing ordinary local preview. An admitted
+    /// Cancel one exact name in an existing local preview. An admitted
     /// attempt is fenced and held, not physically stopped or released.
     pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation, Error> {
         validate(valid_key(task))?;
@@ -703,7 +703,7 @@ pub(super) fn has_work_in(
             None => break,
         }
     }
-    // Only a poll without ordinary work pays for the once-only candidates.
+    // Only a poll without work pays for the once-only candidates.
     if once_ready(tx)?
         .iter()
         .any(|id| !uncovered.contains(&id.task))
@@ -714,7 +714,7 @@ pub(super) fn has_work_in(
     Ok(false)
 }
 
-/// Ready declared once-only preview tasks, outside the ordinary ready index.
+/// Ready declared once-only preview tasks, outside the ready index.
 pub(super) fn once_ready(tx: &mut impl TransactionSql) -> Result<Vec<InvocationId>, Error> {
     Ok(ready_page(tx, include_str!("ready_once.sql"), None, ROUTE_TASKS)?.ready)
 }
@@ -751,7 +751,7 @@ pub(super) fn has_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(rerun_target::read_link(tx)?.is_some())
 }
 
-/// Ordinary loss recovery outside a checkpoint root. A retry-safe checkpoint
+/// Loss recovery outside a checkpoint root. A retry-safe checkpoint
 /// root only re-enters its committed checkpoint; its own reader validates the
 /// declaration and expired prefix, so a recovery copy may retain it.
 fn has_ordinary_loss_recovery(tx: &mut impl TransactionSql) -> Result<bool, Error> {

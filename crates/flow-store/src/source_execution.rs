@@ -1,4 +1,4 @@
-//! Explicit SOURCE-bound successors through the ordinary workflow segment writer.
+//! Explicit SOURCE-bound successors through the workflow segment writer.
 use super::*;
 
 fn number(v: &Value) -> Result<i64, Error> {
@@ -198,7 +198,7 @@ pub(in crate::workspace) fn recovered_workflow_review(
 }
 
 impl Store<'_> {
-    /// Native child-request metadata only; ordinary creation, ownership and
+    /// Native child-request metadata only; creation, ownership and
     /// execution permission checks remain mandatory and separate.
     pub fn source_workflow_request(&self, command: &Value) -> Result<Value, Error> {
         let operation = read_operation::Operation::begin(
@@ -234,7 +234,7 @@ impl Store<'_> {
     }
 
     /// Complete this original SOURCE under authenticated child execution lineage,
-    /// not the ordinary original-owner or metadata-acquisition lane.
+    /// not the original-owner or metadata-acquisition lane.
     pub fn finish_recovered_source_command(&mut self, command: &Value) -> Result<Value, Error> {
         let operation = read_operation::Operation::begin(
             &self.connection,

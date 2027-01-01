@@ -662,7 +662,7 @@ fn keyed_child_original_stores_refuse_exact_linked_rerun_and_inactive_restore() 
         if sealed {
             fixture.expand(&receipt).unwrap();
         }
-        // An exact ordinary request could otherwise mistake this single
+        // An exact request could otherwise mistake this single
         // successful invocation for the complete graph.
         let read = SqliteTaskStore::open_read_only(&fixture.db).unwrap();
         assert_eq!(

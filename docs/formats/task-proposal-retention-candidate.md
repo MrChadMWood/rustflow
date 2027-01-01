@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -42,7 +42,7 @@ against hostile native code.
 
 The bounded transaction writes:
 
-1. The ordinary `LAUNCH_TRANSITION` to QUIESCENT and its launch/header/projections.
+1. The `LAUNCH_TRANSITION` to QUIESCENT and its launch/header/projections.
 2. Adjacent `TASK_COMPLETION_PROPOSAL_RETAINED` containing exact proposal bytes,
    validated completion digest, original admission/run/attempt/task-segment and
    execution-segment binding, and the exact preceding native exit receipt.
@@ -67,10 +67,10 @@ shared raw-descriptor validation hazard documented in the
 Atomic SQL statements alone do not prove those descriptor lifetime invariants.
 
 Identical original-owner replay returns original evidence; changed proposal or
-exit testimony refuses without mutation. Ordinary original-owner completion
+exit testimony refuses without mutation. Original-owner completion
 continues through the existing full lifecycle, but must match retained bytes and
 exit exactly. Completed-task readers authenticate that retained evidence too
-when the explicit capability and eligible task shape select this lane; ordinary
+when the explicit capability and eligible task shape select this lane;
 file/generated/private completion decoders are unchanged.
 The retention capability does **not** relax same-owner completion checks.
 

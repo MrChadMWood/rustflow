@@ -889,7 +889,7 @@ fn resolve_inner_with_history(
             proof["byte_count"] = payload["byte_count"].clone();
         }
         // A rendered match already owns the full reconstructed proof. Compare
-        // that exact map, as in ordinary dependency inspection, rather than also
+        // that exact map, as in dependency inspection, rather than also
         // performing the borrowed-field comparison used for discarded proofs.
         if render_observed && expected.and_then(|proofs| proofs.get(name)) != provenance.get(name) {
             return Err(Error("PERMIT_BINDING_MISMATCH"));

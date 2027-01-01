@@ -1,8 +1,8 @@
-# Ordinary nonsecret typed configuration on SQLite
+# Nonsecret typed configuration on SQLite
 
 The CLI and SDK accept a checked
 nonsecret snapshot on `run` and `resume`. Both use the
-[ordinary task lifecycle](../architecture/r3.2/REVISED-PLAN.md#61-one-task-lifecycle),
+[task lifecycle](../architecture/r3.2/REVISED-PLAN.md#61-one-task-lifecycle),
 not a configuration service or a separate scheduler.
 
 ## CLI usage
@@ -37,7 +37,7 @@ Keep the original Python source, database, private artifact store, and
 semantic snapshot for resume. The JSON file path, whitespace, key order and
 equivalent JSON escapes do not affect the pin. A changed typed value does
 not resume the run. `inspect` needs only the database. Omitting `--config`
-does not discover a configuration file or change the ordinary execution path.
+does not discover a configuration file or change the execution path.
 
 ## SDK usage
 
@@ -91,19 +91,19 @@ retained in generated source and the accepted JSON object; the SDK cannot
 tell whether a valid string was copied from a secret. There is no environment
 lookup, default resolution, interpolation, or secret injection.
 
-The SDK appends an ordinary JSON v1 task named `configuration` in memory
+The SDK appends a JSON v1 task named `configuration` in memory
 before validating the complete module. Do not define or import another
 `configuration` binding. The normal source (64 KiB), plan frame (512 KiB),
 task (64) and graph constraints apply including the generated task. No second
 plan file or native config field is written. Omitting `config` leaves the
-ordinary source and request unchanged. Native exact resume refuses different
+source and request unchanged. Native exact resume refuses different
 checked values before claims; equivalent snapshots recreate the exact lowered
 plan. The ready consumer reads the original accepted configuration value,
 held inline in the engine database, not new caller values.
 
 This cut is for unconfigured Python SQLite `run` and exact `resume` only.
 YAML, PostgreSQL, deferral, retained launch and linked execution
-do not accept the option. Ordinary object-plan restrictions still apply,
+do not accept the option. Object-plan restrictions still apply,
 including no assets, deadlines or `all_done`. First-class graph literal dispatch
 and environment/secret references remain separate work.
 
@@ -119,7 +119,7 @@ YAML, PostgreSQL and secret/environment lookups are not covered here.
 ### Exact ordinary-source handoff
 
 [`_ordinary_definition.py`](../../python/rflow/_ordinary_definition.py)
-checks a passive `DAG.definition` proposal against one complete ordinary plan:
+checks a passive `DAG.definition` proposal against one complete plan:
 `configuration.result → consume.config`, with both tasks declaring required
 default JSON v1 outputs. It uses `ConfigSnapshot` and the existing literal
 lowerer, then validates the entire source. It reconstructs the expected
@@ -129,16 +129,16 @@ implementations, outputs, resources, policies and extra sections refuse. The
 synthetic module and policy/environment labels are proposal vocabulary, not
 proof that the worker imported that module or satisfied a runtime policy. A
 consumer without the JSON v1 output declaration is intentionally **not**
-admitted by this projection. Omitted config continues to use the unchanged ordinary path.
+admitted by this projection. Omitted config continues to use the unchanged path.
 
 Keep the canonical proposal for authoring provenance. Keep the returned worker
-source as-is for the ordinary SQLite `run` and exact `resume`, supplying a
+source as-is for the SQLite `run` and exact `resume`, supplying a
 private CAS but **not** `--config` a second time. The proposal identifies the
 source after config lowering and before annotation; the returned source adds a
 comment with `sha256:` plus SHA-256 over the canonical proposal prefixed by
 `rustflow/local/ordinary-config-definition/v1\0`. Canonicalization uses sorted
 JSON object keys, compact separators, and ASCII escapes; arrays keep their
-order. The ordinary worker verifies the complete annotated source and task
+order. The worker verifies the complete annotated source and task
 entries. The native plan revision pins those bytes, including the proposal
 digest; `resume` refuses changed source, changed config, or an omitted
 annotation with `ENGINE_RESUME_MISMATCH` before dispatch. Neither the factory nor the proposal is needed for recovery.
@@ -149,12 +149,12 @@ signature authenticating the author.
 (`tools/build_local_preview.py`, `PYTHON_MODULES` and `PREVIEW_INIT`) omits
 `authoring.py` as well as its lazy dependencies `blueprint.py` and `_manifest.py`.
 Copying the checkout initializer would also bring in `client.py` and its native
-command surface. More importantly, `child::verify_declarations` in the ordinary
-runner validates source and ordinary task entries, not a common Definition
+command surface. More importantly, `child::verify_declarations` in the
+runner validates source and task entries, not a common Definition
 record. The common `workflow::validate_definition` requires a native record
-and `OperationalProfile`; it does not validate that an ordinary worker will run
+and `OperationalProfile`; it does not validate that a worker will run
 the body represented by a proposal. Unconfigured SQLite resume checks the
-retained ordinary plan, not a common Definition or an attempt's runtime
+retained plan, not a common Definition or an attempt's runtime
 environment; the environment report describes the original launch only.
 Shipping declarations alone would not solve these gaps. Before enabling direct
 installed Definition submission, the installed producer and validator must
@@ -168,15 +168,15 @@ resume.
 The native `exact_definition_worker_and_original_receipt` fixture joins one
 checked two-task Definition projection to the original `configuration`
 attempt. Its trusted source-side setup retains the canonical proposal and exact
-ordinary plan frame. The private launcher measures the approved ordinary
+plan frame. The private launcher measures the approved
 JSON worker SDK code in a fresh owner-controlled CPython 3.14 venv, separately
 from the proposal's synthetic environment and policy labels. The owner
-registers the worker for that runtime. Before calling the ordinary runner's
+registers the worker for that runtime. Before calling the runner's
 worker exchange, the fixture requires the exact frame, verifies the native
 retained graph and object contract, checks the registered worker incarnation,
 and uses native renewal to check the complete live fence. Changed worker code,
 a different worker incarnation, and a substituted attempt refuse. The same
-ordinary executor and acceptance code then commit the exact JSON output.
+executor and acceptance code then commit the exact JSON output.
 
 The fixture retains the Definition digest, exact plan-frame digest, checked
 worker identity and full native fence in a private scratch file written before
@@ -194,7 +194,7 @@ a same-UID deployment from hostile code, or attest the full interpreter
 environment. Stock SQLite still does not admit a common native Definition or
 retain per-attempt Definition/runtime provenance. A supported installed path
 needs an authenticated builder and launch owner, a checked mapping from the
-common Definition and approved environment/implementation to the ordinary
+common Definition and approved environment/implementation to the
 plan, and a native store contract that records the attribution under the
 exact live fence before dispatch and carries it through receipt replay and
 restore. A missing or uncertain attribution write must not permit dispatch.
@@ -214,7 +214,7 @@ The SDK appends one `@task(output_codec="json")` function named
 `configuration` that returns the checked values as a dict, with the snapshot
 identity in a comment. A configured run takes the execution engine like any
 plain run: the configuration task's accepted output is the engine's inline
-JSON value, and the consumer receives it through the ordinary
+JSON value, and the consumer receives it through the
 `inputs={"config": "configuration"}` binding. The task does not parse JSON or
 open an artifact.
 

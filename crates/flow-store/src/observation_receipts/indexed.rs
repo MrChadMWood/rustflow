@@ -1211,7 +1211,7 @@ impl Snapshot<'_> {
             // All key/native proofs are complete. Transfer each final immutable
             // owner once through the existing exact-cache-release API, then move
             // the selected context trees instead of cloning captures or views.
-            // A retained reader forces the API's ordinary charged-copy fallback.
+            // A retained reader forces the API's charged-copy fallback.
             let mut projection = std::collections::BTreeMap::new();
             for (intent, (record, mut contexts)) in owners {
                 let name = observation_memo_key(&self.connection, &intent)?;
@@ -1648,7 +1648,7 @@ fn apply_evidence(
     if represented {
         // This physical witness is already represented as conflicted in every
         // affected context. Revival need not clone/reduce it again. Missing or
-        // superseded contexts fail this test and take the ordinary reducer path.
+        // superseded contexts fail this test and take the reducer path.
         return Ok(());
     }
     *projection = flow_core::observation::reduce_owned(projection.take(), evidence, b)?;

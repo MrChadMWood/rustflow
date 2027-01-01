@@ -108,7 +108,7 @@ impl<'a> TaskCommand<'a> {
             Self::Canonical(command) => {
                 let raw = command.command_raw()?;
                 // A foreign limit tuple cannot reuse the digest. Validate the
-                // complete canonical command at current limits, as the legacy
+                // complete canonical command at current limits, as the older
                 // fallback encoder does, before the unchanged byte/hash debit.
                 json::validate_canonical(raw, p.limits)?;
                 Ok(Cow::Borrowed(raw))

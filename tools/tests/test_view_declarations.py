@@ -1,4 +1,4 @@
-"""Actual composed VIEW metadata, ordinary prerequisites and unevaluated expressions."""
+"""Actual composed VIEW metadata, plain prerequisites and unevaluated expressions."""
 
 import copy
 import json

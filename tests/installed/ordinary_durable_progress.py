@@ -1,6 +1,6 @@
 """Exercise installed durable task progress across a local queue and outcome loss (WP15).
 
-One installed ordinary runner with a single worker accepts a root, admits a
+One installed runner with a single worker accepts a root, admits a
 gated body and leaves two independent ready tasks queued behind it in its
 local readiness page. The native coordinator is then suspended, the gated
 body returns its result into the suspended runner, and the coordinator is

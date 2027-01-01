@@ -397,7 +397,7 @@ class LocalPlanSDK(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(local, "_native") as native:
             path = Path(folder) / "dag.py"
             # The producer is a root and join is its follower. Without the trigger
-            # rule this would fit the ordinary materialization shape.
+            # rule this would fit the materialization shape.
             path.write_text(_IMPORT + textwrap.dedent('''\
                 @task(assets=["ns:output"])
                 def other():
@@ -452,7 +452,7 @@ class LocalPlanSDK(unittest.TestCase):
         for spelling in ('"any_success"', 'None', 'True', '"ALL_DONE"', '"all_" + "done"'):
             invalid[spelling] = (f'after=["root"], trigger_rule={spelling}', "must be literal")
         # Engine trigger rules need predecessors; inputs and retry are
-        # admitted (the native table keeps them off the old routes).
+        # admitted (the native table keeps them off the PreviewStore routes).
         for prefix in ("", "after=[], ", "inputs={}, "):
             invalid[prefix] = (f'{prefix}trigger_rule="all_done"', "requires predecessors")
         for option in ('assets=[]', 'assets=["ns:out"]', 'assets=["ns:a", "ns:b"], subsettable=True'):

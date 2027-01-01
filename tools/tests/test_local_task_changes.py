@@ -113,7 +113,7 @@ class TaskChanges(unittest.TestCase):
                             ["a", "b", "c", "d"])),
             ["a", "b", "c", "d"],
         )
-        # A name declared twice is ordinary shared module code.
+        # A name declared twice is shared module code.
         twice = declared + 'orders = asset("dw:orders", roles={"key": "id"})\n'
         self.assertEqual(
             names(unchanged(twice, twice.replace('"dw:orders", roles={"key": "id"}', '"dw:orders", roles={"key": "x"}', 1),

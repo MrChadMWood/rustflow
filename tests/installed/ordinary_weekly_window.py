@@ -1,4 +1,4 @@
-"""Bind a registered Wednesday-start week and resume exact ordinary DATA receipts."""
+"""Bind a registered Wednesday-start week and resume exact DATA receipts."""
 
 import argparse
 from datetime import datetime, timezone
@@ -521,7 +521,7 @@ def exercise(root, flow, environment, *, baseline=False, publication=None):
     require(stopped["output_evidence"] == dict.fromkeys(expected_edges) | {"opening": opening}, stopped)
     require([row[0] for row in first_attempts] == ["a_open"], first_attempts)
 
-    # A genuine successor week with the same ordinary graph and independent
+    # A genuine successor week with the same graph and independent
     # side input must not reopen or widen the stopped run.
     later = [row | {"utc_seconds": row["utc_seconds"] + utc_end - utc_start} for row in members]
     next_membership, next_space = register_space(4, later, previous=membership, retained=members)

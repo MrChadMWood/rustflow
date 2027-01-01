@@ -318,8 +318,8 @@ where
             return Err(Error("INTENT_COLLISION"));
         }
     }
-    // Full declaration/selection/ID admission precedes this omission. Ordinary
-    // selections are not silently broadened merely to create metadata roles.
+    // Full declaration/selection/ID admission precedes this omission.
+    // Selections are not silently broadened merely to create metadata roles.
     if cohorts.len() == 0 {
         return Ok(None);
     }
@@ -443,7 +443,7 @@ impl DerivedRoles<'_> {
     ) -> Result<(), Error> {
         match candidate {
             flow_model::json::FieldRead::Value(value) => {
-                // Retain canonical_measure's legacy malformed-Value replay and
+                // Retain canonical_measure's older malformed-Value replay and
                 // its validation-before-callback order.
                 measure_encoding(value, self.profile, charge)?;
             }
@@ -1036,7 +1036,7 @@ mod tests {
         )
     }
 
-    // Reuse the admitted multi-rank fixture, including its ordinary collection
+    // Reuse the admitted multi-rank fixture, including its collection
     // consumers. Raw row order deliberately differs from canonical typed order.
     fn small_inputs(rows: usize) -> (OperationalProfile, Value, Value, Value) {
         let (p, mut definition, command, commands) = inputs();
@@ -1558,7 +1558,7 @@ mod tests {
                 assert_eq!(c.total_changes(), 0);
             }
             // Separate invocation, not a reset of a failed shared operation:
-            // ordinary admission still succeeds at its own measured allowance.
+            // admission still succeeds at its own measured allowance.
             let operation =
                 read_operation::Operation::begin(&c, &p, std::time::Instant::now()).unwrap();
             let available = read_operation::remaining_work(&c);

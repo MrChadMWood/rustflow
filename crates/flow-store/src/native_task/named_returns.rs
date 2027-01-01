@@ -1,4 +1,4 @@
-//! Trusted, required-only ordinary named return submission and acceptance.
+//! Trusted, required-only named return submission and acceptance.
 
 use super::{named_return_evidence as evidence, *};
 use crate::artifact_verification::named_returns::NamedReturnStorage;
@@ -113,7 +113,7 @@ pub(super) fn read_contract(
 }
 
 impl SqliteTaskStore {
-    /// Internal embedding: bind a trusted named-only ordinary invocation.
+    /// Internal embedding: bind a trusted named-only invocation.
     #[doc(hidden)]
     pub fn submit_named_returns(
         &mut self,
@@ -129,7 +129,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Private ordinary local execution: atomically install the sole root and its named pin.
+    /// Private local execution: atomically install the sole root and its named pin.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn submit_local_named_plan(

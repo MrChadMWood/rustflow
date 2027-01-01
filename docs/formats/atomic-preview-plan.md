@@ -1,8 +1,8 @@
 # Atomic local preview plan
 
 This contract covers initial submission and exact-source continuation of one
-ordinary preview DAG on SQLite or local PostgreSQL. It applies with or without
-an [ordinary retry policy](retry-details.md).
+preview DAG on SQLite or local PostgreSQL. It applies with or without
+an [retry policy](retry-details.md).
 
 ## Submission
 

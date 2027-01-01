@@ -109,11 +109,11 @@ pub(super) fn verify_backup_registrations(
 ) -> Result<(), Error> {
     let owner = stamp(c)?;
     // Select physical identities independently of their purported birth, plus
-    // foreign keys at ordinary registration births. Every successor is a native
+    // foreign keys at registration births. Every successor is a native
     // same-key registration fact, fully authenticated by the loop below, never
-    // an unvalidated projection. This covers every supported ordinary domain.
+    // an unvalidated projection. This covers every supported domain.
     // Construction/publication insert grouped records but do not emit metadata
-    // projections for those context keys. A later ordinary registration does;
+    // projections for those context keys. A later registration does;
     // read() retains the grouped record's original native birth proof.
     let mut projections = c.prepare("SELECT v.entity_key,f.kind,v.projection_version,v.valid_from,v.valid_to,v.tombstone,f.entity_id FROM read_projection_versions v JOIN facts f ON f.sequence=v.valid_from WHERE v.projection_name='metadata' AND v.entity_key!='workspace'").map_err(db_error)?;
     let mut versions = projections.query([]).map_err(db_error)?;
@@ -317,7 +317,7 @@ pub(super) fn read(
 }
 
 /// Asset-domain convenience entry point with the same cold admission contract
-/// as ordinary `read`. Access order cannot select a cheaper authentication path.
+/// as `read`. Access order cannot select a cheaper authentication path.
 pub(super) fn read_asset_view(
     connection: &Connection,
     profile: &OperationalProfile,
@@ -493,7 +493,7 @@ fn read_uncached(
     })?
     .ok_or(Error("CORRUPT_STORE"))?;
     // One metadata row supplies classification and pre-fetch bounds. Keep the
-    // publication group's existing special admission path; ordinary/grouped
+    // publication group's existing special admission path; ungrouped/grouped
     // facts still pass their original length/scalar checks before body loading.
     let (fact_length, scalar_length, publication_group, grouped): (i64, i64, bool, bool) = connection
         .query_row(

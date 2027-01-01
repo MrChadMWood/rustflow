@@ -1,4 +1,4 @@
-//! The one supported named input of a private SQLite ordinary graph.
+//! The one supported named input of a private SQLite graph.
 use super::executable_origin::{
     CheckedNamedOrigin, ExecutableWorkerPin, NamedConsumerOrigin, NamedOriginSubmission,
     SdkNamedOrigin, require_deployment,
@@ -13,7 +13,7 @@ use flow_model::{
 };
 
 // This value comes from the admission snapshot. Its canonical links are
-// retained separately from the consumer's ordinary result.
+// retained separately from the consumer's result.
 #[derive(PartialEq, Eq)]
 pub(super) struct ResolvedInput {
     pub(super) receipt: Receipt,

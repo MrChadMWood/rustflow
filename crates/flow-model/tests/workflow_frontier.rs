@@ -217,7 +217,7 @@ fn baseline_control_and_data_join_match_independent_two_parent_oracle() {
                         }
                     }
                     // Independent direct truth conditions: 0/3 are successful
-                    // control parents; 1 is F, 2 is B, 4 is ordinary pending.
+                    // control parents; 1 is F, 2 is B, 4 is pending.
                     let success = states.iter().any(|s| matches!(s, 0 | 3));
                     let pending = states.contains(&4);
                     let satisfied = match rule {

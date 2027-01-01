@@ -29,7 +29,7 @@ From a fresh venv with the wheel installed, through the installed ``rflow``:
   member a worker cannot run stays listed by ``workers inspect`` with its
   reason; an indivisible MultiAsset task (``record_assets=True`` with two
   asset keys) is one attempt on the one eligible worker, both
-  materializations naming that attempt, beside an ordinary no-asset task;
+  materializations naming that attempt, beside a no-asset task;
 - membership updates: a republished policy moves a task out of every
   allowed group (it waits, ``outside_allow_list`` on every worker), then a
   later generation adds its group under an allowed parent and the running

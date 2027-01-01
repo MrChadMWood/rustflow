@@ -1,4 +1,4 @@
-//! Read-only binding for one local ordinary evaluator result. The checked
+//! Read-only binding for one local evaluator result. The checked
 //! proposal is not an acceptance receipt and this module cannot enqueue it.
 
 use super::{
@@ -49,7 +49,7 @@ pub(super) const WIRE: Limits = Limits {
     integer_digits: 3,
 };
 
-/// Output-contract pin for a successful ordinary local-JSON return, with no
+/// Output-contract pin for a successful local-JSON return, with no
 /// asset outputs or checks. Reserved for trusted sensor planners.
 pub fn sensor_output_contract() -> String {
     blob_digest(b"rustflow/native/sensor-evaluation-output/v1\0")

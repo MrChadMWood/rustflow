@@ -40,7 +40,7 @@ run checks structural frontier bounds; the uninstrumented run checks timing cali
 and retains all measured batches. The plan constructor reports one uninstrumented
 duration, not a timing distribution.
 
-This is the maintained successor to the LF-T014 A14 model-only measurement. It
+This is the maintained successor to the earlier model-only measurement. It
 keeps the original graph sizes, completion-slot sweep, timing thresholds and
 candidate profile (SHA-256 `f94b6da329e2fbec85c4fe11e553f54fe55956988d422f2963650921e2b95181`).
 The small-selection case now uses a three-task ancestor closure alongside a large

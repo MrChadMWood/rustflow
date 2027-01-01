@@ -43,7 +43,7 @@ impl PostgresTasks {
                 || hold::details(tx, namespace, original, false)?.as_ref() != Some(&decision.original)
             { return Ok(None); }
             // A run-wide cancellation also fences the derived replacement of
-            // an ordinary once task; its lock order matches cancellation.
+            // a once task; its lock order matches cancellation.
             if id.run == preview_once::REPEAT_RUN && preview_once::run_cancelled(tx)? {
                 return Ok(None);
             }
@@ -76,7 +76,7 @@ impl PostgresTasks {
             if self.deployment != request.authority {
                 return Err(Rejection::Stale.into());
             }
-            // The ordinary once route submits its derived replacement here,
+            // The once route submits its derived replacement here,
             // under the original's lock, before both invocations are locked.
             preview_once::prepare_replacement(tx, request)?;
             // Serialize with cancellation, release, abandonment and competing

@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -28,7 +28,7 @@ splitting them into unrelated helpers would obscure rather than clarify review.
 |`publication::{prepare_publication_inner,accept_publication,commit}`|Prepared typed mutation, owner/parent/proof checks; exact deduplicated insertions, final counters, reply and fee before inserts|Records/fact/intent/candidate-or-acceptance/head/projection update share one transaction; commit_handoff transfers cooperative budget responsibility before commit|Precommit fault rolls back every record/head/receipt. Postcommit lost ACK resolves the original intent, even after later accepted heads. No filesystem output install or provider validation is implied|
 |`stage_quarantine::{prepare_stage_quarantine,PreparedStageQuarantine::retain,RetainedStageQuarantine::commit}`|Explicit retained-stage request, native registration/process/guard proof; typed prepare/retain/commit capability transitions|Durable retention intent, owned rename/sync, then terminal retained metadata|Retained bytes are not Results or reservation release. Failure can retain pending intent/renamed bytes; same-intent recovery revalidates. Cleanup never deletes arbitrary Python-selected paths|
 
-Alias/external declaration helpers prepare four ordinary registrations; the
+Alias/external declaration helpers prepare four registrations; the
 context-registration row above applies to each. They are not atomic groups:
 existing reviewed partial-prefix/replay/birth rules remain. Scalar/file task
 outputs and native acceptance likewise retain their distinct authority meanings.

@@ -1,4 +1,4 @@
-"""Exercise installed SQLite renewal and ordinary runner-loss recovery.
+"""Exercise installed SQLite renewal and runner-loss recovery.
 
 The default Hold of a lost attempt is the ``--runner-loss`` case; the
 opted-in ``loss_policy="retry_safe"`` recovery is
@@ -357,7 +357,7 @@ def runner_loss(root, flow, env):
 
     initial = renewed = receipts = initial_end = None
     try:
-        # Reuse the ordinary restart helper's PID-pinned SIGKILL of just the
+        # Reuse the restart helper's PID-pinned SIGKILL of just the
         # native coordinator, without cancelling or otherwise writing SQLite.
         lose_runner([flow, "run", *args], cwd, env, flow, before_kill, held_task="producer")
         require(body_exit.poll(), "released fixture worker did not exit")
@@ -415,7 +415,7 @@ def runner_loss(root, flow, env):
     settled_at = now_ms()
     independent_at = marker_time("independent.ms")
     # The engine holds the lost attempt once its last lease ends, before the
-    # cutoff (the old route renewed to the cutoff and held there).
+    # cutoff (the PreviewStore route renewed to the cutoff and held there).
     require(
         reopened_at <= independent_at < cutoff and lease_end <= settled_at,
         "independent body did not run before the original cutoff or hold settled early",

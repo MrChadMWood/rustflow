@@ -231,7 +231,7 @@ fn native_point_freshness_needs_bound_source_testimony_even_with_pass() {
     };
     let receipt = accept(&mut writer, &old, &data);
     // A real local wall-clock sample on receipt, not a claimed acceptance
-    // timestamp (the ordinary native receipt does not retain one).
+    // timestamp (the native receipt does not retain one).
     let receipt_observed_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

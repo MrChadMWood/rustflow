@@ -376,7 +376,7 @@ fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
             outcome: blob_digest(b"prepared"),
         })
         .unwrap();
-    // Successful predecessors do not turn a protected invocation into ordinary work.
+    // Successful predecessors do not turn a protected invocation into work.
     assert!(
         run_ordinary(
             &mut store,
@@ -477,7 +477,7 @@ fn planned_gated_task_keeps_uncertain_effect_held_across_fresh_runs() {
                 verify(&selection),
                 "exact accepted artifact must remain readable while held"
             );
-            false // An ordinary return, not a failure signal.
+            false // A return, not a failure signal.
         },
         |value| Ok::<_, Error>(value.to_string().into_bytes()),
     )

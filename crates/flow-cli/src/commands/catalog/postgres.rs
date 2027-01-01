@@ -352,7 +352,7 @@ impl WorkspaceProfile {
 }
 
 /// Every run of up to eight PostgreSQL deployments of one workspace
-/// (execution-engine or old-route), each read by its SELECT-only Unix-socket
+/// (execution-engine or PreviewStore), each read by its SELECT-only Unix-socket
 /// login in one snapshot, sealed as one workspace catalog generation.
 pub(crate) fn export_workspace(args: &[OsString]) -> Result<serde_json::Value, Error> {
     let (options, args) = super::catalog::export_options(args)?;

@@ -1,4 +1,4 @@
-"""Verify classified ordinary retries across installed processes and stores."""
+"""Verify classified retries across installed processes and stores."""
 
 import argparse
 import json

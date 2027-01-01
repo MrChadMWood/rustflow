@@ -1,7 +1,7 @@
 # PostgreSQL atomic preview plan submission
 
 `PostgresTasks::submit_local_preview_plan` registers one complete
-[ordinary preview plan](atomic-preview-plan.md) in an initialized PostgreSQL
+[preview plan](atomic-preview-plan.md) in an initialized PostgreSQL
 preview. The database must have the exact active preview deployment and marker and no native invocations (including invocations outside
 the preview run). An exact repeat is rejected, not adopted or appended.
 

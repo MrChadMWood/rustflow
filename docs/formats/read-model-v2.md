@@ -96,10 +96,10 @@ milliseconds named `*_ms` (decision D7).
 `rflow catalog export-workspace` (SQLite) and `export-workspace-postgres`
 emit, for up to eight native sources of one workspace, each read in one
 read-only snapshot, the collections below. A source is an execution-engine
-deployment or an old-route store: `export-workspace` reads each SQLite file in
+deployment or a PreviewStore store: `export-workspace` reads each SQLite file in
 its format, and a PostgreSQL profile pins one deployment, found in the engine
 schema `flow_native_v2` or the old schema `flow_native_v1`. Engine and
-old-route deployments of one workspace share its namespace and mix in one
+PreviewStore deployments of one workspace share its namespace and mix in one
 generation.
 
 `rflow catalog export-engine DIRECTORY (--db PATH ... | --postgres)` emits the
@@ -237,7 +237,7 @@ listing each page as `{first, last, ref}` with `{revision, task}` bounds, so
 the reader reads that body and one page.
 
 `plan_budgets` is `{revision, task_ms, exchange_ms, staging_ms}`, the budgets
-recorded beside the run's plan revision (stock old-route plans on SQLite and
+recorded beside the run's plan revision (stock PreviewStore plans on SQLite and
 PostgreSQL), or null. An execution-engine run's is null: its task budget is
 each invocation's attempt timeout (`attempt_timeout_ms` in `rflow inspect`). A
 live API answers `GET /v1/invocations/...` with that row as a `resource`.
@@ -373,7 +373,7 @@ submit --flow`), else the module of its plan's code.
 
 The facts are part of the source cut, so an unchanged store keeps its
 generation, and two exports of one store differ only in their capture time.
-An old-route source records none of them: its tasks keep `code`,
+A PreviewStore source records none of them: its tasks keep `code`,
 `description`, `inputs` and `outputs` null and its invocations have no
 `outputs`.
 
@@ -493,15 +493,15 @@ engine source exports them, with no value byte:
 ### Not recorded
 
 The exporter writes `null` rather than inventing: run `job` and
-`partition_key` (an engine run records `job`), task groups and owners, an
-old-route task's code and declared inputs and outputs, worker pools, labels and admission, attempt placement explanations, check
+`partition_key` (an engine run records `job`), task groups and owners, a
+PreviewStore task's code and declared inputs and outputs, worker pools, labels and admission, attempt placement explanations, check
 severity where the route did not retain the declaration, automation specs,
 enabled state and due times, and evaluation instants. Lifecycle instants,
 attempt errors and resources come from the
 native lifecycle records when the store has them; the root's
 `lifecycle_instants`, `worker_identity` and `resources` coverage codes say
 whether it did. Backfills, observed lineage, archives and placement are
-not exported yet, nor schema observations of an old-route source; each
+not exported yet, nor schema observations of a PreviewStore source; each
 carries its own coverage code.
 
 An attempt's `error` is `{class, message}`. `message` is `null` unless the

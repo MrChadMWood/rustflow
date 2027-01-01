@@ -3,7 +3,7 @@
 use super::*;
 
 /// Membership data is not candidate authority. Raw owners never dereference to
-/// Value; the legacy variant is selected only when raw storage is more costly.
+/// Value; the older variant is selected only when raw storage is more costly.
 #[derive(Clone)]
 pub(in crate::workspace) enum Membership {
     Raw(
@@ -1142,7 +1142,7 @@ pub(in crate::workspace) fn contextual_initial(
 /// as evidence of current physical readiness or permission. Fresh-task callers
 /// still run their complete physical/prefix walk separately.
 /// Borrow only a whole allocation authenticated by this live complete prefix.
-/// An absent entry is not a negative proof; the ordinary reader still runs.
+/// An absent entry is not a negative proof; the reader still runs.
 pub(in crate::workspace) fn contextual_allocation(
     c: &Connection,
     p: &OperationalProfile,
@@ -1262,7 +1262,7 @@ fn with_memberships<T>(
     let Some(members) = &context.memberships else {
         return Ok(None);
     };
-    // Preserve the legacy owned-slice API. Native history inventory uses the
+    // Preserve the older owned-slice API. Native history inventory uses the
     // raw callback below and does not cross this compatibility boundary.
     let members = members
         .iter()
@@ -3585,7 +3585,7 @@ fn binding_metadata_with_foreign(
                 seal_record_parts(c, p, id, Some(initial), alternate)?;
             // Immediate native authentication already encoded these exact bytes.
             // Reuse its checked length for retention, not a discarded encoding.
-            // An ordinary memo hit without that native contract keeps the full
+            // A memo hit without that native contract keeps the full
             // original reconstruction and its actual work charge.
             let payload_bytes = if parsed_contract.is_some() {
                 native_payload_bytes

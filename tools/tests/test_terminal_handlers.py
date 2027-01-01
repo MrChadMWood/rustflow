@@ -1,4 +1,4 @@
-"""Actual ordinary workers under the unshipped native terminal-handler contract."""
+"""Actual workers under the unshipped native terminal-handler contract."""
 
 import copy
 from fixture_retention import retain

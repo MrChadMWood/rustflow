@@ -1,6 +1,6 @@
-"""Write a frozen old-route local materialization store for its readers' tests.
+"""Write a frozen PreviewStore local materialization store for its readers' tests.
 
-`rflow materialize` runs on the execution engine. The old route's readers
+`rflow materialize` runs on the execution engine. The PreviewStore route's readers
 (`rflow catalog export-sqlite ... local-materialization-v1`, its PostgreSQL
 reader and the catalog browser over them) still read stores the frozen
 native `materialize` command writes, so their tests drive that command

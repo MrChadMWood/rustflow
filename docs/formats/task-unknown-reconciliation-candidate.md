@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -12,7 +12,7 @@
 A controller may die after committing a supervised worker's process exit but
 before committing task completion. The genuine validated worker proposal may
 have existed only in controller memory. Exit zero cannot reconstruct that
-proposal, its scalar value, output set or effect outcome. Ordinary Python/SDK
+proposal, its scalar value, output set or effect outcome. Python/SDK
 code cannot resolve the native admission or grant itself publication ownership.
 
 `Store::reconcile_quiescent_task_unknown` uses the existing native owner lock,

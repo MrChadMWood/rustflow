@@ -1,6 +1,6 @@
 # Bounded civil occurrence preparation
 
-Ordinary SQLite schedule profiles accept `missed_tick_policy`:
+SQLite schedule profiles accept `missed_tick_policy`:
 
 - `catch_up` (default) requests every due tick within `max_lateness_seconds`.
 - `skip` requests only a tick due exactly at the observation cut. An older
@@ -16,10 +16,10 @@ periods not yet accepted, but neither policy revises accepted pages or discards
 pending requests. `inspect-day` and `inspect-hour` expose these decisions.
 The registration pins the policy, so changing it requires a new trigger.
 
-The installed [sparse ordinary daily backfill](../runbooks/local-schedules.md#backfill-exact-retained-daily-occurrences)
+The installed [sparse daily backfill](../runbooks/local-schedules.md#backfill-exact-retained-daily-occurrences)
 seals up to four exact request members in an owner-retained selection file.
 It uses the existing schedule registration, evaluation and intent records.
-Admission and execution reuse the ordinary native queue and worker claim;
+Admission and execution reuse the native queue and worker claim;
 selection-scoped skip reuses the native pre-admission daily disposition.
 Installed regressions exercise original membership after the cursor advances,
 oldest-first waiting, loss of launch and skip replies, competing claims and
@@ -30,7 +30,7 @@ RF_M405_INSTALLED_FLOW="$INSTALLED_FLOW" cargo test --locked --offline -j2 \
   -p flow-cli --test schedule_operator wheel_installed_ordinary_daily_sparse_backfill -- --ignored
 ```
 
-Ordinary `backfill-cancel` reopens the same sealed selection and uses the native
+`backfill-cancel` reopens the same sealed selection and uses the native
 pre-admission skip disposition for every member, in the original period order.
 The immediate writer transaction revalidates the active registration, exact
 evaluation and request bytes, then arbitrates with admission for each request.
@@ -267,7 +267,7 @@ independent of evaluation, occurrence, and cut. PostgreSQL also serializes
 first registration against generic delivery at the trigger head.
 
 Fresh admission commits the existing deterministic logical run ID, one
-ordinary catalog root with hold-on-loss, an ordered admission record, the
+catalog root with hold-on-loss, an ordered admission record, the
 latest-request slot, and the per-request delivery ACK together. `Waiting`
 commits none of those changes;
 there is no run or ACK for the blocked request. An exact replay returns the
@@ -285,9 +285,9 @@ missing evidence, and an unresolved hold do not. No FIFO promise is made
 among competing eligible occurrences.
 
 Schedule keys/payloads and all requests on a registered trigger are ineligible
-for generic delivery. The ordinary pending query excludes them before its page
+for generic delivery. The pending query excludes them before its page
 limit without acknowledging them; retained evaluation lookup and discovery
-still include them. Rewriting an envelope or calling ordinary submission
+still include them. Rewriting an envelope or calling submission
 with a reserved trigger run ID does not bypass this rule. Installed preview
 stores do not expose this path. Use only binaries that enforce this route in
 the same deployment; mixed-version writers are unsupported. The public operator
@@ -412,7 +412,7 @@ so `selected.evaluation_id` need not equal `evaluation.id`; `evaluation`
 is null when no page was accepted or replayed. `selected` is null for
 `no_candidate` or `evaluation_replay`; `waiting` carries the selected pair but
 has `invocation: null`. `next` is a nullable bounded discovery hint from the
-same trigger. An admitted root goes through ordinary native task claims; the
+same trigger. An admitted root goes through native task claims; the
 wake or inspection report gives the consumer no worker grant or task outcome.
 
 If the wake reply is lost, run `resolve` against `FIRST_PROFILE` and its
@@ -577,7 +577,7 @@ revision 1 and links exactly one request:
 
 Discovery starts at zero and returns that request. With an empty overlap
 slot, expect `status: "admitted"`, the accepted evaluation ID in both
-`evaluation.id` and `selected.evaluation_id`, the key above, one ordinary
+`evaluation.id` and `selected.evaluation_id`, the key above, one
 invocation for `task`, and `next: null`. `rflow schedule inspect` with the
 same profile and the exact selected pair returns the original cut
 `1796265000` and exact target pins, not a worker grant. The later fold
@@ -614,10 +614,10 @@ drains the backlog. If a later handoff admits the same evaluation/request
 pair, resolving the original pair can then find that admission. This is
 native identity evidence, not evidence that the original caller did the write.
 
-The [stock ordinary catch-up profile](trigger-launch-binding.md#catch-up-and-drain-queued-days)
-uses this procedure for up to 16 consecutive days, or up to 64 for ordinary
+The [stock catch-up profile](trigger-launch-binding.md#catch-up-and-drain-queued-days)
+uses this procedure for up to 16 consecutive days, or up to 64 for
 monthly day-of-month registration. SQLite refuses a later
-ordinary occurrence while an earlier request remains pending, even if an
+occurrence while an earlier request remains pending, even if an
 explicit discovery seek started at a newer page.
 
 **Focused development checks.** Use a private target and scratch space and
@@ -671,14 +671,14 @@ or multi-host behavior.
 native root (`selected.invocation`) for the registered `CatalogTaskCut`, linked
 to `selected.evaluation_id` and `selected.request_key`. An installed
 launcher needs an independently provisioned binding of those cut pins to the
-ordinary task definition, retained inputs and output contract, and must claim
+task definition, retained inputs and output contract, and must claim
 that same root through the native worker path. Do not submit a replacement
 logical run or interpret `inspect`, `resolve`, or the wake reply as a grant.
 The timer restart's fixture worker proves the shape of this seam. The
-[ordinary daily Python root route](trigger-launch-binding.md#operating-one-root)
+[daily Python root route](trigger-launch-binding.md#operating-one-root)
 uses this binding for one owner-selected scalar task. The separate
-[installed timer check](trigger-launch-binding.md#installed-timer-and-ordinary-root)
-uses the same installed schedule commands and ordinary worker.
+[installed timer check](trigger-launch-binding.md#installed-timer-and-its-root)
+uses the same installed schedule commands and worker.
 
 #### Exact-wheel checks for schedule restart, manual wakes, and ordered inboxes
 

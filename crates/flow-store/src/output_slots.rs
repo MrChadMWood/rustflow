@@ -1061,7 +1061,7 @@ mod completion_leaf_read_tests {
             drop(cohort);
             admit_write(&root, &c, profile)?;
             // Match the real writer's transaction gap. No prefix authority is carried
-            // across it, and these ordinary APIs share the original finite meter.
+            // across it, and these APIs share the original finite meter.
             let tx = c
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db_error)?;

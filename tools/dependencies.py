@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit online inventory and offline fail-closed incorporation checks (LF-T002).
+"""Explicit online inventory and offline fail-closed incorporation checks.
 
 Inventory resolves no packages and executes no dependency build scripts. It uses
 the fetched, locked candidate graph and records OSV's version-specific response.

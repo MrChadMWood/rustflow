@@ -145,7 +145,7 @@ def receipts(db):
     # Retained native receipts are not exposed by the report. Do not create or
     # patch scheduler state, and verify a failure never carries a result bundle.
     # Execution-engine tables: the acceptance and its return-slot output.
-    # Plans with a legacy facet (hooks, resources) keep the old route's table.
+    # Plans with a legacy facet (hooks, resources) keep the PreviewStore route's table.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'acceptance'").fetchone():
             rows = conn.execute("SELECT task, commit_id, digest, succeeded, bundle FROM accepted")
@@ -160,7 +160,7 @@ def receipts(db):
 
 def postgres_receipts(journey, db):
     if journey.sql(db, "SELECT to_regnamespace('flow_native_v2') IS NULL").strip() == "t":
-        # A legacy-facet plan keeps the old route's schema.
+        # A legacy-facet plan keeps the PreviewStore route's schema.
         return dict(json.loads(journey.sql(db, """
             SELECT coalesce(json_agg(json_build_array(a.task, json_build_array(
                 a.commit_id, a.outcome, a.succeeded, encode(a.bundle, 'hex'),
@@ -436,7 +436,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
         finished = first
 
     # A cancelled predecessor is done: the engine's all_done join runs after it
-    # (the old route kept the join blocked).
+    # (the PreviewStore route kept the join blocked).
     joined = True
     expected.update(
         b_parent=("succeeded", False) if b_succeeds else FAILED,
@@ -677,7 +677,7 @@ def check_preflight(journey, site_packages):
                 invalid = invalid.replace("def cleanup():", "def cleanup(value):")
             if label in ("join with data input", "join with retry"):
                 # Authoring admits these for the execution engine;
-                # the frozen old route refuses them natively (below).
+                # the frozen PreviewStore route refuses them natively (below).
                 continue
             reason = (
                 "trigger_rule"

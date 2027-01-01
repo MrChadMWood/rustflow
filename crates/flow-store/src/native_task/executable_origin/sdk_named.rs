@@ -369,7 +369,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Take the first producer attempt through the ordinary native writer
+    /// Take the first producer attempt through the native writer
     /// with named-origin checks. There is no worker launch or stage allocation.
     #[doc(hidden)]
     pub fn claim_sdk_named_producer<'a>(

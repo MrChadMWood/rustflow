@@ -605,7 +605,7 @@ fn append(
 }
 
 impl Store<'_> {
-    /// Validate a scoped ordinary-Python observation proposal after native local
+    /// Validate a scoped Python observation proposal after native local
     /// exit. A scalar success or a caught exception supplies no remote certainty.
     pub fn observe_external_effect_completion(
         &mut self,

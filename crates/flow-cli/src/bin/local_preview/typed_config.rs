@@ -130,7 +130,7 @@ impl<'a> BoundPlan<'a> {
             Ok(AttemptReply::Succeeded(value @ WireValue::Scalar(_))) => Some(value),
             Ok(AttemptReply::Failed | AttemptReply::ResourceFailed(_)) => None,
             _ => {
-                // The ordinary loss path preserves the attempt as Held; it
+                // The loss path preserves the attempt as Held; it
                 // does not invent a failure, a result, or permission to repeat.
                 if !matches!(
                     store.cancel(&self.invocation.id)?,

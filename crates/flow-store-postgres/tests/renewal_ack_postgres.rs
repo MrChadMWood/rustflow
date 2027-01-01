@@ -1,4 +1,4 @@
-//! Lost reply controls for ordinary renewal and acceptance. Relay is fixture-only.
+//! Lost reply controls for renewal and acceptance. Relay is fixture-only.
 
 use std::{
     io::{self, Write},

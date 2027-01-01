@@ -1424,7 +1424,7 @@ fn native_executable_origin_attempt(
         unpinned.claim_local_executable_origin(&other, pin, &worker, 1000),
         Err(CommandError::Rejected(Rejection::Conflict))
     ));
-    // The exact ordinary declaration still has its original claim route.
+    // The exact declaration still has its original claim route.
     assert!(
         unpinned
             .claim(&pin.invocation().id, &worker, 1000)
@@ -3740,7 +3740,7 @@ def down(payload): return payload + 22
         assert_eq!(state(&snapshot.connection).unwrap(), before);
         drop(snapshot);
         if mapped {
-            // Both ordinary native producers have equal Result content, and
+            // Both native producers have equal Result content, and
             // both named outputs on each producer are equal too. Only exact
             // physical command/output selection may identify the observed edge.
             let reader = Snapshot::open(&path, &p).unwrap();
@@ -3979,7 +3979,7 @@ def down(payload): return payload + 22
                 .unwrap();
             if n == 2 {
                 let exact = Snapshot::open(&path, &row_bounded).unwrap();
-                // Keep the enclosing admitted operation/cache at the ordinary
+                // Keep the enclosing admitted operation/cache at the
                 // profile while tightening only this test projection's row cap.
                 // This isolates cardinality from the separate cache-work gate.
                 let operation = fixture_read_operation(&exact.connection, &p, diagnostic_budget);
@@ -4425,7 +4425,7 @@ def down(payload): return payload + 22
         };
         // A second genuine SOURCE has an unknown (but legal) long target. Keep
         // its stopped builder's file-output intent pending to distinguish the
-        // file fence from process quiescence, then finish that ordinary lane.
+        // file fence from process quiescence, then finish that lane.
         let mut bad = source_command.clone();
         bad["command_id"] = event("command", 300).into();
         bad["arguments"]["targets"] = object!([{"task_path":"missing","output_name":null}]);

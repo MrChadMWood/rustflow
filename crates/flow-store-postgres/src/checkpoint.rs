@@ -21,7 +21,7 @@ enum Evidence {
     VerifiedS3Return,
     VerifiedCheckedS3,
     VerifiedLateS3,
-    /// An ordinary asset task's local materializations, verified durable.
+    /// An asset task's local materializations, verified durable.
     VerifiedLocalAsset,
 }
 
@@ -475,7 +475,7 @@ pub(super) fn lookup_preview_result(
 
 #[cfg(target_os = "linux")]
 /// `managed_return` selects a runner-managed object return (local CAS or a
-/// configured versioned S3 version) instead of an inline ordinary value.
+/// configured versioned S3 version) instead of an inline value.
 pub(super) fn prepare_preview_json<'a>(
     completion: &'a Completion,
     bundle: Option<&'a ResultBundle>,
@@ -521,7 +521,7 @@ pub(super) fn prepare_preview_named<'a>(
     PreparedAcceptance::new(completion, None, bundle, None, Evidence::StockNamed, named)
 }
 
-/// An ordinary asset task's local materializations and check verdicts. The
+/// An asset task's local materializations and check verdicts. The
 /// caller verifies every blob durable before retaining this envelope.
 #[cfg(target_os = "linux")]
 pub(super) fn prepare_preview_asset<'a>(
@@ -665,7 +665,7 @@ pub(super) fn lookup_preview_predecessor(
     Ok(Some((accepted, bundle.filter(|_| with_bundle))))
 }
 
-/// An ordinary asset task as a predecessor: its exact accepted receipt is
+/// An asset task as a predecessor: its exact accepted receipt is
 /// control evidence only. No task takes a data input from its outputs.
 #[cfg(all(unix, any(test, unix)))]
 fn lookup_asset_predecessor(
@@ -1030,7 +1030,7 @@ impl<'a> PreparedAcceptance<'a> {
             (None, None) => (),
             _ => return Err(Rejection::Conflict.into()),
         }
-        // An ordinary asset task's outputs are verified against its own pin;
+        // An asset task's outputs are verified against its own pin;
         // it shares only the graph's failure encoding.
         // Only a declared-write route can carry an asset pin.
         let asset = if deployment.namespace == NAMESPACE
@@ -1215,7 +1215,7 @@ impl<'a> PreparedAcceptance<'a> {
                 )?;
         }
         end_attempt(tx, id, &attempt.id, "complete", "complete")?;
-        // A deliberate ordinary once replacement's success is also the
+        // A deliberate once replacement's success is also the
         // original's accepted result, in this same transaction.
         if id.run == preview_once::REPEAT_RUN
             && completion.status == OutcomeStatus::Succeeded

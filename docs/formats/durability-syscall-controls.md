@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Managed-output durability syscall controls — LF-T007 candidate
+# Managed-output durability syscall controls
 
 `tools/artifact_faults.py` is a bounded development observer/injector for the
 Linux/x86-64 candidate. It seizes only its caller's own single-threaded native
@@ -59,7 +59,7 @@ install or directory-sync. It leaves syscall registers untouched and requires a
 successful zero kernel return at the selected exit stop. While the coordinator
 is still stopped, it sends SIGKILL through the held pidfd and waits for actual
 signal termination without resuming userspace. A reached cut is reported only
-after matching boundary success and observed SIGKILL death; ordinary observer
+after matching boundary success and observed SIGKILL death; observer
 failure/cleanup is not a reached cut.
 
 Each cut has a named real native test. Independent fixed-buffer Python hashing

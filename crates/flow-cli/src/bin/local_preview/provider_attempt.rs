@@ -1,4 +1,4 @@
-//! One internal ordinary claim-to-preparation handoff, without selecting work.
+//! One internal claim-to-preparation handoff, without selecting work.
 
 use super::{
     Entry, Error, ResolvedInputs, StagedReply,
@@ -64,7 +64,7 @@ impl ClaimedAttempt<'_, '_> {
     }
 }
 
-/// Call the trusted ordinary native claim once, for the supplied exact ID,
+/// Call the trusted native claim once, for the supplied exact ID,
 /// only after local admission. Native claim is synchronous here, not bounded
 /// by the provider/child deadline. No selection, retry, or fallback.
 pub(super) fn claim_with<'pool, 'plan>(
@@ -301,7 +301,7 @@ pub(super) fn prepare(
 }
 
 /// Consumes the reservation and handoff once. Input identities must come from
-/// the ordinary caller's verified predecessor receipts for this acknowledged
+/// the caller's verified predecessor receipts for this acknowledged
 /// claim, not from the deployment channel. This entry requires the fixed
 /// cutoff to fit inside the first acknowledged fence.
 pub(super) fn stage<'a>(
@@ -435,7 +435,7 @@ pub(super) fn stage_with<'a>(
         {
             return verify_retained_json(&claim, selected, objects, producer, reference);
         }
-        // Legacy fixtures and the existing direct/trusted launch paths are
+        // Older fixtures and the existing direct/trusted launch paths are
         // not the bound operator route; receive_connected requires T2.
         verify_input(producer, reference)
     };

@@ -67,7 +67,7 @@ impl SqliteTaskStore {
     }
 
     /// Verify the active attached target, its retained link for the exact parent
-    /// revision, and its current ordinary task state in one passive snapshot.
+    /// revision, and its current task state in one passive snapshot.
     /// Does not open the parent, verify source bytes, or grant dispatch authority.
     pub fn verify_local_preview_linked_resume(
         &self,
@@ -88,7 +88,7 @@ impl SqliteTaskStore {
 }
 
 /// Read the bounded, structurally validated link in the caller's snapshot.
-/// A missing row means ordinary history only when the independent marker is NULL.
+/// A missing row means history only when the independent marker is NULL.
 pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     let kind: Option<String> = tx
         .query_row(
@@ -102,7 +102,7 @@ pub(super) fn read_link(tx: &Connection) -> Result<Option<PreviewRerun>> {
     }
 
     // Bound the marker even if SQL checks were bypassed. An invalid non-NULL
-    // value must not be mistaken for the ordinary (unlinked) route.
+    // value must not be mistaken for the unlinked route.
     let marker: Option<String> = tx.query_row(
         "SELECT CASE WHEN preview_rerun_digest IS NULL THEN NULL
                      WHEN typeof(preview_rerun_digest) = 'text'

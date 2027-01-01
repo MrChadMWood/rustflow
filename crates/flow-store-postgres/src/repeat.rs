@@ -64,7 +64,7 @@ impl PostgresTasks {
         self.command(|tx| {
             if self.deployment != decision.authority { return Err(Rejection::Stale.into()); }
             let namespace = &self.deployment.namespace;
-            // Match ordinary claim lock order, with the two invocation rows
+            // Match claim lock order, with the two invocation rows
             // locked in native order before checking the live hold.
             submission::registered_slot(tx, &self.deployment, worker)?;
             non_start::lock_pair(tx, original, id)?;

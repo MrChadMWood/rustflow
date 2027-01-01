@@ -550,7 +550,7 @@ fn budget(p: &OperationalProfile) -> Result<MapBudget, Error> {
 
 /// Backup preserves every historical/candidate root, not only the accepted head.
 /// Nodes stay in SQLite; verify their existing journal births and radix shape
-/// without exporting or expanding a legacy whole-result map.
+/// without exporting or expanding an older whole-result map.
 pub(super) fn verify_backup_roots(
     c: &Connection,
     p: &OperationalProfile,
@@ -1151,7 +1151,7 @@ enum CheckedPolicyActivation<H> {
 }
 
 /// Policy activation creates and accepts its own candidate in one transaction;
-/// ordinary publication first proposes, then explicitly accepts an existing one.
+/// publication first proposes, then explicitly accepts an existing one.
 enum PublicationTransition {
     Propose(PublicationCandidate),
     Accept(Acceptance),
@@ -2383,7 +2383,7 @@ impl PublicationLookup {
 
 // The projection selects a cut, never authority. head() authenticates the native
 // record/fact/journal/index and strictly older ancestry at that original cut.
-// An orphaned native event must not masquerade as ordinary unknown-ID absence.
+// An orphaned native event must not masquerade as unknown-ID absence.
 fn acceptance_cut(c: &Connection, at: i64, event: &str) -> Result<i64, Error> {
     read_operation::step(c, 1)?;
     let selected: Option<i64> = c

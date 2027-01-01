@@ -1,16 +1,16 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Early managed-output process-death controls — LF-T007 candidate
+# Early managed-output process-death controls
 
 The development `managed_output` example exposes two observation boundaries:
 `after-stage` pauses after exclusive private stage creation, before any spawn;
 `after-release` emits actual gate/launcher identities after durable execution
-permission and then continues ordinary supervised waiting. Neither mode skips
+permission and then continues supervised waiting. Neither mode skips
 byte verification, synchronization, installation or metadata commit.
 
 The real Python fixture has bounded `stream-pause` and `stream-tree-pause` modes.

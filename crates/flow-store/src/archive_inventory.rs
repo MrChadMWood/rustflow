@@ -1,4 +1,4 @@
-//! Selected ordinary workflow archive inventory, under the existing native read
+//! Selected workflow archive inventory, under the existing native read
 //! operation and lifetime-held content guard. No writer or SQL import authority.
 use super::*;
 use std::{
@@ -96,7 +96,7 @@ fn sequence_at(c: &Connection, kind: &str, id: &str, cut: i64) -> Result<Option<
         params![kind, id, cut], |row| row.get(0)).optional().map_err(db_error)
 }
 
-/// Explicit closed subset: static, non-reused ordinary tasks; no partitions,
+/// Explicit closed subset: static, non-reused tasks; no partitions,
 /// branch/join/control extensions, dynamic membership, publication or effects.
 fn ordinary(initial: &workflows::WorkflowInitialView) -> Result<(), Error> {
     flow_model::archive::validate_scope(
@@ -232,7 +232,7 @@ impl<'p> Snapshot<'p> {
                 return Err(Error("UNSUPPORTED_ARCHIVE_SCOPE"));
             }
             // Enrollment is native history, not necessarily a Definition field:
-            // ordinary OPAQUE Python can carry a declared external operation.
+            // OPAQUE Python can carry a declared external operation.
             // Authenticate the exact-cut effect view, including its projections,
             // rather than dropping that meaning from a generic record closure.
             if effects::read(c, p, task_id, self.cut)?.is_some() {

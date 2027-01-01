@@ -37,7 +37,7 @@ pub fn resolve_planned_unit<'a>(
 
 /// Resolve one freshly constructed native unit before the common model builder
 /// seals/validates its final Plan. No redundant intermediate Plan is rebuilt.
-/// Passive legacy emission adapter; authoritative native planning uses
+/// Passive older emission adapter; authoritative native planning uses
 /// resolve_planned_unit and retains store-owned origin verification.
 pub fn resolve_unit(
     unit: &mut Value,
@@ -126,7 +126,7 @@ pub fn key(
     charge: &mut impl FnMut(usize) -> Result<(), Error>,
 ) -> Result<Option<Value>, Error> {
     // Explicit TIME pins are consequential semantics. Their eligibility is not
-    // established by coordinate equality or the legacy pure-group policy.
+    // established by coordinate equality or the older pure-group policy.
     if command["arguments"]["partition"]
         .get("time_axis_binding_id")
         .is_some()
@@ -135,7 +135,7 @@ pub fn key(
         return Ok(None);
     }
     let definition = &construction["definition"];
-    // The legacy pure-group policy has not qualified predecessor/seed reuse.
+    // The older pure-group policy has not qualified predecessor/seed reuse.
     // A root group is consequential even when its states are unselected or the
     // finite range contains only seeds and no mapped predecessor inputs.
     if definition["payload"]
@@ -144,7 +144,7 @@ pub fn key(
     {
         return Ok(None);
     }
-    // The legacy key omits per-input mapping authorization. Keep the entire
+    // The older key omits per-input mapping authorization. Keep the entire
     // mapped invocation nonreusable, even when the declaration is unselected or
     // both endpoints happen to have equal coordinates.
     for task in definition["payload"]["tasks"]

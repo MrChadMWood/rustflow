@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -11,10 +11,10 @@ This contract does not ship a capability, migrate a workspace, qualify LF-DX009
 or approve a release. Do not
 enable it by editing an existing workspace's semantic manifest.
 
-## Ordinary authoring, one native engine
+## Authoring, one native engine
 
 A file-producing task discovers ordered keyed inputs. An existing task call is
-the template; ordinary generated workers perform the computation. A normal
+the template; generated workers perform the computation. A normal
 Python collector consumes the successful family's ordered JSON values. Native
 code authenticates membership, inputs and outcomes and schedules the same tasks;
 there is no native reducer, provider registry or second scheduler/writer.
@@ -47,10 +47,10 @@ with DAG("declared") as workflow:
 `DAG.keyed_map` marks that existing call, preserves its handles, and adds the
 producer-to-template CONTROL dependency. The named substituted inputs must be
 literal placeholders. Rejected declarations leave graph state and occurrence
-counters unchanged. Ordinary output handles keep their singleton meanings;
+counters unchanged. Output handles keep their singleton meanings;
 collection selection stays explicit. `TaskDef.mapping_id` remains null.
 
-The same declaration can be authored in a prepared YAML project whose ordinary
+The same declaration can be authored in a prepared YAML project whose
 module exports these three callables:
 
 ```yaml
@@ -99,7 +99,7 @@ The original workflow intention binds selected producer/template commands, one
 stable discovery intent per selected template, and one seal intent for the
 complete selected batch. Indexed role projections are checked against that
 immutable intention, not treated as a second authority. Reserved IDs cannot be
-used by unrelated writers. The original template cannot execute as an ordinary
+used by unrelated writers. The original template cannot execute as a
 task, including under a fresh standalone command ID.
 
 The existing capability-gated unstarted-task cancellation writer can consume an
@@ -109,7 +109,7 @@ candidate must revalidate and refuse after that cancellation. Published template
 slots remain fenced against this unstarted cancellation route.
 
 All selected families must be ready before a batch can seal. Waiting templates
-do not stall independent ordinary producers. A failed prerequisite blocks the
+do not stall independent producers. A failed prerequisite blocks the
 unsealed batch without fabricated failure, skip or cancellation receipts.
 Discovery may durably record a valid early family, but no discovery prefix is
 an executable or sealed prefix. A later duplicate key refuses before child
@@ -151,7 +151,7 @@ Unsupported workspaces and matched predecessor readers refuse rather than
 reinterpret these declarations. Tests use explicit matched test-owned successors,
 not a migration or a supported format-header editing procedure.
 
-Collection computation remains ordinary Python. JSON collection order,
+Collection computation remains Python. JSON collection order,
 PRESENT-null versus ABSENT and failed/missing/unknown distinctions follow
 [the collection contract](workflow-expansion-collection-data-candidate.md).
 Collection-consuming managed-asset producers still refuse rather than flatten

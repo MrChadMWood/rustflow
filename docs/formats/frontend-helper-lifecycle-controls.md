@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -45,7 +45,7 @@ observed separately from tracer notifications. With a dead parent, the temporary
 observer subreaper adopts/reaps known children, then restores its prior state.
 Only explicit owned PIDs are waited/signaled, never arbitrary descendants/children.
 Observer cleanup signals are separately tagged and cannot satisfy a subject cut.
-Ordinary signal delivery is forwarded, not swallowed as a testing shortcut.
+Signal delivery is forwarded, not swallowed as a testing shortcut.
 
 ## Negative outcomes retained
 
@@ -55,7 +55,7 @@ Its original source/policy remains unchanged; the failing positive expectation a
 a named startup-policy negative control are retained.
 
 The first lifecycle controller needed correction for recvfrom-based native EOF,
-ordinary SIGPIPE delivery, holding an exit-stop across actual parent death and a
+SIGPIPE delivery, holding an exit-stop across actual parent death and a
 second real wait after late subreaper adoption. Its failed/unresolved observations
 remain failed. A successor positive control and parent-death cases pass, while the
 retained observer-validated reproduction isolates three actual missing native EOF

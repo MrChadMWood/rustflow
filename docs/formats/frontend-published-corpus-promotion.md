@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -14,7 +14,7 @@ The original candidate/archive/receipt bytes are unchanged. This fixture is not
 runtime qualification by itself; current public commands must actually execute.
 
 `public-scalars-v1.json` separately contains the same 125 raw scalar expectations,
-bound to that manifest. It avoids asking the product's ordinary serde_json feature
+bound to that manifest. It avoids asking the product's serde_json feature
 set to decode unrelated 400-digit JSON numeric fixture values. It does not change
 serde features, reinterpret numbers as floats, or waive the native scalar oracle.
 The product Rust integration test exercises normalize with original per-scalar

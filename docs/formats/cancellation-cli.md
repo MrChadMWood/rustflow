@@ -1,10 +1,10 @@
-# Ordinary task cancellation CLI
+# Task cancellation CLI
 
 ```sh
 rflow cancel TASK (--db PATH | --postgres)
 ```
 
-Select an existing ordinary preview database, using the same backend as the
+Select an existing preview database, using the same backend as the
 original run. With `--postgres`, the native engine reads `RUSTFLOW_POSTGRES_DSN`
 from the environment; do not pass the DSN on the command line. `TASK` is the exact,
 case-sensitive task name in that database. Cancel does not take or load a source

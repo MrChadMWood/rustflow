@@ -521,7 +521,7 @@ fn read_details_inner(
     details(conn, row, namespace, 10)
 }
 
-/// An ordinary once original that adopted its deliberate replacement's
+/// A once original that adopted its deliberate replacement's
 /// accepted result keeps its historical hold for once-recovery history.
 #[cfg(target_os = "linux")]
 fn adopted_details(

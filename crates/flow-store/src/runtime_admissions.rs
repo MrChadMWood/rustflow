@@ -91,7 +91,7 @@ pub(super) struct CommandEncoding<'a> {
     limits: flow_model::Limits,
 }
 
-/// The same checked encoding pair before legacy semantic consumers need Value.
+/// The same checked encoding pair before older semantic consumers need Value.
 /// Its candidate borrows completely screened bytes, not a decoded metadata tree.
 /// This is representation only, never admission authority.
 pub(super) struct RawCommandEncoding<'a> {
@@ -854,7 +854,7 @@ impl CurrentAdmission {
     }
 }
 impl CurrentAdmission<RawAdmissionData> {
-    /// Same fresh native read and origin as the legacy handoff; raw DATA does
+    /// Same fresh native read and origin as the older handoff; raw DATA does
     /// not replace the origin or confer execution/publication authority.
     pub(super) fn read_raw(
         c: &Connection,

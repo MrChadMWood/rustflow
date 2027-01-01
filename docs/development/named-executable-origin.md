@@ -61,7 +61,7 @@ to the asset planner or invent an acceptance cut for it.
    and consumer invocation and input together. `submit_local_named_origin`
    checks the exact captured source, callable and portable requirement,
    reconstructs the graph’s revision and declarations without trusting the
-   tuple's digests, and joins the requested active deployment. It writes both rows, their ordinary
+   tuple's digests, and joins the requested active deployment. It writes both rows, their
    named contract and predecessor edge, and the same canonical named graph
    v2 pin on both rows at `submit_local_named_dependency`'s transaction boundary.
    The private named revision and pin encoding change in native SQLite
@@ -73,14 +73,14 @@ to the asset planner or invent an acceptance cut for it.
    snapshot. An incomplete graph, a missing or changed pin, or an existing
    unbound graph refuses rather than being repaired. The caller supplies the
    exact source for validation; replay does not load source or CAS.
-   Both marked rows are excluded from readiness and existing ordinary and
+   Both marked rows are excluded from readiness and existing unbound and
    unbound private claims. A surviving peer marker also refuses a claim when
    one row loses its marker. No separate setter or retrofit.
 2. **Claim and worker.** `claim_local_named_origin` independently checks the
    builder tuple, then compares both retained rows, pins, named contract and
    exact edge at the existing attempt insert, in the same SQLite writer as
    the registered-worker, lease and first-epoch transition. Only the
-   producer can claim before its successful receipt; neither ordinary nor unbound named claim can use this
+   producer can claim before its successful receipt; neither a plain claim nor an unbound named claim can use this
    marker. `verify_local_named_origin_attempt` rechecks the original graph
    identity, still-pending consumer, and live producer fence in one snapshot.
    This check does not attest a running interpreter. Only the private
@@ -125,7 +125,7 @@ to the asset planner or invent an acceptance cut for it.
    schemas are refused. No migration is supported.
 
    The execution fixture reuses that live verification around staging the
-   selected reference through the ordinary verified CAS copy into a sealed,
+   selected reference through the verified CAS copy into a sealed,
    read-only descriptor. It checks liveness again at the existing child
    exchange. The child checks the consumer's pinned source digest, actual
    CPython major/minor version, and the selected function and single keyword
@@ -172,7 +172,7 @@ row retains the input digest and the native required-success predecessor.
 `submit_sdk_named_origin` retains the same pin on both rows in one SQLite
 transaction using the native origin fields. The SDK pin is a
 distinct encoding. The existing scalar and import-free named claim paths
-still require their own exact pins. Ordinary and unbound private discovery
+still require their own exact pins. Plain and unbound private discovery
 and claims do not admit the pair, and installed preview graph loading still
 refuses its managed consumer shape. Submission alone leaves both rows at
 epoch zero without attempts or outcomes.
@@ -191,7 +191,7 @@ constructions, including the `producer.right = 20` declaration bound to
 `consumer.payload`. The native probe forces an abort as the second pin is
 written, verifies neither row survives, then retains and reopens the exact
 pair while the captured file is unavailable. The fixture checks swapped
-constructions, changed retained metadata and ordinary/unbound claim refusals.
+constructions, changed retained metadata and plain/unbound claim refusals.
 Neither body runs.
 
 ### SDK producer's first native attempt
@@ -241,7 +241,7 @@ sequence-1 `EXECUTE_PERMISSION` has one mutually exclusive private entry,
 `native_resolve`, containing the exact fence, current lease deadline,
 canonical origin pin and `resolve_producer_only` action. The existing
 workspace validator and workspace permit payload still apply on the
-ordinary task route.
+task route.
 
 The owner rechecks both retained rows and the live fence immediately before
 its only send. It caps transport by the current native lease and never
@@ -250,7 +250,7 @@ source, the child checks the channel, exact prepared fence, origin digest,
 producer role, verified sealed SDK and source, actual interpreter image and
 ABI, and checks the lease again immediately before evaluation. The native
 branch resolves the decorated producer wrapper and exits without entering the
-ordinary task invocation function, lending stages or sending a completion
+task invocation function, lending stages or sending a completion
 proposal. The result is private fixture evidence, not native acceptance.
 The process custody uses the fixture's owned local child and does not create
 a workspace launch or permit. An unresolved producer remains governed by the
@@ -258,7 +258,7 @@ native hold-on-loss rule.
 
 The real right-slot fixture observes a single module evaluation and no body
 call. Changed fence, channel, peer pin, source, SDK, ABI, a consumer selector,
-an ordinary permission payload, and expiry before release refuse before
+a permission payload, and expiry before release refuse before
 module evaluation. A lost-response case observes evaluation separately and
 checks that a fresh caller cannot reclaim or reimport the producer.
 
@@ -300,7 +300,7 @@ orchestrator does not run this journey.
 ### Installed private SQLite operator with explicit launch approval
 
 The installed native binary's `__named_sqlite_operator` entry remains outside
-the `rflow` shim and ordinary runner. The coordinator is the trusted local
+the `rflow` shim and runner. The coordinator is the trusted local
 deployment owner (the invoking effective UID); there is no delegation to
 another caller, cross-user approval service or sandbox for hostile code.
 Provision a committed construction, the exact pending pair in a dedicated
@@ -398,7 +398,7 @@ rflow inspect --retained named-example-01
 
 `--retained` is an alternative to `--db` or `--postgres`, not an extra
 filter. Supply it once with no database, project, artifact, or worker
-arguments. This leaves ordinary `rflow inspect --db PATH` and
+arguments. This leaves `rflow inspect --db PATH` and
 `rflow inspect --postgres` unchanged. An unprovisioned installation refuses
 retained inspection. The native command checks the effective Linux UID
 against owner-private installation metadata; knowing the name does not
@@ -487,7 +487,7 @@ the producer accepted and prevents a consumer claim. The fixture checks
 pending, partial and complete status, exact receipts and references, refusal
 of unknown names, missing/conflicting metadata, substitute binding bytes,
 private path checks, contradictory CLI arguments, and unchanged durable
-database bytes, redemption records and worker trace. It also checks ordinary
+database bytes, redemption records and worker trace. It also checks
 SQLite inspect and verifies that the CLI still refuses the private entry
 point. For a source-built check without a wheel, use a private target and
 the reviewed CPython:
@@ -515,7 +515,7 @@ a separate input and need not be accessible to that UID.
 
 **Expose selection of a reviewed retained execution, not the private
 operator or its configuration.** For the first Linux/SQLite composition use
-one deployment-scoped execution reference, addressed through the ordinary run
+one deployment-scoped execution reference, addressed through the run
 surface. The caller's authenticated local identity and provisioned deployment
 are implicit inputs. The reference selects a single already-reviewed pair
 and one execution, not a recipe that can mint another run. It is not a bearer
@@ -599,7 +599,7 @@ The trusted runner resolves `named-example-01` in its configured deployment
    interpreter, database, CAS root, digests, ports, codecs, input values,
    worker facts or receipts. `left` is not an override; changing the binding
    is a different construction. Selecting this execution runs both tasks
-   and requires both outputs. Ordinary rerun task/asset selectors and asset
+   and requires both outputs. Rerun task/asset selectors and asset
    subset selection do not authorize this named edge or turn `left` optional.
 2. **Bind the execution and launch authority.** `SdkNamedOrigin::new` derives
    the canonical origin pin and native revision, then the producer's
@@ -705,7 +705,7 @@ restore and arbitrary process-tree custody are outside this candidate.
 The non-preview native SQLite embedding accepts one reviewed complete
 two-slot `NamedReturnContract`: `left` is strict JSON v1 (8-byte ceiling),
 `right` is built-in pickle v1, protocol 5 (32-byte ceiling). The fixture
-producer returns `False` and `(20,)`, respectively, through the ordinary
+producer returns `False` and `(20,)`, respectively, through the
 `_local_object` descriptor validator and bounded encoder. The native parent
 pins both descriptors independently of the worker, verifies both artifact
 references and accepts them together on the original fence. A missing
@@ -716,7 +716,7 @@ completeness; it does not interpret pickle or attest the decoder.
 A read-only reopen recovers that original receipt and complete bundle.
 `NamedReturnContract::resolve_port` selects `producer.right → consumer.payload`;
 the fixture reads and verifies only right's reference, even after making
-left's CAS bytes unavailable. An isolated CPython fixture uses the ordinary
+left's CAS bytes unavailable. An isolated CPython fixture uses the
 sealed extent checks and decoder to call the typed consumer, which expects a
 tuple and returns `42`. The worker refuses a sibling name, another codec,
 same-length changed bytes (including when the test rehashes them), and an
@@ -769,7 +769,7 @@ unreviewed interpreters/environments are refused. Neither this declaration
 nor its receipt is decode approval; this path accepts no object bytes and
 never loads pickle.
 
-The ordinary `lower_definition`, SDK `Output`, and
+The `lower_definition`, SDK `Output`, and
 `task_output::validate_runtime_contract` still refuse the mixed slot;
 the reviewed YAML authoring path is unchanged. Before adopting a general
 Definition descriptor, coordinate the shared validator and schema with
@@ -797,7 +797,7 @@ opt-in; do not ship fixture-enabled or workspace `--all-features` artifacts.
 The private plain named-plan constructors and admitted named worker exchange
 keep their original JSON-only profile, even when building the example with the
 opt-in. The separate [stock SQLite named-output route](../runbooks/local-python-tasks-details.md#pass-one-slot-from-two-named-outputs-on-sqlite)
-uses its own immutable plan and explicitly trusted ordinary codecs.
+uses its own immutable plan and explicitly trusted codecs.
 
 The exact captured Definition and its raising construction witnesses are
 unchanged. The private executor resolves and checks the original decorated
@@ -949,7 +949,7 @@ fence, and runs real `down(payload)` to accept `42` from verified JSON `20`
 under the exact original consumer fence. Passive reopen reads the accepted
 `42`, and both receipts replay with captured source and CAS files unavailable.
 Changed source, callable, wrong actual interpreter, changed codec/slot, missing or
-substituted descriptor, and the ordinary worker are refused with no task
+substituted descriptor, and the worker are refused with no task
 reply and untouched original extents. The native test refuses lending on
 stale fences and changed retained identity. Native acceptance controls also
 refuse a false length, incomplete or duplicate reply, expired fence, damaged
@@ -957,16 +957,16 @@ peer pin and unbound acceptance; transaction abort retains neither receipt,
 outbox nor terminal progress, even with independently readable CAS bytes.
 Separate consumer attempts refuse substituted source, callable, interpreter,
 sibling slot, argument, digest, same-size bytes, missing descriptor and the
-ordinary worker before sending a task reply. The native writer refuses stale
+worker before sending a task reply. The native writer refuses stale
 consumer claims, changed original producer receipts or admission links,
-malformed results and ordinary completion. An injected late failure rolls
+malformed results and plain completion. An injected late failure rolls
 back the consumer receipt, outbox event and progress together; it leaves the
 producer receipt intact and grants no new exchange. Replay also refuses a
 changed accepted input link or a changed result.
 
 Native controls additionally refuse a wrong sibling, attempt, reference,
 graph, damaged admission link or unavailable object, no predecessor
-receipt, and ordinary/unbound or repeated consumer claims. An injected
+receipt, and plain/unbound or repeated consumer claims. An injected
 link-write abort rolls back its attempt and leaves the producer receipt
 intact. Consumer stale/expiry recovery gives no repeat permission.
 
@@ -978,7 +978,7 @@ the bundled `flow-local` executable but does not use it as the orchestrator.
 There is no public named execution entry point in this check.
 
 Run from a clean committed checkout on Linux x86-64 with cached locked Cargo
-inputs. Set `PYTHON313` and `PYTHON311` to absolute paths to ordinary CPython
+inputs. Set `PYTHON313` and `PYTHON311` to absolute paths to CPython
 3.13 (with venv and pip) and 3.11. Use a scratch directory outside the checkout
 for the wheel, install, fixtures and private build target:
 

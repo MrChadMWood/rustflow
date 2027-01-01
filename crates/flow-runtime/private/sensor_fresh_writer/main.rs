@@ -14,7 +14,7 @@ mod private_operator_config;
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     let args = std::env::args_os().skip(1).take(3).collect::<Vec<_>>();
-    // Route only the fixture writer and receipt modes, never the ordinary dispatcher.
+    // Route only the fixture writer and receipt modes, never the dispatcher.
     let result = match args.as_slice() {
         [mode, config] if mode == "serve-receipt" => {
             operator::fresh_fixture::serve(config.as_ref())

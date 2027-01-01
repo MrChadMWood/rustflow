@@ -14,7 +14,7 @@ fn deadline() -> Instant {
 }
 
 fn definition_pin(marker: &str) -> String {
-    // The fixture stands in for the trusted installed ordinary plan resolver.
+    // The fixture stands in for the trusted installed plan resolver.
     // This is a content pin, not a digest of the task's display name.
     blob_digest(format!("fixture singleton ordinary evaluate-sensor plan: {marker}").as_bytes())
 }

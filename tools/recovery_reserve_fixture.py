@@ -75,7 +75,7 @@ def build_plan(ordinary_slots):
     open_session("control", "control")
     steps.append({"deny_open": "extra-ordinary", "role": "overflow", "sqlstate": "53300",
                   "diagnostic": RESERVED_DENIAL})
-    # Keep all ordinary and control sessions held through both independent
+    # Keep all task and control sessions held through both independent
     # recovery operations and the admin check. No session-absence oracle.
     open_session("discovery", "discovery")
     open_session("replay", "replay")

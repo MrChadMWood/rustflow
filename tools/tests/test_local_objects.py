@@ -321,7 +321,7 @@ class ObjectTests(unittest.TestCase):
                 self.assertNotIn("--artifact-root", args)
                 self.assertIs(json.loads(frame)["artifacts"], True)
                 # The engine publishes to S3 with an artifact root
-                # readable beside it, and on SQLite; only the old routes read
+                # readable beside it, and on SQLite; only the PreviewStore routes read
                 # an expected incarnation.
                 for extra in ({"artifact_root": self.root}, {"postgres": False, "db": self.db}):
                     request = {"postgres": True, "object_store": config, "command": command, **extra}

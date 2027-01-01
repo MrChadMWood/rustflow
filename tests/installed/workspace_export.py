@@ -1,10 +1,10 @@
 """Shared installed helpers: export one store's workspace catalog and project it.
 
 `export_sqlite` runs `rflow catalog export-workspace` over one SQLite store
-(execution-engine or old-route); `export_postgres` provisions a SELECT-only
+(execution-engine or PreviewStore); `export_postgres` provisions a SELECT-only
 login on the fixture's private socket and runs `rflow catalog
 export-workspace-postgres` over one database, one profile per deployment it
-holds (the execution engine's and the old route's schema may share it).
+holds (the execution engine's and the PreviewStore route's schema may share it).
 `projection` reads the sealed rustflow.read/2 generation (gzip packs, through
 the verifying reader the web app journeys use) and keeps the backend-neutral
 facts of every run, invocation, lineage edge, asset, materialization and

@@ -37,7 +37,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Ordinary preview operations not already on the native task command port.
+// Preview operations not already on the native task command port.
 pub(super) trait PreviewStore: TaskCommands {
     const ORDINARY_RENEWAL: bool;
 
@@ -141,7 +141,7 @@ pub(super) trait PreviewStore: TaskCommands {
         objects: Option<&ObjectPlan>,
         inputs: Option<&OrdinaryInputBindings>,
     ) -> Result<Option<Vec<TaskSnapshot>>>;
-    /// A fresh unconfigured graph with ordinary tasks recording assets.
+    /// A fresh unconfigured graph with tasks recording assets.
     fn submit_local_asset_plan(
         &mut self,
         tasks: &[PreviewSubmission<'_>],
@@ -657,7 +657,7 @@ pub(super) fn rerun_target(source: &Path, db: &Path) -> Result<PathBuf> {
 }
 
 pub(super) fn require_fresh_sqlite(db: &Path) -> Result<()> {
-    // Ordinary SQLite WAL files are authoritative coordination files, never
+    // SQLite WAL files are authoritative coordination files, never
     // reuse orphaned auxiliaries. The parent directory must be trusted.
     for path in sqlite_files(db) {
         match fs::symlink_metadata(path) {

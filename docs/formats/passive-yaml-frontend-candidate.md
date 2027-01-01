@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -39,7 +39,7 @@ dependency feature graph or rounding them through a floating transport number.
 On the current exploratory Linux host, the parent reads only explicitly selected
 nonblocking/no-follow regular input/profile handles. It invokes the exact opened,
 digest-checked existing unshare helper and the current native image pinned by an
-inherited handle. A new user/network namespace denies ordinary external network
+inherited handle. A new user/network namespace denies external network
 reachability. The native parser sets/readbacks hard RLIMIT_AS, RLIMIT_CPU and zero
 core dump limits before admitting a body. The parent refuses insufficient inherited
 hard limits; CPU requests not representable as whole seconds refuse instead of

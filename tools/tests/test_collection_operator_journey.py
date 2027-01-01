@@ -55,7 +55,7 @@ def consume(left, right):
 
     def test_two_original_families_collect_then_fixed_data_consumes_both(self):
         self.construct_two_families(fail_second=False, duplicate_second=False)
-        # The ordinary prepared fixture already removes this file.
+        # The prepared fixture already removes this file.
         self.assertFalse(self.source.exists())
         result = self.run_workflow()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

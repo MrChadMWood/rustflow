@@ -1,4 +1,4 @@
-# Static catalog v1 (R32-M5-04 / M5-02)
+# Static catalog v1
 
 [See screenshots of run discovery and retained capture evidence](../../docs/screenshots/README.md).
 
@@ -30,7 +30,7 @@ published selection, with no live fallback.
 ## Export a multi-run workspace catalog
 
 A plain `rflow run` runs on the execution engine, and one engine database holds
-every run made with it, each under its own run ID. Plans that keep an old route
+every run made with it, each under its own run ID. Plans that keep the PreviewStore route
 (assets, ...) use a database per run, and every one
 reuses the same run ID (`local-preview-v1`, `local-materialization-v1`). To
 search runs and assets, inspect partitions and follow lineage across several
@@ -49,7 +49,7 @@ every run with its status, every task's attempts and accepted outcome, its
 named DATA inputs as `data_input` edges (`input_route` `ordinary_inputs`), its
 workers and the declared asset roles of its plans; the engine records no
 materializations, partitions, checks, recovery holds or automations yet. Engine
-and old-route deployments of one workspace share its namespace, so they seal
+and PreviewStore deployments of one workspace share its namespace, so they seal
 into one generation.
 
 Each source is read in **one read-only snapshot** and pinned on the export
@@ -92,7 +92,7 @@ index packs and the run's pack, never the whole export.
 ### From one PostgreSQL deployment
 
 A PostgreSQL database holds the execution engine's deployment (schema
-`flow_native_v2`: every plain `rflow run --postgres`), an old-route deployment
+`flow_native_v2`: every plain `rflow run --postgres`), a PreviewStore deployment
 (schema `flow_native_v1`: a materialization chain or several operator-approved
 `approved:<name>` runs), or both. Publish every run of up to eight such
 deployments of one workspace as one catalog, each through an owner-private
@@ -114,8 +114,8 @@ one consistent cut across its runs; the same source bounds apply. A
 wrong namespace or incarnation, a role that cannot connect or a duplicate
 source refuses the whole export and keeps the head. Each source reads the same
 routes as its SQLite counterpart. Engine runs export as on SQLite, with named
-`data_input` edges (`input_route` `ordinary_inputs`), as does an old-route
-stock run with sealed ordinary input bindings. A dependent
+`data_input` edges (`input_route` `ordinary_inputs`), as does a PreviewStore
+stock run with sealed input bindings. A dependent
 materialization chain names its asset by its key, unpartitioned, and exports
 its supplied inputs as `data_input` edges (`materialization_dag`). The
 recorded plan budgets of a stock run are on its run. Other databases,
@@ -212,7 +212,7 @@ a download, browser request, or values guessed from display labels. The
 exporter verifies the pins against retained native state; it does not
 authenticate the person supplying them. There is no pin discovery, registry,
 credential exchange, or `latest` lookup. If the original exact plan pins
-are unavailable, use ordinary export without this evidence.
+are unavailable, use export without this evidence.
 
 `selection.json` is a regular, non-symlink UTF-8 JSON file (at most 8 KiB).
 Supply every field exactly once, with no other fields. All fields are
@@ -320,7 +320,7 @@ provide all three additional fields:
 | `held_run` | Consumer run for the held invocation, distinct from `CONSUMER_RUN`. |
 
 The original, empty and held producer run pins are checked against their
-separate retained receipts. The ordinary invocation evidence remains
+separate retained receipts. The invocation evidence remains
 run-local. The cross-run page records the one explicitly selected scoped hold
 in its own evidence section, together with the producer run pins. The
 capture window, confirmed receipt, and hold all come from the same SQLite
@@ -398,7 +398,7 @@ fixture `declared_job_event` in
 shows the accepted envelope and facet. The event is displayed as
 **reported**. It supplies no evidence of executed
 SQL, row causality or finality. The declaration is **Unknown** without a
-verified pin and locator. Legacy and held receipts cannot supply this pin.
+verified pin and locator. Older and held receipts cannot supply this pin.
 
 Omit the target and declaration locators to leave target version and schema
 **Unknown**. Omit all observation and declaration fields for the delivery-only
@@ -720,7 +720,7 @@ attribution. The native cut digest binds the selected check
 point (including an exact miss) and rendered asset detail; it is not a
 global or historical as-of token.
 
-The Linux test harness accepts two ordinary SQLite materializations with the
+The Linux test harness accepts two SQLite materializations with the
 same asset, coordinate, binding and artifact bytes but distinct versions. It
 submits a `PASS` for v1 and later a `FAIL` for v2 through native checked-output
 acceptance. The real CLI exports selections with CAS disconnected, then
@@ -831,7 +831,7 @@ Create a separate mode-`0600` request file at an absolute path:
 Replace the example batch ID with your acknowledged batch ID. Select one to
 eight distinct batch IDs in sorted order. Every event in each batch must
 match an accepted receipt of the selected run; a batch spanning multiple
-runs cannot be selected. Use `assets: []` for an ordinary run. An exact
+runs cannot be selected. Use `assets: []` for a run. An exact
 materialization run can select up to four supported unpartitioned asset keys
 in sorted order.
 
@@ -879,11 +879,11 @@ the other native browser checks:
 "$CATALOG_BROWSER_PYTHON" -B web/catalog/dependent_materialization_browser_test.py "$INSTALLED_FLOW"
 ```
 
-#### Include a stock observation source in an ordinary managed generation
+#### Include a stock observation source in a managed generation
 
 Add the [exact observation selector](../../docs/runbooks/local-history.md#include-observed-lineage-in-a-managed-catalog-generation)
-to the ordinary managed generation request. This uses the stock local
-journal profile and the ordinary same-run ACKed archive selection. The
+to the managed generation request. This uses the stock local
+journal profile and the same-run ACKed archive selection. The
 generation records the native cut and a separately acquired observation cut,
 including its source registration, latest diagnostic and applied receipt.
 The existing managed limit of 16 pages includes the observed index and
@@ -930,7 +930,7 @@ whitespace) and the original expected-root pin, even after a successor.
 An already registered intent can replay without rereading source snapshots
 or a live hold; it still verifies the enrolled scope and the selected
 archive. A refusal before intent registration can consume the requested
-generation ID, as for ordinary managed publication.
+generation ID, as for managed publication.
 
 The installed split-role fixture uses `--checked-ordered-archive-static`
 in place of `--checked-ordered-static`. Browse the detached result with:
@@ -1121,7 +1121,7 @@ predecessors**), equal outcomes, colliding labels and same-named assets are
 not DATA edges. The card does not infer asset-version lineage, join observed
 reports or query archives; a task that a linked rerun reused has no receipt
 in that run, and `rflow catalog upstream` follows it to the run it is bound
-from. `rflow catalog export-sqlite --receipt-lineage` reads old-route stores
+from. `rflow catalog export-sqlite --receipt-lineage` reads PreviewStore stores
 only; an engine database refuses with `CATALOG_ENGINE_SOURCE` and nothing is
 written.
 
@@ -1292,17 +1292,17 @@ inconsistent evidence and over-limit pages refuse before the head switches.
 To browse one accepted `A → B → M` materialization, set `run` to
 `local-materialization-v1`, choose exactly one asset in `assets`, and add
 `"supplied_inputs": {"materialization": "MATERIALIZATION_ID", "commit": "COMMIT"}`
-to the private profile. Omit `invocations`. The ordinary materialization
+to the private profile. Omit `invocations`. The materialization
 `SELECT` grants suffice. The run, materialization, and two named supplied
 input receipts come from one read-only repeatable-read transaction. The
 shared static asset page displays the original pins without deriving
 reads, asset-to-asset lineage, or any archive or observation join.
 
-#### Include one exact ordinary ancestry root
+#### Include one exact ancestry root
 
 Use the [owner profile](../../docs/runbooks/local-catalogs.md#publish-one-exact-postgresql-data-ancestry-root)
 with one `ordinary_ancestry` object naming the exact run, revision, task and
-attempt. The accepted run and the shared ordinary DATA verifier run in the
+attempt. The accepted run and the shared DATA verifier run in the
 same read-only repeatable-read transaction. Each DATA receipt must match
 that exact run snapshot. Eligible roots are a configured, unlinked local
 JSON task with sealed inputs and at least one supplied input, or the exact
@@ -1488,7 +1488,7 @@ generation. After PostgreSQL stops, detached Chromium reads both named
 inputs from the original generation and the successor over GET-only HTTP.
 
 For the archive selection, the installed history owner acknowledges two
-batches for an ordinary run. A separate SELECT-only login publishes the
+batches for a run. A separate SELECT-only login publishes the
 catalog and inspects retention across a switch to a single-batch selection.
 The report verifies the predecessor-only archive objects too. A missing ACK,
 missing or changed predecessor, or damaged predecessor-only bytes refuse
@@ -1571,8 +1571,8 @@ owner-private `DIRECTORY` (mode `0700`) and keep the policy file outside
 it (mode `0600`). The policy approves the exact retained event's selected
 fields for that output; review them, including literals in SQL and branch
 expressions, before authorizing the export. Serve this directory only to
-its intended readers: ordinary static hosting grants read access to its
-files. The output is one-shot, and ordinary export refuses to reuse it.
+its intended readers: static hosting grants read access to its
+files. The output is one-shot, and plain export refuses to reuse it.
 
 Use `rflow observation lineage-snapshot OBS_WORKSPACE CATALOG_INTENT SOURCE_INTENT`
 for `as_of_cut` and the six scope keys below. Use `rflow observation intent
@@ -1734,7 +1734,7 @@ and identity-bearing (including its namespace); not a display label or URL.
   - `archives`: at most 32 distinct exact manifest references. These are
     acceptance inputs pinned at capture, not inferred from a directory
     listing. The browser displays the refs and does not fetch them. Their
-    contents and the identity of their data objects belong to M5-03.
+    contents and the identity of their data objects are not part of this format.
   - Optional `postgres_archive_retention`: `{binding, run, previous}` for
     an archive-bearing dedicated PostgreSQL export. `binding` is the
     enrolled archive binding digest. `previous` is `null` or an exact
@@ -1884,13 +1884,13 @@ uses a local root rename for demonstration, not a crash-safe publisher protocol.
 
 The selected-native exporter, including its opt-in exact batch selection, does
 not claim the full capture interface above.
-Its native task DB does not yet expose a global cut covering ordinary accepted
+Its native task DB does not yet expose a global cut covering accepted
 tasks, archive membership and observation ingestion. The existing reservation
 high-water mark cannot substitute for that cut. Separately, at `0e906608`,
 SQLite `flow-store::workspace::Snapshot::open_root` reads
 `last_sequence` inside a transaction it then commits. Its existing
 `archive_workflow` (`archive_inventory.rs`) and `flow-inspect::archive` package
-one ordinary workflow and optional bytes; that manifest is not the accepted
+one workflow and optional bytes; that manifest is not the accepted
 history/compaction inventory. `asset_impact.rs` exposes selected native direct
 impact, not a merged catalog. PostgreSQL `flow-store-postgres::read_transaction`
 provides a read-only repeatable-read transaction helper, not the above joined
@@ -1906,7 +1906,7 @@ M5 task.
 - [Original owner-attested capture](../../docs/runbooks/local-capture-freshness.md#publish-the-original-attested-assessment-for-stopped-catalog-inspection):
   the managed SQLite exporter seals one original receipt and the existing passive
   event-time report as `attested_capture.event_time`, alongside the separate
-  `attested_capture.acceptance_clock.accepted_ms` sample. The ordinary v1 run
+  `attested_capture.acceptance_clock.accepted_ms` sample. The v1 run
   detail binds it to the one original attempt, deployment and ACKed batch.
   The browser checks the pinned assessment against the sealed time bounds
   without using the browser clock or reopening the owner holds. Exercise the
@@ -1967,7 +1967,7 @@ M5 task.
   Add `--cross-run` to that browser command to use distinct original, empty,
   held-producer and held-consumer runs. It checks crossed run and receipt
   pins, then tests that well-sealed pages cannot move the foreign hold into
-  ordinary invocation evidence or substitute another confirmed consumer run.
+  invocation evidence or substitute another confirmed consumer run.
 - To check the installed ordered inbox on the same read path, set
   `RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE` and `RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW`
   to absolute paths to `flow-local` and `bin/rflow` from the same verified stock
@@ -2004,7 +2004,7 @@ M5 task.
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
   (prepared Playwright). Uses Python's unmodified static request handler under
   a subpath and starts no RustFlow process. Exercises keyboard navigation and
-  exact receipt and hold detail, unknown legacy pages, typed point misses and
+  exact receipt and hold detail, unknown older pages, typed point misses and
   contradictory sealed point refusals. An already open page retains the held
   view after root turnover; reload shows the same receipt without the hold.
   A multi-shard fixture leaves unrelated members unavailable and asserts the
@@ -2099,7 +2099,7 @@ operator-pinned owner's native named-return receipt for the exact Definition and
 declaration references. It checks the separately submitted ordered consumer
 Definition against the original recipe, then reads that `JobEvent` from the
 owner's configured CAS. After the
-fixture exits and removes all native sources, the existing fixture publisher stages ordinary
+fixture exits and removes all native sources, the existing fixture publisher stages
 v1 pages from the checked projection, which binds the native cut to those page
 details. Chromium shows that native cut and follows the reported declaration
 from the target schema point to

@@ -32,7 +32,7 @@ before reserve, final file links, and ACK. After enrollment the raw
 `HistoryOutbox` reserve and ACK paths refuse; passive batch lookup and the
 independent delivery acknowledgement are still available. The bound publisher
 uses the archive directory descriptor and the same exclusion marker used to
-deny ordinary publication. It holds both locks through publication and ACK.
+deny publication. It holds both locks through publication and ACK.
 
 From the repository root, use the exact wheel-installed executable:
 
@@ -65,7 +65,7 @@ outbox assignments; it cannot transfer that owner authority. Do not strip or
 rewrite the enrollment to make a load pass the restore gates.
 
 Both verified native staging (`restore-postgres stage` and `verify`) and
-installed ordinary recovery reject local archive enrollment. The native
+installed recovery reject local archive enrollment. The native
 `HistoryOutbox::history_batch` lookup can compare the original SQL ACK and
 typed rows of a **quarantined raw load** to a caller-retained archive pin in a
 read-only session. This is useful for checking backup fidelity; it does not

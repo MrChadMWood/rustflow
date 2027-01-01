@@ -1,4 +1,4 @@
-//! Owned SQL for installed ordinary scalar previews.
+//! Owned SQL for installed scalar previews.
 
 use super::*;
 use flow_model::preview_submission::{
@@ -16,7 +16,7 @@ pub struct PreviewSchedule<'a> {
     pub deadlines: &'a BTreeMap<String, i64>,
     pub checkpoint_root: Option<&'a InvocationId>,
     pub terminal_rules: &'a TerminalRules,
-    /// Declared once-only scopes by task; empty for an ordinary plan.
+    /// Declared once-only scopes by task; empty for a plan.
     pub once: &'a flow_store::native_task::PreviewOnceScopes,
 }
 
@@ -43,7 +43,7 @@ impl Control {
         if !terminal_rules.is_empty() {
             // The scalar launcher still seals DATA bindings for the graph as a
             // whole. Validation below requires each terminal task's own input
-            // digest to be empty; ordinary siblings may still have inputs.
+            // digest to be empty; siblings may still have inputs.
             validate(deadlines.is_empty() && checkpoint_root.is_none())?;
             local_preview::validate_control_plan(tasks, terminal_rules)?;
         } else if let Some(root) = checkpoint_root {
@@ -175,8 +175,8 @@ impl Control {
                 after,
                 READY_CANDIDATES_PER_PAGE,
             )?;
-            // Declared once-only tasks are not in the ordinary ready index;
-            // offer their first admission with the final ordinary page.
+            // Declared once-only tasks are not in the ready index;
+            // offer their first admission with the final page.
             if page.next.is_none() {
                 page.ready.extend(local_preview::once_ready(tx)?);
             }

@@ -2,7 +2,7 @@
 
 Drives the public wheel CLI and SDK on local SQLite, or with `--postgres` on a
 disposable socket-only PostgreSQL 16 server. No lane names a route, pool,
-slot or worker: new participants are started with the ordinary `rflow resume`
+slot or worker: new participants are started with the `rflow resume`
 command (or `rflow.local.resume`) on the same store while the original
 `rflow run` is still executing.
 

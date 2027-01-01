@@ -153,7 +153,7 @@ def waiting(eligible):
 
 
 def report(stdout, expected, *, timed=None):
-    # Keep the shared shape/type checks for all ordinary rows. Rows in `timed`
+    # Keep the shared shape/type checks for all rows. Rows in `timed`
     # are checked field by field (state, failure, eligibility time).
     payload = json.loads(stdout)
     require(payload.get("route") == "engine", f"not an engine report: {payload}")

@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -11,7 +11,7 @@ V1 remains exact-closure identity. The separately requested
 [layout-v2 candidate](prepared-module-layout-v2-candidate.md) addresses the finite
 callable-layout vector without changing V1 descriptors or saved hashes.
 
-Consumer: LF-T013 ordinary prepared Python/YAML tasks with identical exact
+Consumer: LF-T013 prepared Python/YAML tasks with identical exact
 dependency closure and native environment. Existing task/SDK code cannot repair
 this alone: native normalization binds code references, Store persists them, and
 workers independently authenticate retained source before execution.
@@ -22,7 +22,7 @@ workers independently authenticate retained source before execution.
 keyword place `# rustflow-semantic-module-identity/1` immediately after the exact
 prepared manifest line. The option must be a Python bool; default is false.
 This requests native checking, never asserts purity. Unsupported syntax selects
-the unchanged legacy `PYTHON_PREPARED_AST_V1` / V2 descriptor and NONCACHEABLE mode.
+the unchanged older `PYTHON_PREPARED_AST_V1` / V2 descriptor and NONCACHEABLE mode.
 
 The new fingerprint payload has exactly these fields:
 
@@ -34,7 +34,7 @@ The new fingerprint payload has exactly these fields:
 | `closure_digest` | `sha256:` plus lowercase SHA-256 of D03 canonical validated prepared manifest |
 | `callables` | complete deterministic array of `{module, qualname}` members; qualname ends `.__wrapped__` |
 
-The ordinary `fingerprint` domain hashes the complete descriptor. Exact manifest
+The `fingerprint` domain hashes the complete descriptor. Exact manifest
 bytes represented by its canonical value include every module source/digest,
 archive byte/digest and prepared interpreter description. Every admitted task's
 qualified callable must be in the native-derived membership. No Python-supplied
@@ -65,10 +65,10 @@ retains existing dynamic Python behavior rather than introducing a rejection.
 
 `Initializer::prepare_module_identity_v1(...).finish()` explicitly creates a new
 candidate store declaring required contract `prepared-module-identity:1`.
-Ordinary `Initializer::prepare`, `initialize` and CLI `rflow init` keep the prior
+`Initializer::prepare`, `initialize` and CLI `rflow init` keep the prior
 manifest. There is no default activation. The new initializer uses the same
 durable initialization/intent-collision pipeline; it cannot upgrade an existing
-store. Preparation opt-in is also required and never enables caching. Legacy
+store. Preparation opt-in is also required and never enables caching. Older
 store manifests remain readable and cannot accept successor construction records;
 old readers refuse the new required contract. Old descriptor meanings and old
 saved records are unchanged; no migration, reseal or new identity domain exists.

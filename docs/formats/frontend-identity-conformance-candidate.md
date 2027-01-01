@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Frontend identity conformance — provisional LF-T013 corpus
+# Frontend identity conformance
 
 This corpus is a development contribution, **not Q07/Q11 qualification or a
 public format freeze**. D03/D04 in `docs/baseline/TDD_FINAL.md` remain authoritative.
@@ -37,7 +37,7 @@ numbers and check the selected profile's exact integer-digit boundary.
   bytes/digests, aggregate fingerprint and `RFSKD001` container digest against an
   independently assembled installed-source package.
 * Real prepared sources, native SOURCE API execution and retained construction reads;
-  Python/YAML × declarative/Python blueprint forms share ordinary native tasks.
+  Python/YAML × declarative/Python blueprint forms share native tasks.
   Whole Plan hashes are checked against the independent encoder, and source-free
   native inspection must preserve the exact result. Captured locks, observations
   and validator IDs are retained, not projected away.

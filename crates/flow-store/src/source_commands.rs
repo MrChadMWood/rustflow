@@ -2133,7 +2133,7 @@ struct SourcePresentationBounds {
     recovery: Option<(usize, read_operation::LogicalShape)>,
 }
 
-/// Ordinary and recovery finalization use the same canonical object-parts
+/// First and recovery finalization use the same canonical object-parts
 /// encoder. These are private native fields from the in-transaction join, never
 /// a supplied receipt or permission carried across write admission.
 fn prepare_ordinary_terminal_append<'a>(

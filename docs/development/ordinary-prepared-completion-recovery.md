@@ -1,7 +1,7 @@
-# Ordinary shared prepared-completion recovery (internal)
+# Shared prepared-completion recovery (internal)
 
 This is part of shared environments and remote continuation (acceptance case
-R32-P03). It covers one ordinary
+R32-P03). It covers one
 successful versioned shared return, not general result bundles or a new
 completion command.
 The Linux `flow-local` recovery test module is not selected by the installed
@@ -17,7 +17,7 @@ status, outcome digest and exact canonical result bundle. The bundle pins the
 workspace, bucket, provider version, byte count and payload digest. No payload,
 provider handle, credential, endpoint, deadline or execution grant is retained.
 The record format is tagged `ordinary-prepared-completion-v1`; admission checks
-the versioned ordinary shape and cross-checks identity, status and outcome. It
+the versioned shape and cross-checks identity, status and outcome. It
 requires exact canonical bytes, rejecting duplicate keys, unknown fields and
 alternative spellings. Epoch uses a decimal string to preserve the full positive
 native i64 range. Record reads and decoding are capped at 4096 bytes.
@@ -87,7 +87,7 @@ as proof of a fresh claim response.
 
 Binding compares the full fence and stable commit with the canonical envelope.
 Under existing native deployment, invocation and attempt locks it rechecks the
-ordinary route, original invocation and exact live fence (including the worker
+route, original invocation and exact live fence (including the worker
 incarnation). It neither claims nor renews. In that transaction it creates a
 fresh `NOLOGIN` role, grants its scoped permissions, inserts the immutable
 binding of the role OID **and** name to the original deployment, attempt,
@@ -146,12 +146,12 @@ task or attempt cutoff or reactivate an old fence.
 
 ## Mapped replacement publisher lifecycle
 
-The [mapped replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
+The [mapped replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-return-opt-in)
 uses a launcher-assigned connected Unix socket pair to deliver one **mediated
 publish** operation to the original native caller, not a reusable SQL login.
 Only the deployment owner may authenticate as the fixture publisher. PostgreSQL
 peer authentication matches mapped kernel identities: the owner sets up the
-schemas and roles; the ordinary caller gets native data-plane SQL but no
+schemas and roles; the caller gets native data-plane SQL but no
 inventory mutation, role administration or publisher access; the fresh
 metadata caller selects a SQL role with inventory and native read grants plus
 the column-level `UPDATE (singleton)` privilege needed for the native replay's
@@ -349,8 +349,8 @@ fixture verifies one attempt, pin, receipt and outbox row, and the exact native
 bundle. Acceptance uses one stub exact-version GET and no PUT; inventory does
 no artifact I/O.
 
-The [role-separated replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-ordinary-return-opt-in)
-also composes these boundaries with one native producer claim, an ordinary
+The [role-separated replacement fixture](provider-deadline.md#fresh-worker-consumes-an-accepted-return-opt-in)
+also composes these boundaries with one native producer claim, a
 leased Python body, and a supervised offline versioned PUT. Its publisher uses
 the exact provisional result under the original confirmed window. Only a fresh
 publication ACK allows the existing native acceptance to verify the version

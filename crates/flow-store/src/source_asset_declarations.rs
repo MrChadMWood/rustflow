@@ -135,7 +135,7 @@ impl Snapshot<'_> {
     }
 
     /// Derive one existing external/alias registry proposal from a retained
-    /// construction. Caller still performs four ordinary fenced registrations;
+    /// construction. Caller still performs four fenced registrations;
     /// this is neither an atomic source group nor execution/publication authority.
     pub fn source_asset_declaration_proposal(
         &self,

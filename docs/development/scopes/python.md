@@ -9,11 +9,11 @@ New work goes on the execution-engine path; see [where new work goes](../../../A
 For the opt-in local OpenLineage CLI and producer helper, see
 [standard observation ingest and inspection](../openlineage-observation.md).
 
-Provide readable ordinary Python/CLI/declarative authoring over the native model.
+Provide readable Python/CLI/declarative authoring over the native model.
 False/None returns succeed by default; declared checks interpret verdicts. Routine
 IDs and acceptance are automatic. Multi-assets remain one task; per-input/output
 selections can differ. Resources, I/O, typed config, sensors, schedules, definitions
-and factories lower to the common lifecycle. Ordinary packages supply integrations;
+and factories lower to the common lifecycle. Packages supply integrations;
 there is no required provider registry or custom interpreter tree. Preserve clear
 APIs, transactional declaration errors, useful diagnostics and secret hygiene.
 
@@ -32,9 +32,9 @@ its allowance for the remaining sites only falls. Tests assert diagnostic codes;
 with `RUSTFLOW_LOCAL_ENGINE` set to a built `flow-local`, the SDK refusal tests and
 `test_local_plan_request_rules` ask the engine itself.
 
-### Ordinary resource failures
+### Resource failures
 
-Ordinary scalar and named runs on the execution engine (SQLite and
+Scalar and named runs on the execution engine (SQLite and
 PostgreSQL) retain `resource_setup`, `resource_cleanup`, or
 `resource_setup_and_cleanup` as a failed task's `failure_class`. The engine
 worker's child (`rflow._engine_worker`) opens the task's resources around the
@@ -44,17 +44,17 @@ text and live values are not part of the outcome. Already-open resources
 still close in reverse order when setup fails. Lifecycle failure does not
 honor a provider's `RetryTask` and does not release success dependents.
 
-Cleanup must succeed before ordinary output publication. An object
+Cleanup must succeed before output publication. An object
 `output_write` failure is separate: an earlier immutable blob may have been
 installed by that attempt, but a failed required named bundle has no accepted
 slots. User-managed external writes can also remain visible after failure.
 Resuming a settled failed run does not repeat those effects or reopen the
 resource.
 
-A resource key selects a factory; it does not serialize claims. An ordinary
+A resource key selects a factory; it does not serialize claims. A
 compactor and an ingester can both declare the same resource while each runs
-under its own engine claim. Returning a scalar from either task records an
-ordinary result without manufacturing asset or check evidence.
+under its own engine claim. Returning a scalar from either task records a
+result without manufacturing asset or check evidence.
 
 ### Exact-key expansion discovery (S18 development boundary)
 
@@ -95,7 +95,7 @@ and derives the child task path from the template contract and canonical key,
 not the row's position. The retained seal also pins actual producer bytes;
 later discovery is not allowed to replace inputs behind that seal.
 `DeclaredExpansion.test_exact_keyed_producer_restarts_on_original_plan_after_first_durable_child`
-uses an ordinary trusted Python producer and three keyed workers on source-built
+uses a trusted Python producer and three keyed workers on source-built
 SQLite with explicit fixture capabilities. It kills the source driver after one
 child's receipt is durable. Stopped-engine reads refuse reversed raw rows and
 a same-key changed payload in place of the accepted bytes, without changing
@@ -119,7 +119,7 @@ against a matching stock wheel.
 `rflow.local` discovers a flat source graph without executing it. Strings
 and bare task references in `inputs` and `after` resolve to the same task or
 explicit output names. A module's literal `infer_inputs = True` setting can
-be overridden by each `@task(infer_inputs=...)`. Ordinary YAML can set the same
+be overridden by each `@task(infer_inputs=...)`. YAML can set the same
 Boolean on the manifest or a task; it lowers into the same static Python
 planner. Only the resolved bindings are emitted in the plan. The isolated
 verifier and worker derive them from the retained source again.
@@ -148,7 +148,7 @@ invocation's `call.output("name")` selection.
 
 Discovery happens before finalizing dependency requests. Defaults and
 injected parameters retain their existing behavior; no annotation is used
-for inference. Output types and ordinary successful values, including false,
+for inference. Output types and successful values, including false,
 null and empty collections, keep the existing handoff and codec semantics.
 
 ### Generated asset fragments through native Definition construction (S19)
@@ -194,30 +194,30 @@ remains passive. [`rflow materialize --yaml`](../../runbooks/yaml-dag-details.md
 joins AssetWorkflow authoring to the stock SQLite materializer for one required
 unpartitioned bytes output. Before opening a writer, the native materializer
 reparses the exact YAML frame, checks the Definition and verifies its port and
-coordinate against the publication contract. The ordinary source verifier
+coordinate against the publication contract. The source verifier
 independently checks the executable before the existing native claim. Installed
 mapped-input execution still needs the authored output and input ports to bind
 an owner-pinned mapping to the exact accepted input at admission.
 
-### Ordinary object handoff: first implementation cut
+### Object handoff: first implementation cut
 
 Keep existing undecorated scalar returns inline. Use `@task(output_codec="json")`
 for strict JSON-shaped Python values (string keys, lists, finite floats and
 signed 64-bit integers, with no automatic coercion). Use `"pickle"` for
 explicitly trusted protocol-5 Python data, or
 `output_codec={"id": "custom", "version": 1, "module": "my_codec"}` for an
-ordinary installed module exposing `encode(value, file, version)` and
+installed module exposing `encode(value, file, version)` and
 `decode(file, version)`. Opt in to each general-Python decoder in trusted
 source; no automatic fallback. An optional `max_bytes` in a codec declaration
 overrides the 16 MiB default within 1 byte–64 MiB. Each attempt may stage up to
 128 MiB of distinct predecessor objects, in addition to its output. Object
-classes and codecs must be importable from ordinary installed packages, not from a dynamic
+classes and codecs must be importable from installed packages, not from a dynamic
 DAG namespace. This cut uses explicit codec selection and imports of these
 packages inside task bodies; broader project loading remains open.
 
 The wire normalizes each opted-in output to `id`, `version`, `max_bytes` and
 optional `module`. The complete task-to-descriptor map is retained canonically.
-Its digest is the ordinary graph's output contract in SQLite; PostgreSQL local
+Its digest is the graph's output contract in SQLite; PostgreSQL local
 CAS also binds the storage provider into the contract. The exact plan pins
 the same map; inputs resolve the producing task from its accepted receipt,
 never a current default. `ReturnValue::Artifact` records the accepted bytes,
@@ -225,13 +225,13 @@ not decoder meaning or logical asset coverage. Native gives the worker only
 attempt-local file handles and bounded metadata. Inputs are verified and sealed
 before decoding; output scratch is not the CAS. The runner writes and verifies
 durable bytes before native acceptance. Inspection reads only retained metadata.
-The ordinary runner resolves predecessor receipts, exchanges with the worker,
+The runner resolves predecessor receipts, exchanges with the worker,
 and finalizes each attempt once through the common lifecycle. Inline values,
-legacy bounded bytes and managed files are adapted at the transport and storage
-boundaries. The legacy bytes adapter remains until its installed uses can be
+older bounded bytes and managed files are adapted at the transport and storage
+boundaries. The older bytes adapter remains until its installed uses can be
 covered by this mechanism; it does not define a second object lifecycle.
 
-Unconfigured ordinary Python and YAML SQLite `run`/exact `resume` use an
+Unconfigured Python and YAML SQLite `run`/exact `resume` use an
 explicit private `--artifact-root`. `--workers 1 --max-attempts 1` lets the
 runner stop cleanly after one claimed attempt, then exact `resume` continues
 pending work without recreating a producer. Verify structured and packaged object
@@ -239,13 +239,13 @@ handoff above the control-frame ceiling, accepted-input reuse after restart,
 size and stage failures and passive inspection. Known decode, input read,
 encode, size-limit and output write failures are fixed failure codes, not safe
 retries. An exact `RetryTask` from an opted-in body uses the existing native
-ordinary retry authority with the same retained codec plan; acceptance and
+retry authority with the same retained codec plan; acceptance and
 unknown outcomes retain the same fences and holds. Linked JSON rerun does not
 support retry declarations. Shared access, broader configured codec support,
 checkpoints, deadlines, named outputs, required scientific
 fixture qualification, and resource/asset composition remain release obligations.
 
-The local PostgreSQL route supports **ordinary Python runs and exact source
+The local PostgreSQL route supports **Python runs and exact source
 resume** with built-in JSON v1 and inline scalars. For unconfigured execution:
 
 ```sh
@@ -405,7 +405,7 @@ qualification inventory and does not cover shared workers, retry/checkpoint
 re-entry or broader R32-A acceptance. An older source cut's
 result is not evidence for a successor wheel.
 
-### Named ordinary returns: SDK authoring boundary
+### Named returns: SDK authoring boundary
 
 The graph SDK can already construct a Definition with two required JSON
 slots and bind one exact slot to a consumer keyword. This example is for
@@ -449,14 +449,14 @@ declarations such as assets and checks.
 The in-memory `NamedPlan` keeps the Definition ID and declared implementation
 selectors, a sorted producer slot map and the exact `(producer, selected_slot,
 consumer, parameter)`. Each entry is the existing `ObjectCodec`
-(`id: json`, `version: 1`, `max_bytes: 16777216`, no module). The ordinary
+(`id: json`, `version: 1`, `max_bytes: 16777216`, no module). The
 default applies per slot: graph `Output` has no per-slot JSON byte-limit
-field. The consumer's required managed `result` selects the same ordinary
+field. The consumer's required managed `result` selects the same
 JSON codec as a single return. That selection is separate from the native
 output-contract digest for its executable invocation. During execution,
 encode the complete producer mapping slot by slot and the consumer return
 as one JSON value. The workspace SDK's tagged JSON Result records are not
-ordinary object bytes.
+object bytes.
 
 At the builder seam, take both declarations and the exact edge from one
 checked Definition. Pin the executable source, selectors, environment,
@@ -472,7 +472,7 @@ predecessor alone carries no slot identity. At claim the exact original
 producer receipt and complete named bundle supply the selected codec and
 artifact reference. Both required slots must accept together; the consumer
 receives JSON `20`, with expected result `42`. Neither planned bindings nor
-ordinary named acceptance provide asset coverage.
+named acceptance provide asset coverage.
 
 `Snapshot::read_constructed_named_plan` reads a committed construction at
 its exact commit cut. The caller supplies its construction ID and request
@@ -555,7 +555,7 @@ Executable integration needs the following shared decisions:
    per task and producer task names as inputs. The executable plan needs the
    exact edge and producer slot descriptors from the retained pair. The
    private installed composition reads those descriptors from the exact
-   retained construction. Ordinary plan lowering and public orchestration
+   retained construction. Plan lowering and public orchestration
    still need to carry them into that boundary.
 
 #### Named YAML Definition construction
@@ -603,16 +603,16 @@ is not the reviewed named port.
 The reviewed Definition constructor is separate from installed dispatch. The
 [stock YAML named-pair route](../../runbooks/yaml-dag-details.md#pass-named-outputs)
 uses `tasks.NAME` for undecorated functions in one source file. Its passive
-ordinary projection carries normalized codec descriptors and exact slot
+projection carries normalized codec descriptors and exact slot
 bindings. The SDK lowers them into the same static declarations and stock
 SQLite plan used for Python-authored pairs with independent JSON and trusted
 pickle v1 slots. It pins the exact manifest
 digest in the lowered source alongside the original Python bytes.
-The ordinary single `result`
+The single `result`
 can opt into a [managed codec](../../runbooks/yaml-dag-details.md#pass-a-json-result-by-name)
 with `output_codec`. YAML lowers the normalized codec descriptor to the
-existing Python declaration and shares the ordinary object plan, dispatch,
-artifact verification and decoding. Ordinary local SQLite run/resume supports
+existing Python declaration and shares the object plan, dispatch,
+artifact verification and decoding. Local SQLite run/resume supports
 explicit trusted pickle. Packaged custom codecs
 require unconfigured SQLite.
 

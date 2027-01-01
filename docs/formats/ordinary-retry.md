@@ -1,6 +1,6 @@
-# Ordinary preview retry
+# Preview retry
 
-This is the fixed-delay subset of R32-M2-02 for ordinary tasks in the static
+This is the fixed-delay subset of R32-M2-02 for tasks in the static
 preview DAG. It applies to SQLite and PostgreSQL over a local Unix socket.
 
 ## Policy and failure classification
@@ -12,7 +12,7 @@ policy permits **one retry after the initial attempt** (two attempts at most);
 an absent policy permits none.
 
 Only a valid worker reply explicitly classified as `RetryTask` can request this
-retry. Other exceptions are not retryable. Ordinary returns, including `False`
+retry. Other exceptions are not retryable. Returns, including `False`
 and `None`, are still successes. The policy does not establish that a body has
 no side effects; opt in only where repeating a classified failure is safe.
 Keep `LossPolicy::Hold` on both attempts. Missing, unusable or unacknowledged
@@ -35,7 +35,7 @@ fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
 ```
 
 - **Submit** validates and pins the invocation, its required-success predecessor
-  keys and its optional retry policy atomically. This is an ordinary route,
+  keys and its optional retry policy atomically. This is a route,
   with hold-on-loss and no protected admission.
 - **Verify** is read-only. It compares the complete invocation (including
   definition, input and output-contract pins), exact canonical predecessor set
@@ -44,7 +44,7 @@ fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
   source and graph before making any resumed dispatch.
 - **Record** is called only by the trusted runner after classifying a failure
   from the named attempt. Recheck the current live fence, active deployment,
-  ordinary route, lease and lifecycle for a fresh write. Commit the first
+  route, lease and lifecycle for a fresh write. Commit the first
   classified failure in append-only attempt audit evidence and transition to
   delayed eligibility in the same transaction. The audit binds the failed
   attempt and original eligibility time; it carries no exception text. It
@@ -53,9 +53,9 @@ fn record_preview_retry(&mut self, fence: &Fence) -> Result<bool>;
   replay is observation only and must not move eligibility or spend another
   retry. Return `false` for no configured policy or exhausted budget **on a
   current valid fence**, leaving the runner to accept the final failure through
-  ordinary fenced acceptance. A stale or wrong fence without matching history,
+  fenced acceptance. A stale or wrong fence without matching history,
   a held or protected invocation, and invalid scheduling evidence cannot
-  schedule a retry; do not report those as an ordinary `false` fallback.
+  schedule a retry; do not report those as a `false` fallback.
 
 On a fresh schedule, compute `eligible_at_ms` as the store's positive Unix
 epoch millisecond time plus the fixed delay, with checked arithmetic. Use the
@@ -77,7 +77,7 @@ Before terminal acceptance, dependents cannot claim the failed attempt as a
 successful input. On reopen, the retry reads the same exact accepted
 predecessor receipt values, not the latest values or freshly rerun predecessor
 bodies. Unrelated ready tasks can make progress while a retry waits. A success
-or a final failed receipt uses ordinary native acceptance and is immutable.
+or a final failed receipt uses native acceptance and is immutable.
 Exhaustion is terminal: the runner can report failure and stop with dependent
 work blocked rather than scheduling a third attempt. On loss, report the hold
 without guessing whether effects occurred or waiting indefinitely for a retry

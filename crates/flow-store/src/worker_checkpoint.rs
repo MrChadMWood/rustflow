@@ -1,4 +1,4 @@
-//! Read contract for retained retry-safe ordinary worker state. A worker
+//! Read contract for retained retry-safe worker state. A worker
 //! checkpoint is not a source cursor or evidence of external effects.
 
 use flow_model::{
@@ -17,7 +17,7 @@ pub struct WorkerCheckpointPin {
 }
 
 pub trait WorkerCheckpointReads: TaskCommands {
-    /// Check the active deployment, supported retry-safe ordinary route and
+    /// Check the active deployment, supported retry-safe route and
     /// exact current, unexpired dispatch fence atomically with reading the
     /// retained pin. `Ok(None)` means a live fence without a checkpoint;
     /// stale, inactive and unsupported attempts must be errors, not `None`.

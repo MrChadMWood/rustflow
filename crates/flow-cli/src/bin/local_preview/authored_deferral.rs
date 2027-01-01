@@ -1,4 +1,4 @@
-//! Authored checkpoint transport; the ordinary loop owns transitions.
+//! Authored checkpoint transport; the loop owns transitions.
 use super::{
     super::{
         AttemptResult, Entry, PredecessorReader, Preparation, check_claim,
@@ -87,11 +87,11 @@ const PACKAGE_FILES: &[(&str, &[u8])] = &[
 
 /// Installed checkpoint execution verifies the SDK next to the stock engine
 /// and bypasses Python site startup. The same interpreter operand used by
-/// ordinary execution selects the runtime; its build bytes are not pinned.
+/// execution selects the runtime; its build bytes are not pinned.
 fn installed_package() -> Result<Option<PathBuf>> {
     let binary = std::env::current_exe().map_err(|_| Error::Child)?;
     if !binary.ends_with("rflow/_bin/flow-local") {
-        // Source builds use the ordinary isolated module launch.
+        // Source builds use the isolated module launch.
         return Ok(None);
     }
     let package = binary.parent().and_then(Path::parent).ok_or(Error::Child)?;
@@ -129,7 +129,7 @@ pub(in super::super) fn verify(python: &Path, plan: &Plan) -> Result<()> {
     let frame = json!({
         "version": 1, "phase": "validate", "source": plan.source, "tasks": plan.tasks,
     });
-    // The validate phase only parses the source, like the ordinary pre-plan
+    // The validate phase only parses the source, like the pre-plan
     // declaration check, so it has that check's whole-process bound.
     let frame = serde_json::to_vec(&frame).map_err(|_| Error::Contract)?;
     let bound = super::StaticCheckBound::start(frame.len())?;
@@ -202,7 +202,7 @@ pub(in super::super) fn phase(
         }
         (None, false, _) => Ok(Phase::Ordinary),
         (None, true, 1) => Ok(Phase::First),
-        // SQLite's ordinary claim verified a classified retry prefix.
+        // SQLite's claim verified a classified retry prefix.
         (None, true, _) if entry.task.retry.is_some() => Ok(Phase::ClassifiedRetry),
         _ => Err(Error::Native),
     }
@@ -263,14 +263,14 @@ pub(in super::super) fn execute(
     let raw = match timing {
         Preparation::Legacy(started) => {
             // Keep the authored exchange's absolute cutoff, including when
-            // the configured cutoff leaves less than the ordinary SQL margin.
+            // the configured cutoff leaves less than the SQL margin.
             let deadline = Deadline {
                 local: started + Duration::from_millis(u64::from(LEASE_MS)),
                 unix_ms: claim.lease_until_ms,
             };
             send(python, &frame, || deadline.live())
         }
-        // The same task budget and renewed lease as an ordinary attempt.
+        // The same task budget and renewed lease as an attempt.
         Preparation::Renewing(watch) => {
             super::within_task_budget(watch, |live| send(python, &frame, live))
         }

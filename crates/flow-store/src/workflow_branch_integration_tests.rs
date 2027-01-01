@@ -238,7 +238,7 @@ fn native_raw_owned_inventory_and_skip_admission_contradictions() {
             )
             .unwrap();
         store.connection.execute("UPDATE intents SET receipt_body=?1,receipt_digest=?2,request_digest=?3 WHERE intent_id=?4", params![bytes, digest, body["request_digest"].as_str(), id]).unwrap();
-        // The ordinary copy/receipt reader accepts each fully resealed pair.
+        // The copy/receipt reader accepts each fully resealed pair.
         assert_eq!(
             receipt(
                 &store.connection,

@@ -208,7 +208,7 @@ fn requires_accepted_predecessors_and_retains_original_guards_under_hold() {
             .is_none()
     );
 
-    // With only the last predecessor still pending, the ordinary scan must
+    // With only the last predecessor still pending, the scan must
     // neither return nor scan either planned once invocation.
     let page = store.ready(None, 16).unwrap();
     assert_eq!(page.ready, vec![last.id.clone()]);

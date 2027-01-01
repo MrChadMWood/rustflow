@@ -48,11 +48,11 @@ project with one two-task flow (``etl.orders``) is planned and applied with
    run remains (read-only SQL), while every lineage batch does;
 6. deferred checkpoint attempts in lineage export: a flow whose root
    defers once and then returns (two attempts, the first ending as a
-   checkpoint) and a later ordinary run: the emission, stopped after
+   checkpoint) and a later run: the emission, stopped after
    writing its batch and then resumed, writes exactly the exported events,
    each once; the root is one OpenLineage run (one ``START``, one
    ``COMPLETE`` with its accepted output, which its dependant reads) and
-   the ordinary run keeps every event; once emitted, run retention removes
+   the run keeps every event; once emitted, run retention removes
    the deferring run by ``keep_last`` alone;
 7. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
    still declared, the job is not due and a worker emits nothing.

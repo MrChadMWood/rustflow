@@ -84,7 +84,7 @@ impl KeyedRowContract {
         })
     }
 
-    /// The stock managed JSON return carries ordinary structural JSON values.
+    /// The stock managed JSON return carries structural JSON values.
     pub(crate) fn prepare_json(&self, row: &Value) -> Result<PreparedKeyedRow, Error> {
         self.prepare_with(row, &mut |_| Ok(()), |input| {
             identity::canonical(input, self.value_limits).map(drop)

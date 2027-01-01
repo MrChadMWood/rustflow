@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -31,7 +31,7 @@ bounds; the deadline is cooperative, not hard preemption within those steps.
 Independent review identified SQLite's post-commit progress callback boundary.
 The final admissibility check and response admission now precede an explicit
 commit handoff. After that handoff, metering cannot relabel a durable write as a
-late ordinary budget refusal. Genuine commit/ACK IO uncertainty retains the
+late budget refusal. Genuine commit/ACK IO uncertainty retains the
 existing same-intent receipt path. Pinned-SQLite tests sweep remaining work around
 COMMIT, verify postcommit expiry preserves success, and verify precommit
 interruption rolls back and leaves the connection usable.

@@ -102,7 +102,7 @@ fn postgres_worker_process() {
             let mut gate = String::new();
             std::io::stdin().read_line(&mut gate).unwrap();
             assert_eq!(gate, "return\n");
-            // Real typed ordinary values: None and Some(false) encode as null and false.
+            // Real typed values: None and Some(false) encode as null and false.
             (invocation.task != "b-independent").then_some(false)
         },
         serde_json::to_vec,

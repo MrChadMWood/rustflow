@@ -1,5 +1,5 @@
 //! Candidate views only. Native membership, ancestry and time derivation use
-//! the same readers and shared operation as the legacy context verifier.
+//! the same readers and shared operation as the older context verifier.
 use super::*;
 
 pub(in crate::workspace) fn verify_context(

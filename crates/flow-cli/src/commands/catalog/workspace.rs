@@ -2487,7 +2487,7 @@ pub(super) fn project_window(
 }
 
 /// Read every source, each in its own read-only snapshot, before staging.
-/// Execution-engine and old-route databases mix in one selection.
+/// Execution-engine and PreviewStore databases mix in one selection.
 #[cfg(target_os = "linux")]
 pub(super) fn read_sources(
     dbs: &[OsString],
@@ -2507,7 +2507,7 @@ pub(super) fn read_sources(
             .map_err(|_| Error("CATALOG_SOURCE_FAILED"))?;
         }
         // An execution-engine deployment is read by the shared v2 reader;
-        // any other file by the old-route store's reader.
+        // any other file by the PreviewStore store's reader.
         if let Some(source) = super::engine_source::sqlite(db)? {
             sources.push(source);
             continue;

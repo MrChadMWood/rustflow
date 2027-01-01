@@ -20,7 +20,7 @@ pub(in crate::native_task::trigger) struct ObservationWindow<'a> {
     pub evidence: &'a str,
 }
 
-/// An exact definition from the installed ordinary plan authority, not a
+/// An exact definition from the installed plan authority, not a
 /// callback or a task name resolved against whatever happens to be installed.
 #[derive(Clone, Copy)]
 pub(in crate::native_task::trigger) struct SelectedEvaluator<'a> {

@@ -142,7 +142,7 @@ pub(super) fn archive_scope(c: &Connection, p: &OperationalProfile, cut: i64) ->
     Ok(())
 }
 
-/// Native backups retain this history, unlike ordinary portable archives.
+/// Native backups retain this history, unlike portable archives.
 /// Discover both sides and authenticate every version, including superseded
 /// installations. Return only the selected copied-cut states, never GC roots.
 pub(super) fn backup_states(
@@ -457,7 +457,7 @@ pub(super) fn installed(
     Ok(())
 }
 
-/// A restarted ordinary writer cannot add new roots beneath an interrupted
+/// A restarted writer cannot add new roots beneath an interrupted
 /// deleting intent. Only the explicitly confirmed recovery route can finish it.
 pub(super) fn reject_pending(c: &Connection, p: &OperationalProfile) -> Result<(), Error> {
     if !enabled(c, p)? {

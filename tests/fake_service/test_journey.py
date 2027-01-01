@@ -1,4 +1,4 @@
-"""Native ordinary Python external effects with scratch command transcripts."""
+"""Native Python external effects with scratch command transcripts."""
 import hashlib
 import json
 import os

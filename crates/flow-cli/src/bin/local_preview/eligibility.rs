@@ -28,7 +28,7 @@ use std::io::Read;
 const MAX_POLICY_BYTES: u64 = flow_engine::eligibility::MAX_POLICY_BYTES as u64;
 
 /// Split the SDK's `eligibility` declarations off a submitted plan document.
-/// The rest is the ordinary plan, byte-for-byte when there are none.
+/// The rest is the plan, byte-for-byte when there are none.
 pub(super) fn split_declarations(
     raw: Vec<u8>,
 ) -> Result<(Vec<u8>, BTreeMap<String, TaskPlacement>)> {

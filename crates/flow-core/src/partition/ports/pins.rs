@@ -163,7 +163,7 @@ enum EvidencePin<'a> {
     Missing,
 }
 
-/// Separately versioned asset pins. The ordinary result's output contract
+/// Separately versioned asset pins. The result's output contract
 /// remains in the existing invocation field and is not asset evidence.
 pub struct SubmissionPins<'a> {
     bytes: CanonicalValue,
@@ -326,7 +326,7 @@ impl<'a> SubmissionPins<'a> {
     }
 
     /// Only the input-pin join. The native command still validates the
-    /// definition, ordinary output contract, route and deployment authority.
+    /// definition, output contract, route and deployment authority.
     pub fn verify_invocation_inputs(
         &self,
         namespace: &str,

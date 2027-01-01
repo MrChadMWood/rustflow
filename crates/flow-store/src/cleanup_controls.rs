@@ -192,7 +192,7 @@ fn event(kind: &str, number: usize) -> String {
 }
 
 // Native protocol fixture, not another executor or a claim of real Python work.
-// Receipts below are committed by the ordinary authoritative APIs, not inserted.
+// Receipts below are committed by the authoritative APIs, not inserted.
 fn complete_task(
     store: &mut Store<'_>,
     command: &Value,

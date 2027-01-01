@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -9,7 +9,7 @@
 
 LF-T008's native shared-Run coordinator now accepts builtin required json/v1 and
 file/v1 outputs in its existing finite `all_success`, opaque/noncacheable subset.
-The ordinary authoring path is:
+The authoring path is:
 
 ```python
 from rflow import DAG, ManagedInputFile, TaskContext, task

@@ -1,4 +1,4 @@
-# Native ordinary task worker
+# Native task worker
 
 `flow_runtime::native_worker::run_ordinary` consumes the
 [native command seam](native-task-commands.md). Give it a backend command handle,
@@ -8,7 +8,7 @@ the body only after confirmed admission, outside the claim transaction. No
 admission (including losing a same-task race) runs neither callback. An uncertain
 claim acknowledgement does not authorize dispatch.
 
-A body returning `false` or `None` succeeds just like any other ordinary
+A body returning `false` or `None` succeeds just like any other
 return. The runtime prepares the outcome outside SQL and automatically submits
 `Succeeded` using a commit ID derived from the admitted fence. The encoder must
 prepare nonsecret bytes; only their digest and fenced control metadata enter
@@ -24,9 +24,9 @@ entry leaves such attempts for lease recovery under their submitted loss policie
 Worker error debug output names the failed phase, not the encoder or driver
 payload. Code that explicitly inspects typed causes must handle them as private.
 
-This bounded entry does not replace the legacy driver or provide scheduling,
+This bounded entry does not replace the older driver or provide scheduling,
 renewal, remote/process supervision, artifact publication, worker policy checks, or
-protected external admission. Use it only for eligible, prebound ordinary work.
+protected external admission. Use it only for eligible, prebound work.
 
 ## SQLite process fixture
 
@@ -80,7 +80,7 @@ cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib \
 ```
 
 Without the CLI variable, the native test can run with `-p flow-store --lib`
-alone. This covers one ordinary local managed return and one SQLite process
+alone. This covers one local managed return and one SQLite process
 failure, not a killed stock Python/CLI dispatcher, a wheel install, storage
 power loss, PostgreSQL, or grouped acceptance.
 
@@ -119,7 +119,7 @@ cargo test --offline --locked -j2 -p flow-cli --bin flow-local \
 ```
 
 The stock dedicated Unix-socket scalar route uses these owners through the
-ordinary worker loop. It bounds launch/verification, worker registration,
+worker loop. It bounds launch/verification, worker registration,
 readiness, expiry recovery, predecessor reads, retry, acceptance, readback, and
 final status. Its installed fixture waits beyond a real initial lease,
 withholds idle ReadyForQuery after separate committed renewal and acceptance

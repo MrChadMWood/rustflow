@@ -1,4 +1,4 @@
-//! The ordinary plan's separately configured task, exchange and staging
+//! The plan's separately configured task, exchange and staging
 //! budgets, recorded once beside the plan so source-free inspection and a
 //! restored store see the values the runner enforces. The plan revision
 //! already pins them; this record only makes them readable without source.
@@ -7,7 +7,7 @@ use super::*;
 use flow_model::preview_submission::PreviewBudgets;
 
 impl SqliteTaskStore {
-    /// Record the budgets of the submitted ordinary plan. An exact replay is
+    /// Record the budgets of the submitted plan. An exact replay is
     /// accepted; a different value for the same plan is a conflict.
     pub fn record_local_preview_budgets(
         &mut self,

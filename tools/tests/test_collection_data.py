@@ -376,7 +376,7 @@ producers:
             authoring.consume(authoring.scalar().collect())
         python_definition = graph.definition(authoring.context())
         # Native normalization orders TaskDefs by path. Forward-reference import
-        # and ordinary Python call order need not construct lists in that order.
+        # and plain Python call order need not construct lists in that order.
         for definition in (yaml_definition, python_definition):
             definition["tasks"].sort(key=lambda task: task["path"])
         self.assertEqual(yaml_definition, python_definition)

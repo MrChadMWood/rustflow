@@ -1,4 +1,4 @@
-//! Pure, per-input compatibility for retained ordinary managed object returns.
+//! Pure, per-input compatibility for retained managed object returns.
 //!
 //! Neither a native history lookup nor an attestation verifier. A trusted
 //! caller must read and authenticate the accepted input (including its receipt,
@@ -16,7 +16,7 @@ use crate::{
 /// Projection of *retained* native pins, not the current authoring defaults.
 pub struct RetainedObject<'a> {
     pub producer: &'a str,
-    /// Ordinary source graph revision; for a linked revision, its verified
+    /// Source graph revision; for a linked revision, its verified
     /// parent graph revision, not the target's derived revision.
     pub source_revision: &'a str,
     pub output_contract: &'a str,
@@ -114,7 +114,7 @@ pub fn assess<'a>(
     if retained.artifact.byte_count() > codec.max_bytes {
         return Incompatible(Incompatibility::ArtifactTooLarge);
     }
-    // The accepted ordinary return has no named outputs or checks. Compare
+    // The accepted return has no named outputs or checks. Compare
     // the same canonical envelope used by native acceptance and linked pins.
     let bundle = ResultBundle::new(
         retained.artifact.workspace_id(),

@@ -5,7 +5,7 @@ the `rustflow.read/2` contract described in
 [`docs/formats/read-model-v2.md`](../formats/read-model-v2.md); this page
 remains the design rationale and the view specification. Product requirements
 remain the [initial-release scope](../architecture/initial-release.md)
-and the r3.2 plan (§9 catalog and lineage, §11 static hosting, §14 H). Where
+and the design plan (§9 catalog and lineage, §11 static hosting, §14 H). Where
 the app needs data RustFlow does not record or export today, it renders an
 explicit "not recorded", "not exported" or "not evaluated" state, and the gap
 register (§9) names the feature that supplies it.

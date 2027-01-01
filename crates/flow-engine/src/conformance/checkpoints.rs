@@ -644,7 +644,7 @@ fn cancel_while_waiting<B: Backend>(h: &mut Harness<B>) {
     let successor = admit(&mut e, &worker, &next);
     e.complete(&succeed(&successor, "next")).unwrap();
 
-    // Cancelling during a re-entry is the ordinary rule for a live
+    // Cancelling during a re-entry is the rule for a live
     // dispatch: held for recovery.
     defer(&mut e, &worker, &in_flight, "d-in-flight", b"x");
     h.controls.advance(DELAY + SLACK);

@@ -185,7 +185,7 @@ fn gated_worker_refuses(
     );
 }
 
-/// Ordinary discovery never offers once-only work. Gated discovery is only a
+/// Discovery never offers once-only work. Gated discovery is only a
 /// hint and may list a guard-blocked candidate; `gated_worker_refuses` proves
 /// that the worker's reservation still refuses it before any body runs.
 fn not_discovered(store: &SqliteTaskStore, ids: &[&InvocationId]) {
@@ -654,7 +654,7 @@ fn exclusion_release_does_not_start_a_queued_repeat_and_override_is_separate() {
                     .is_none()
             );
             not_discovered(store, &[&queued_replacement.id, &queued_rerun.id]);
-            // Asset guards remain for ordinary writers, too.
+            // Asset guards remain for writers, too.
             assert!(
                 store
                     .claim(&ordinary.id, worker, LEASE_MS)

@@ -1,4 +1,4 @@
-//! Bounded scheduling policy for an explicitly classified ordinary failure.
+//! Bounded scheduling policy for an explicitly classified failure.
 
 use serde::{Deserialize, Serialize};
 

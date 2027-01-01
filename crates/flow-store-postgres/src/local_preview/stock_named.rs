@@ -401,7 +401,7 @@ fn route_plan(
     deployment: &Deployment,
     id: &InvocationId,
 ) -> Result<Option<Retained>, Error> {
-    // Avoid decoding or fetching ordinary input maps on scalar commands.
+    // Avoid decoding or fetching input maps on scalar commands.
     if id.run != RUN {
         return Ok(None);
     }

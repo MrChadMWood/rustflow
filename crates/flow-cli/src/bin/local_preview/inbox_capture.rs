@@ -207,7 +207,7 @@ fn record_completed(
         }
         // Replay is a passive proof of the original outcome, even when its
         // artifact storage has been disconnected. Check the capture record,
-        // since a successful ordinary receipt alone cannot prove progress.
+        // since a successful receipt alone cannot prove progress.
         let exact = if let Some((_, _, batch)) = &prepared {
             batch.matches_retained(&store, &capture, &commit)?
         } else {

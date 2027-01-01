@@ -583,7 +583,7 @@ impl Rules {
             Err(Error("BACKFILL_SELECTION_MISMATCH"))
         );
         // New read-only connection, fixture-only original sequence selection.
-        // No claim that ordinary Snapshot::open resumes a durable campaign.
+        // No claim that Snapshot::open resumes a durable campaign.
         reopened.cut = original.cut;
         self.verify(
             &reopened,

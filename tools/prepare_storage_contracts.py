@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate explicit LF-T005 candidate inputs from retained, verified evidence."""
+"""Generate explicit storage contract inputs from retained, verified records."""
 import hashlib
 import json
 from pathlib import Path

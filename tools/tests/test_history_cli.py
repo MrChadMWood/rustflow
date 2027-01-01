@@ -1,4 +1,4 @@
-"""LF-T004 actual native-process read outcomes, pagination and negative controls."""
+"""Native-process history read outcomes, pagination and negative controls."""
 import json
 import os
 from pathlib import Path

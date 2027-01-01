@@ -93,7 +93,7 @@ fn reference(body: &Value, p: &OperationalProfile) -> Result<Value, Error> {
     ))
 }
 
-/// Null is an explicit unrelated invocation; missing is not legacy in a
+/// Null is an explicit unrelated invocation; missing does not mean an older record in a
 /// capability-declared history. Exact members use the existing entity index.
 pub(super) fn child_origin(
     c: &Connection,
@@ -211,7 +211,7 @@ pub(super) fn inherited(
     p: &OperationalProfile,
     command: &Value,
 ) -> Result<Option<(Value, Value)>, Error> {
-    // Parent verification already requires exact optional policy equality. Legacy
+    // Parent verification already requires exact optional policy equality. Older
     // children cannot inherit a budget and need no new SOURCE history walk.
     if command["arguments"].get("invocation_policy").is_none() {
         return Ok(None);

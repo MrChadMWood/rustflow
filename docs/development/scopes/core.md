@@ -21,7 +21,7 @@ eligibility API and the shared deployment claim guards.
 
 Authoring can lower to `flow_model::workflow::partitions::ports`: a `TaskOwner`
 is `(definition_id, task_path)`, and a `TaskPort` adds `(direction, name)`. The
-output name `result` is reserved for ordinary results; it cannot be a source of
+output name `result` is reserved for results; it cannot be a source of
 asset evidence. An `AssetSlice` is `(asset_key_id, Option<PartitionSelection>)`.
 `None` denotes **one unpartitioned slice**. Use an empty list for zero slices.
 
@@ -45,11 +45,11 @@ canonical JSON: namespace and decimal cut, sorted native invocation identities
 and port names, and ordered slice arrays. Each mapped input retains its relation
 revision, anchors and both pinned domains, even when empty. `Planned` stores
 the exact producer invocation, not a temporary batch offset; `Accepted` stores
-the exact native commit and materialization ID, not an ordinary result ID.
+the exact native commit and materialization ID, not a result ID.
 `verify_retained` compares bytes with an independently resolved plan. It does
 not decode an `Accepted` assertion into evidence. `bind_inputs` combines the
 plan digest with the invocation ID and the existing input digest; it does not
-overwrite the native ordinary output contract.
+overwrite the native output contract.
 
 `plan_new_submission` is the cut-free preparation path: every nonempty input
 must match an exact output on a producer in the same new batch. It refuses
@@ -86,7 +86,7 @@ admission and registered binding closure in one read transaction, checks the
 producer definition, environment, task and declared output, and derives the
 canonical coordinate and whole-asset write key. Registration must be visible
 at the original admission's registry cut. The registry sequence is not a
-native acceptance cut. Partitioned/TIME writes and the reserved ordinary
+native acceptance cut. Partitioned/TIME writes and the reserved
 `result` port are refused by this adapter.
 
 The workspace proof also requires the exact unmapped, unpartitioned `EXECUTE`
@@ -125,7 +125,7 @@ checks its own CPython language level before executing an import-free module
 of plain scalar functions; decorators, prepared SDK callables, and extra
 dependencies are not supported. Workspace bootstrap dependencies are not
 application imports on this route. The fixture's launch option is not emitted
-by normal commands, and the ordinary worker request rejects this frame. A
+by normal commands, and the worker request rejects this frame. A
 check-only frame validates the declaration and the actual worker's language
 level without executing the module. No executable image digest, host tuple,
 or diagnostic `PreviewEnvironment` is used as compatibility evidence.
@@ -133,12 +133,12 @@ or diagnostic `PreviewEnvironment` is used as compatibility evidence.
 The fixture first obtains the relation, then executes a workspace-admitted
 producer (`20`). The consumer selects `up.other` by the relation's exact
 invocation (not `up.result`) and passes it as `down(payload)` through the
-ordinary worker exchange (`42`). This tests an in-memory named selection, not
+worker exchange (`42`). This tests an in-memory named selection, not
 named acceptance or a workspace-admitted consumer. For the native named
 consumer, use the `named_dependency_exact_argument_and_metadata_only_resume`
 case: bind `consumer.payload` to `producer.right` from the relation's invocation,
 then load that slot from its exact accepted receipt under the retained named
-contract. Neither the producer's ordinary return nor a sibling slot qualifies.
+contract. Neither the producer's return nor a sibling slot qualifies.
 
 The proposed shared consumer relation is
 `(workspace_id, workspace_admission_digest, definition_id, task_path) ↔`
@@ -149,7 +149,7 @@ relation to identify the invocation that owns their accepted output contract;
 planned port consumers additionally join that invocation's exact port and slice
 to its retained native slot and stable write scope. The relation would establish
 neither a materialization nor dispatch authority, and pins no registry
-sequence or acceptance cut. The fixture hands the relation and ordinary result
+sequence or acceptance cut. The fixture hands the relation and result
 to its consumer in memory. Neither store consumes it yet.
 
 Minimum producer-side retention handoff: the workspace already retains the
@@ -165,8 +165,8 @@ minimal verified executable selection (exact source reference, module, callable,
 and portable requirements) with that pin rather than relinking by task name.
 The worker observation is not a durable grant: compare the actual runtime again
 before the body on every attempt. Resume must match the retained origin and not
-fall back to the ordinary selector when absent or mismatched. Keep this route
-outside ordinary claim/resume until native enforcement, completion, and restore
+fall back to the selector when absent or mismatched. Keep this route
+outside claim/resume until native enforcement, completion, and restore
 are composed together. No separate registration or historical cut is needed.
 
 The native owner should key the origin pin by native namespace and exact
@@ -202,7 +202,7 @@ Once that bridge is agreed, the coordinated integration needs to:
    transactions on both stores. A planned edge needs the named invocation's
    accepted slice, not just predecessor success. A missing historical slice
    cannot be silently rebound to a later cut. Preserve these checks on replay
-   and restore and keep ordinary result contracts independent.
+   and restore and keep result contracts independent.
 
 Calendar data can compile a finite relation before planning, but sparse calendar
 membership does not itself prove expected coverage. No submission, claim, or
@@ -396,7 +396,7 @@ There is no existing workspace receipt that can safely be reused unchanged.
 acceptance. A saved workflow plan is also pre-intention and must match the
 plan at intention; `plan_requests` is a closed command envelope, not a
 post-intention evidence record. Repurposing a policy, materialization or
-ordinary `TASK_ADMITTED` receipt would either change what that record proves
+`TASK_ADMITTED` receipt would either change what that record proves
 or require admitting a task to retain a selection that may be blocked.
 The native mapped admission lives in a separate database and cannot atomically
 issue workspace facts.
@@ -440,7 +440,7 @@ workflow intention.
   operand/membership/calendar and evidence closure. A native admission can
   later bind the verified attachment reference to its own deployment and
   operation in its existing transaction; that is not a cross-database atomic
-  write and must not promote an unverified or legacy row to the new route.
+  write and must not promote an unverified or older row to the new route.
 
 The private fixture preparation now derives the selection on the **writer's
 own fenced `IMMEDIATE` transaction** and compares it with an independent
@@ -555,7 +555,7 @@ and its compile approval and retained source bytes. It checks the committed
 Definition, callable and environment against the task and the fixture-chosen
 interpreter selection. It does not import Python or attest worker
 compatibility, load accepted input bytes, or discharge separate control
-predecessors. The ordinary declared output is unchanged and is not input
+predecessors. The declared output is unchanged and is not input
 evidence. This fixture uses controller-synthetic builder/worker observations.
 
 The selected input must bind the exact downstream target as its single
@@ -653,7 +653,7 @@ acceptance receipt distinguish:
   completed by the proposed campaign and it carries no check verdict.
 - **Eligible for selection:** bound scope, no materialization, and an exact
   accepted materialization for the required preceding civil day. Neither
-  ordinary task success nor membership proves this condition. An unresolved
+  task success nor membership proves this condition. An unresolved
   predecessor blocks selection; a boundary seed requirement is not seed
   authority.
 - **Unknown:** no exact coverage binding. A point miss, a sparse mapping, or
@@ -699,9 +699,9 @@ all writers to that sink would have to use the same coordinate convention.
 
 The `428400` UTC-start day has an unproved predecessor and leaves no
 declaration or attempt. It does not stop the `342000` day, whose `259200`
-predecessor is materialized, from acquiring the ordinary native attempt
+predecessor is materialized, from acquiring the native attempt
 fence and write reservation through the existing protected claim. There is
-no ordinary claim bypass. A source substitution and a changed input
+no claim bypass. A source substitution and a changed input
 commitment refuse; reopening the exact native declaration reproduces its
 pins and a second claim cannot create another attempt. Native cancellation
 before claim of the exact declaration (a separate fixture deployment) leaves
@@ -724,12 +724,12 @@ check coverage.
 cargo test --locked --offline -j1 -p flow-store --lib bounded_backfill_ -- --test-threads=1
 ```
 
-#### One original attempt to the ordinary executor
+#### One original attempt to the executor
 
 The opt-in Linux fixture carries the eligible `342000` UTC-start slice to
-one subprocess running the existing ordinary Python task executor
+one subprocess running the existing Python task executor
 (`rflow/_worker/task.py`). It uses the single protected claim above, not an
-ordinary re-submission of `up`. It keeps the same native invocation, fence and
+re-submission of `up`. It keeps the same native invocation, fence and
 asset/UTC-start reservation. The worker context uses the authored `up` path
 and the original run and attempt, and resolves the exact selected TIME-bound
 partition at the retained cut. The predecessor's partition and process are not
@@ -818,7 +818,7 @@ protected work: the existing standalone submit retains the canonical
 required-output contract and no protected operation binding. Neither a
 protected claim nor an attempt to attach the protected binding to that
 declaration succeeds. One standalone attempt, under its original native
-fence, runs the same ordinary executor and proposes verified bytes for the
+fence, runs the same executor and proposes verified bytes for the
 selected port. Native acceptance refuses a crossed binding or coordinate
 from the adjacent slice, a missing artifact, a wrong epoch and digest-only
 success. No receipt or scope release precedes exact acceptance.
@@ -845,7 +845,7 @@ required outputs, original input digest, protected operation and declared
 stable UTC-start write scope in **one** existing native submit transaction.
 A fault at the scope write leaves no invocation to claim. Reopening the valid
 submission retains both pins and the scope before any dispatch; a changed
-operation, ordinary claim and attempts to replace either pin by submitting
+operation, unprotected claim and attempts to replace either pin by submitting
 only the other half are refused. The one protected claim retains its operation
 key on the original attempt and reserves the slice under the original fence.
 
@@ -895,7 +895,7 @@ or native admission changes are introduced by this helper.
 The native write-once journey keeps the versioned selection in the invocation
 input pin and passes the stable scope separately to admission. After a
 membership update moves the same value to a different index, the retained
-guard still blocks both a new once claim and an ordinary scoped claim. A
+guard still blocks both a new once claim and a scoped claim. A
 different value can be admitted independently. This demonstrates the trusted
 binding and native claim boundary, not automatic membership activation.
 

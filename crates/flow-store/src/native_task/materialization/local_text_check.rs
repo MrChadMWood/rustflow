@@ -615,7 +615,7 @@ impl SqliteTaskStore {
     }
 
     /// Verify the exact accepted local subject bytes, evaluate a reviewed text
-    /// equality predicate, and accept its report through the ordinary native
+    /// equality predicate, and accept its report through the native
     /// checked-output fence. `None` means no claim could be taken; a held
     /// attempt is never replaced. Exact accepted replay needs no CAS access.
     /// This native operation requires a standalone store, not a preview graph.

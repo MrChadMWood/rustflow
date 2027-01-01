@@ -328,7 +328,7 @@ pub fn validate(
         &construction["bindings"]["launch_request_digest"],
         &construction["process_receipt"]["request_digest"],
     )?;
-    // This subset captures the ordinary prepared Python builder, not arbitrary
+    // This subset captures the prepared Python builder, not arbitrary
     // future construction protocols. Paths are passive strings, never opened.
     fields(
         &construction["command"],
@@ -771,7 +771,7 @@ fn validate_task(
         charge,
     )?;
     // Proposal admission checks diagnostic shape, not its native source context.
-    // This ordinary single-source subset has already bound every task's
+    // This single-source subset has already bound every task's
     // implementation and required source record to construction.bindings.source_id.
     // Keep application D03 maps opaque; only this known native field is a reference.
     let proposal_fields = &proposal["payload"]["entries"];

@@ -1,4 +1,4 @@
-//! Declared once-only (manual recovery) scopes on the unconfigured ordinary
+//! Declared once-only (manual recovery) scopes on the unconfigured
 //! scalar SQLite route. The declaration reuses the native once guards, write
 //! reservations and recovery holds; it adds no retry or repeat authority.
 use super::{local_preview::*, *};
@@ -13,7 +13,7 @@ mod resolution;
 pub use resolution::{OnceReconcileRequest, OnceReconciliationRecord, REPEAT_RUN, replacement_id};
 pub(super) use resolution::{adopt, prepare_replacement, validate_history};
 
-/// Complete once-only write declarations by ordinary task name.
+/// Complete once-only write declarations by task name.
 pub type PreviewOnceScopes = BTreeMap<String, WriteSet>;
 
 const READY_SQL: &str = "SELECT i.run, i.revision, i.task FROM invocation i
@@ -88,7 +88,7 @@ pub(super) fn validate(
     Ok(())
 }
 
-/// Whether this ordinary database holds a once-only scalar graph.
+/// Whether this database holds a once-only scalar graph.
 pub(super) fn graph(tx: &Connection) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1 AND once_only = 1)",

@@ -64,7 +64,7 @@ pub struct CatalogRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<CatalogObservation>,
     /// Set by the joined publisher from the authenticated profile bytes.
-    /// Omission preserves the retained ordinary request encoding.
+    /// Omission preserves the retained request encoding.
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_capture_profile: Option<String>,
@@ -282,7 +282,7 @@ impl ScopeGuard {
     }
 
     /// Serve the exact ACKed rows from one retained stock pack through the
-    /// ordinary managed generation protocol and, when given, the static reader.
+    /// managed generation protocol and, when given, the static reader.
     pub fn publish_packed_catalog(
         &mut self,
         request: &CatalogRequest,
@@ -360,7 +360,7 @@ impl ScopeGuard {
     }
 
     /// Publish one checked cross-run capture delivery and its same-run
-    /// archive selection under the ordinary managed publication protocol.
+    /// archive selection under the managed publication protocol.
     pub fn publish_capture_catalog(
         &mut self,
         request: &CatalogRequest,

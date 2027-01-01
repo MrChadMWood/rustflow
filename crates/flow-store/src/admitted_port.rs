@@ -176,7 +176,7 @@ impl ConstructedNamedConsumer {
 }
 
 impl Store<'_> {
-    /// Select one direct named input from a committed ordinary construction at
+    /// Select one direct named input from a committed construction at
     /// the requested workspace cut. No asset alias or committed Result is read.
     pub fn read_constructed_named_consumer(
         &self,

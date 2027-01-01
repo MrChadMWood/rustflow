@@ -256,7 +256,7 @@ pub fn derive(
     })
 }
 
-/// Check ordinary named state tasks against an independently derived complete
+/// Check named state tasks against an independently derived complete
 /// plan. The group retains immutable syntax-validated task/input references;
 /// native callers must authenticate that Definition, assignments, registered relation
 /// and TIME roots at the original cut. This proves no producer execution/value.

@@ -1,4 +1,4 @@
-//! Explicit same-consumer history. No operation registry or ordinary GEN memo.
+//! Explicit same-consumer history. No operation registry or GEN memo.
 use super::*;
 
 pub(in crate::workspace) struct ValidatedHistory {

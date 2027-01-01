@@ -1,4 +1,4 @@
-//! Native finite calendar/axis bindings, independent of ordinary invocation meaning.
+//! Native finite calendar/axis bindings, independent of invocation meaning.
 use super::*;
 use flow_model::{
     calendar::PinnedCalendar,
@@ -44,7 +44,7 @@ pub(crate) fn compile(
 
 impl Snapshot<'_> {
     /// Resolve local clock seconds against an explicitly selected registered
-    /// TIME_INSTANTS binding. Never infer a binding for an ordinary invocation.
+    /// TIME_INSTANTS binding. Never infer a binding for an invocation.
     pub fn resolve_time_axis(&self, input: &Value) -> Result<Value, Error> {
         let operation = self.read_operation()?;
         let result = (|| {

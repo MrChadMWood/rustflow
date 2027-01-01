@@ -1,4 +1,4 @@
-//! Operator-approved ordinary runs in one local PostgreSQL database.
+//! Operator-approved runs in one local PostgreSQL database.
 //!
 //! The deployment operator submits, approves and revokes exact plans. A
 //! worker cohort is given a bounded set of `(run, source)` plans; it lowers
@@ -216,7 +216,7 @@ fn open_existing(read_only: bool) -> Result<PostgresTasks> {
     )?)
 }
 
-/// Lower one plan for an approved run: ordinary inline scalar tasks with
+/// Lower one plan for an approved run: inline scalar tasks with
 /// Hold or retry-safe loss and data or control predecessors only.
 fn approved_graph<'a>(plan: &'a Plan, run: &str) -> Result<Graph<'a>> {
     if plan.artifacts

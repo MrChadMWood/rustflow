@@ -1,4 +1,4 @@
-"""Single-host installed fault boundaries for ordinary tasks.
+"""Single-host installed fault boundaries for tasks.
 
 Lanes (select exactly one, optionally with ``--postgres``):
 

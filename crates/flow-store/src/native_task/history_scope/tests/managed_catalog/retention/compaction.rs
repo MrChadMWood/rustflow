@@ -128,7 +128,7 @@ fn guarded_packed_generation_serves_exact_batches_after_switch_replay() {
     let batches: [OutcomeBatch; 2] = load();
     assert!(batches.iter().all(|b| b.events.len() == 2));
 
-    // Publish the ordinary root with both ACKs; lose its response after rename.
+    // Publish the root with both ACKs; lose its response after rename.
     let mut req = request("original", &ids[0], None);
     req.batches.clone_from(&ids);
     let result = f.acquire(&scope).unwrap().catalog(

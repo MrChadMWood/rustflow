@@ -1052,7 +1052,7 @@ impl BuilderOutput {
     ) -> Result<ObservedConstruction, Error> {
         let process = self.observed.commit(store, launch)?;
         // All candidate geometry and semantic pointers have been validated before
-        // this physical phase. Reuse ordinary immutable source capture admission.
+        // this physical phase. Reuse immutable source capture admission.
         for capture in self.module_captures {
             let intent = crate::python::event("command")?;
             let mut prepared = store.prepare_source_capture(&store.stamp(), &intent, capture)?;

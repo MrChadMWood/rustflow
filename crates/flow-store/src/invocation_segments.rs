@@ -292,7 +292,7 @@ impl<'a> Store<'a> {
     }
 
     /// Explicitly recover only quiescent, completed-or-never-admitted work. The
-    /// returned ordinary Store has no authority to retry uncertain prior work.
+    /// returned Store has no authority to retry uncertain prior work.
     pub fn recover_workflow_execution(
         path: &Path,
         profile: &'a OperationalProfile,

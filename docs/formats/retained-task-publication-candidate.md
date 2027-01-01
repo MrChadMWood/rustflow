@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -13,12 +13,12 @@ The original controller atomically retained the **actual validated scalar worker
 proposal and native exit**, then died before completing its admitted task.
 `Store::recover_retained_task_completion` uses the existing native locks/writer to
 publish that exact attempt without Python, another worker, reconstructed values
-or a retry. Ordinary SDK code cannot safely publish the reserved native attempt.
+or a retry. SDK code cannot safely publish the reserved native attempt.
 
 `workflow-retained-task-publication:1` is unshipped and depends on proposal
 retention:1 and closed finalization recovery:1. No migration, activation, second
 scheduler/writer, proposal journal or execution-capable returned Store is added.
-Ordinary same-owner completion guards and legacy grammar remain unchanged.
+Same-owner completion guards and older grammar remain unchanged.
 
 ## Producer versus publication owner
 
@@ -35,7 +35,7 @@ original `producer_owner_generation` and an exact `recovery` reference of kind
 RETAINED_TASK_PUBLICATION:1. Original admission, proposal, process receipt,
 run/attempt/task-segment and invocation deadlines remain immutable.
 
-Ordinary and recovered completion reuse one preparation/transactional writer.
+First and recovered completion reuse one preparation/transactional writer.
 Combined owner, authority, output and completion event/byte costs and response
 are admitted before mutation. Generation/header advancement, actual scalar
 Results/slots, terminal receipt, ADMITTED→TERMINAL local release and projections
@@ -71,11 +71,11 @@ versions and missing dependencies reject at entry. There is no manifest rewrite,
 automatic migration or inference of this authority from an optional declaration.
 
 An old-capability workspace retains generic cold reconciliation: it may acquire
-an ordinary OWNER_ACQUIRED and append/replay the existing scoped observation,
+an OWNER_ACQUIRED and append/replay the existing scoped observation,
 but emits no observer-role fact. Such an acquisition remains ineligible for the
 new publication lane. New-mode derivation and historical reading require the new
 capability, and effects readers reject undeclared scoped owner-role facts instead
-of silently treating them as legacy history. Older binaries supporting both old
+of silently treating them as older history. Older binaries supporting both old
 capabilities reject the new required capability before passive or mutation entry.
 
 Earlier unfenced experimental stores containing these new role/mode records are

@@ -244,7 +244,7 @@ pub fn settings(document: &str) -> std::result::Result<Settings, String> {
 }
 
 /// Plan-time check of a recovery evaluator against the flows of the
-/// desired state: its selector names a declared, ordinary flow (and one of
+/// desired state: its selector names a declared flow (and one of
 /// its tasks), and its settings are valid.
 pub(crate) fn check(
     name: &str,

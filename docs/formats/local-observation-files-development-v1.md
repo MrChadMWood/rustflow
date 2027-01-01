@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -44,7 +44,7 @@ are unique per list, ordered by locator UTF-16 code units. byte_count is a posit
 canonical u64 string; frame_count is `"1"`. Raw entire-file SHA-256 is distinct
 from the D03 seal. Frame ordinal/offset are zero, length is byte_count.
 
-`rflow.observations.publish_completed_event` is ordinary producer-side stdlib
+`rflow.observations.publish_completed_event` is producer-side stdlib
 code. It writes/fsyncs an exclusive private temporary, publishes with a no-clobber
 link/unlink sequence, syncs the directory, then publishes the completed list in
 the same manner. A transient nlink=2 is ineligible. Failures leave producer-owned
@@ -68,12 +68,12 @@ required_facets (empty in this version), and
 `retry_policy=immutable-once-per-scan/1`. Unknown/null/missing/wrong-version typed
 fields refuse. No secret detection or arbitrary-code non-exfiltration is claimed.
 Known credential-bearing inputs are not authorized captures; credentials and
-credential hashes are never registration/provenance. Ordinary credentialed Python
+credential hashes are never registration/provenance. Credentialed Python
 retains its separately required TRUSTED_PYTHON_V1 authorization.
 
 Source registration binds the held root device/inode/mode/owner. The selected
 directory pathname is a runtime input, not a persisted credential or event URI.
-Ordinary read-induced atime is possible; no consumer write-open/chmod/rename/
+Read-induced atime is possible; no consumer write-open/chmod/rename/
 delete/lock/ACK or explicit timestamp modification is performed. Descriptor
 containment and source stability rely on the registered immutable producer;
 recheck plus SQL commit is not a transaction with an external producer or a
@@ -236,10 +236,10 @@ refuses that incomplete scope as `UNSUPPORTED_BACKUP_SCOPE`, without a complete
 seal. A committed physical receipt missing its managed-byte state is corruption,
 not permission to omit an AVAILABLE capture or invent an unavailable fallback.
 
-Observation proof runs after ordinary workflow/saved-plan/validation/source proof
+Observation proof runs after workflow/saved-plan/validation/source proof
 in the same native operation. Backup's opaque processed-byte allowance remains
 separate from that operation's SQL/parser work. ERASED-root verification separates
-the ordinary native phase from the final complete observation proof; neither phase
+the native phase from the final complete observation proof; neither phase
 alone authorizes sealing or deletion. Public deletion preview/confirmation always
 uses the complete root traversal, with saved-plan roots preceding observations.
 
@@ -276,7 +276,7 @@ Native retention controls protect observation roots and report UNAVAILABLE in an
 authenticated test-only DELETING recovery state while physical bytes still exist.
 Resealed negative copies synchronize record IDs, intent request/receipt digests,
 primary facts/projections and key-fact bodies before challenging native source,
-scan, seal, qualified identity and progress relationships. Native trusted ordinary
+scan, seal, qualified identity and progress relationships. Native trusted
 Python receives a private credential grant, publishes harmless lineage and returns
 a useful declared result under TRUSTED_PYTHON_V1. The restrictive neighbor runs the
 task but records FAILED/no committed output; it is not an external-write sandbox.

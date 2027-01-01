@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 mod portable;
 pub use portable::validate as validate_portable;
 
-/// Closed archive subset, applied after ordinary Definition/request validation.
+/// Closed archive subset, applied after Definition/request validation.
 /// This predicate supplies no native store or execution authority.
 pub fn validate_scope(
     command: &Value,

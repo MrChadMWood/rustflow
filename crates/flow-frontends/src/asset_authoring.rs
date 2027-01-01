@@ -230,8 +230,8 @@ pub(crate) fn render(
     let Kind::Map(producers) = &node.kind else {
         return Err(fail(node, "YAML_EXPECTED_MAPPING"));
     };
-    // Named outputs in an ordinary manifest run on the execution engine,
-    // which takes them with every other ordinary producer field, as the
+    // Named outputs in a manifest run on the execution engine,
+    // which takes them with every other producer field, as the
     // Python `@task(outputs=...)` form does. Only such a manifest may
     // select an output other than `result`.
     let stock_named = matches!(projection, Some(Projection::Ordinary(_)))
@@ -538,7 +538,7 @@ pub(crate) fn render(
         if !flow_model::prepared_project::python_module(module)
             || !flow_model::prepared_project::python_module(function)
             || function.contains('.')
-            // Several ordinary producers may name one callable (structural
+            // Several producers may name one callable (structural
             // columns reuse); the named-return form keeps one per function.
             || (ordinary && ((named && function != path) || (!named && module != "tasks")))
         {
@@ -584,7 +584,7 @@ pub(crate) fn render(
             }
         }
         let mut bindings = serde_json::Map::new();
-        // Ordinary input ports: `{asset: KEY, mapping?,
+        // Input ports: `{asset: KEY, mapping?,
         // missing?, from?}`, the YAML form of `ASSET.data(...)`, or a
         // consumer port (`unconsumed: true`). The mapping,
         // policy and source pass through as written; the Python planner
@@ -793,7 +793,7 @@ pub(crate) fn render(
         identifier(&entry.node, &checked_scope.account_scope, false)?;
         identifier(&entry.node, &checked_scope.resource_scope, false)?;
         let mut assets = serde_json::Map::new();
-        // An ordinary producer's `assets` is its recorded key list (below).
+        // A producer's `assets` is its recorded key list (below).
         if let Some(declarations) = properties.get("assets").filter(|_| !ordinary) {
             let Kind::Map(declarations) = &declarations.node.kind else {
                 return Err(fail(&declarations.node, "YAML_EXPECTED_MAPPING"));
@@ -1026,7 +1026,7 @@ pub(crate) fn render(
         }
         lowered.push(producer);
     }
-    // The ordinary allowlists above checked the original clauses, including
+    // The allowlists above checked the original clauses, including
     // empty declarations that the richer manifest may omit when normalized.
     if let Some(Projection::Ordinary(source)) = projection {
         // A managed-object graph may pin joins and cutoffs together; the

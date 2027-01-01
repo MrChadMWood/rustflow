@@ -1,8 +1,8 @@
 # Owner-provisioned daily Python root
 
 This Linux SQLite bridge connects one admitted daily occurrence to the
-ordinary Python task worker. It uses the regular `rflow schedule` profile and
-the same Python environment as ordinary `rflow run`. Schedule inspection and
+Python task worker. It uses the regular `rflow schedule` profile and
+the same Python environment as `rflow run`. Schedule inspection and
 resolution remain read-only.
 
 ## Operating one root
@@ -10,7 +10,7 @@ resolution remain read-only.
 Use an active SQLite workspace with a valid workspace namespace, an
 owner-private handoff directory, and a v1 schedule profile for up to 16
 consecutive civil days (inclusive `first_day` and `last_day`), or up to 64
-for an ordinary monthly day-of-month schedule. The profile's
+for a monthly day-of-month schedule. The profile's
 `task` selects the owner-approved task; add this field to the existing
 [schedule profile](schedule-preparation.md):
 
@@ -21,7 +21,7 @@ for an ordinary monthly day-of-month schedule. The profile's
 }
 ```
 
-Both files must be owner-private regular files. The plan uses the ordinary
+Both files must be owner-private regular files. The plan uses the
 version-1 Python plan format. For one callable with no inputs:
 
 ```json
@@ -30,7 +30,7 @@ version-1 Python plan format. For one callable with no inputs:
 
 Use `{}` as the contents of `inputs.json` for that plan. For a callable with
 scalar keyword inputs, the canonical JSON map names the retained leaf tasks
-used by the ordinary plan's input bindings. The leaf tasks are declarations;
+used by the plan's input bindings. The leaf tasks are declarations;
 the operation executes only the selected callable. Provisioning derives the
 definition, retained-input and output-contract pins; a profile may also
 state these pins explicitly to require equality.
@@ -46,7 +46,7 @@ Provision publishes and registers the exact cut atomically. Wake evaluates
 and admits through the existing handoff without starting Python task code.
 Use the evaluation and request from the original handoff (`schedule resolve`
 can recover them if the wake reply was lost). Launch uses the CLI's current
-ordinary Python interpreter; the profile cannot select an interpreter.
+Python interpreter; the profile cannot select an interpreter.
 The worker runs relative to the private native database directory.
 After launch, a missing reply is a reason to resolve the original identity.
 `resolve-task` reports `accepted` with the exact receipt and scalar (including
@@ -72,11 +72,11 @@ the refused wake may still have retained its evaluation and selection.
 | `DAILY_OPERATOR_ADMISSION_SCHEDULE_MISMATCH` | The retained evaluation does not verify against the supplied schedule. |
 | `DAILY_OPERATOR_ADMISSION_UNCONFIRMED` | A storage, filesystem or store-integrity failure. The admission may have committed. |
 
-An ordinary root whose plan declares once scopes is also checked before
+A root whose plan declares once scopes is also checked before
 admission. `DAILY_TASK_ONCE_SCOPE_HELD` or `DAILY_TASK_ONCE_SCOPE_RETAINED`
 means another invocation holds or retains an overlapping once scope. Nothing
 was admitted and the request stays queued; see
-[once scopes on a scheduled ordinary root](../runbooks/recovery.md#once-scopes-on-a-scheduled-root)
+[once scopes on a scheduled root](../runbooks/recovery.md#once-scopes-on-a-scheduled-root)
 for `skip-task` and `cancel-task`.
 
 A definitive refusal does not authorize a different request, window or
@@ -94,11 +94,11 @@ keeps its own `SCHEDULED_BATCH_ADMISSION_UNCONFIRMED` contract.
 
 Provision the schedule once with its full civil range. Each `wake-once` step
 uses a fresh owner-private profile and an empty mode-0700 `commands_dir`.
-Keep the deployment, trigger, calendar, range, and ordinary plan and input
+Keep the deployment, trigger, calendar, range, and plan and input
 pins the same. Specify an observation cut in `wake.observed_utc` and the
 number of civil days to examine in `wake.page_days` (1–64). Use
 `wake.after_revision: 0` and an `evaluation_limit` at least as large as the
-registered range: up to 64 for an ordinary monthly schedule and up to 16
+registered range: up to 64 for a monthly schedule and up to 16
 for other cadences. A monthly profile uses `{"kind":"monthly","day":31}`
 under `cadence` to schedule the 31st only in months that have one. Off-cadence
 days settle without a request; a shorter month never rolls into the next.
@@ -135,7 +135,7 @@ under its own name; do not repoint an earlier profile to a later directory.
   root has an accepted outcome or is definitively cancelled before
   dispatch, a fresh wake may admit the oldest queued occurrence; it cannot
   pass an earlier request. Different registered triggers have independent
-  slots. `False` and `None` are successful ordinary returns.
+  slots. `False` and `None` are successful returns.
 - If no new day is due, use a fresh manual step with
   `expected_cursor_revision` omitted and an observation cut at or after the
   last accepted cut. It can drain already-accepted requests without
@@ -148,7 +148,7 @@ under its own name; do not repoint an earlier profile to a later directory.
   step uses a fresh handoff. Replaying a used handoff does not enqueue a
   substitute or rerun a body.
 - `rflow schedule skip-task PROFILE EVALUATION_ID REQUEST_KEY --reason "…"`
-  permanently skips one retained queued occurrence of the profile's ordinary
+  permanently skips one retained queued occurrence of the profile's
   root. Use the original evaluation and logical request key from `inspect-day`
   or a waiting wake. The reason is retained verbatim (1–1024 UTF-8 bytes,
   nonblank, without control characters). `inspect-day` reports `kind: skipped`,
@@ -165,7 +165,7 @@ under its own name; do not repoint an earlier profile to a later directory.
 ### Inspect the pending queue
 
 `rflow schedule pending PROFILE [--limit 16] [--after NEXT]` lists queued
-ordinary daily requests from already accepted evaluations, in evaluation
+daily requests from already accepted evaluations, in evaluation
 revision and request order. Each `occurrences` entry contains `evaluation_id`,
 `request_key`, and `day` (civil epoch day). These are the original selectors for
 `inspect-day` and `skip-task`. Admitted and explicitly skipped requests, civil
@@ -193,11 +193,11 @@ cross-host scheduling, and automatic release of held tasks are outside this rout
 
 ## Checked handoff
 
-1. The trusted provisioner prepares an ordinary plan with the existing plan
+1. The trusted provisioner prepares a plan with the existing plan
    parser and static declaration verifier, selects one callable, and supplies
-   its retained inputs. The `CatalogTaskCut` pins the ordinary plan digest
+   its retained inputs. The `CatalogTaskCut` pins the plan digest
    (including the exact Python source and keyword bindings), the domain-tagged
-   digest of the canonical retained scalar map, and the ordinary inline-scalar
+   digest of the canonical retained scalar map, and the inline-scalar
    output contract. Neither preparation nor registration supplies native
    claim authority.
 2. The launch owner re-prepares those same bytes from trusted retention. It
@@ -205,17 +205,17 @@ cross-host scheduling, and automatic release of held tasks are outside this rout
    schedule. The bridge compares the full cut and expected root, then asks
    `OccurrenceCommand::resolve_admission` to check active incarnation,
    retained evaluation and request, and the exact singleton native plan. The
-   namespace must also be a valid workspace ID for an ordinary result. A
+   namespace must also be a valid workspace ID for a result. A
    missing admission does not become a submission. Neither a ready-list entry,
    a run-shaped ID nor printed operator output can replace the check.
 3. The bridge claims only the original `InvocationId` using a registered
    native worker incarnation. It checks the acknowledged fence, exact
-   invocation and empty native predecessor list before ordinary input binding
+   invocation and empty native predecessor list before input binding
    and child dispatch. The worker sees the pinned values under the authored
    keyword names; it does not run the upstream declarations. The prepared
    acceptance envelope retains the original commit, bundle and attempt fence
    separately from dispatch. Acceptance uses the schedule deployment's
-   workspace, not the ordinary preview's reserved workspace. `False` is a
+   workspace, not the preview's reserved workspace. `False` is a
    successful value.
 
 The route supports one selected task with at most two scalar keyword inputs
@@ -223,14 +223,14 @@ from owner-retained, nonsecret values for leaf producer names, or no inputs.
 The values are synthetic provisioned data, not evidence of a prior accepted
 task or artifact. It refuses graph features such as control edges, retries,
 deadline overrides, worker routes, artifacts, assets, and repair source.
-It uses the ordinary child process and bounded local lease. This subset
+It uses the child process and bounded local lease. This subset
 does not exercise lease renewal, a distinct task UID, or shared-host launch.
 
 No call here creates a second logical run or requeues this root. An unknown
 claim or body exchange does not lead to fallback execution. The native
 hold-on-loss policy still applies; an unconfirmed completion is not authority
 to start the body again. The trusted owner controls the profile, retained
-files, workspace, and ordinary Python environment. This route does not
+files, workspace, and Python environment. This route does not
 discover clocks or run a background scheduler.
 
 ## Focused verification
@@ -246,7 +246,7 @@ cargo test --locked --offline -j 1 -p flow-cli --bin flow-local \
 The fixture stages the checkout's SDK without pip. It opens the native store
 again after admission, refuses changed source, retained values and output
 contract, an unrelated queued invocation, a crossed evaluation, and another
-incarnation with the same admitted ID. It then observes one ordinary body
+incarnation with the same admitted ID. It then observes one body
 entry, a `False` receipt on epoch one, no second claim after acceptance, and
 the same logical run and receipt by looking up the prepared commit on
 read-only reopen. This is a bounded slice of R32-E, not timer or installed
@@ -269,13 +269,13 @@ killed claim's lease runs. After the lease expires, the relaunch is refused with
 `DAILY_TASK_ONCE_SCOPE_HELD` and nothing runs the body again. It also checks that another
 schedule's backfill is refused for the held day while its other day proceeds,
 and that reconciliation and release without repeat work. See
-[once scopes on a scheduled ordinary root](../runbooks/recovery.md#once-scopes-on-a-scheduled-root).
+[once scopes on a scheduled root](../runbooks/recovery.md#once-scopes-on-a-scheduled-root).
 
-## Installed timer and ordinary root
+## Installed timer and its root
 
 `wheel_installed_timer_launches_original_daily_root_once` uses the existing
 one-shot Linux timer with the wheel's `rflow.schedule_timer` and
-`rflow schedule wake-once`. The owner never starts an ordinary worker.
+`rflow schedule wake-once`. The owner never starts a worker.
 The test provisioner designates the original UTC tick, computes its expected
 evaluation independently of the wake reply, and pins the binding before the
 notification. A separately invoked `rflow schedule launch-task` claims only
@@ -286,7 +286,7 @@ occurrence command to resolve the same native admission under the active
 incarnation; the prepared code, canonical inputs and output contract must
 match the schedule cut before any worker registration or body entry. Missing
 admission, mismatched inputs, a crossed evaluation, stale incarnation and a
-different output contract refuse. Launch uses the ordinary worker and epoch-one
+different output contract refuse. Launch uses the worker and epoch-one
 fence, with native hold-on-loss and no submission, retry or recovery sweep.
 `resolve-task` reads acceptance by the original invocation, and returns the exact
 receipt and scalar from the accepted commit or `inconclusive`. It does not
@@ -362,7 +362,7 @@ deadline.
 `resolve-empty` does not open the source or claim. It joins the receipt selected
 by the original invocation to the pinned source revision, window and exact
 capture outcome digest, and checks the original deployment, epoch and attempt
-commit. An ordinary receipt, even on the exact raw catalog root, is not capture.
+commit. A receipt, even on the exact raw catalog root, is not capture.
 The raw cut still lacks a store-level scalar prohibition against a separate
 trusted native writer; the fixture's dispatch and resolver enforce the
 disjoint contracts, not a new shared writer policy. A missing receipt is
@@ -438,12 +438,12 @@ evidence only.
 
 `installed_batch_handoff::wheel_retains_exact_reserved_batch_occurrence_without_admitting_it`
 exercises the **reserved** native batch definition and input-pin format below,
-not an ordinary cut that merely resembles a batch. The fixture binds the
+not a cut that merely resembles a batch. The fixture binds the
 deployment incarnation and original run/task to a genuine sealed one-row
 observation, its initial source checkpoint, whole-asset output contract and
 exact verified CAS object. The installed timer durably retains the evaluation
 and exact selected occurrence, then returns `DAILY_OPERATOR_ADMISSION_CONFLICT`.
-The ordinary native admission entry refuses this same occurrence with
+The native admission entry refuses this same occurrence with
 `Conflict`; standalone batch submission refuses the reserved run ID. After
 source and CAS removal, fresh installed resolution still reports retained
 evaluation and inconclusive admission, with the original request pending.
@@ -459,12 +459,12 @@ predecessor, source/window/schema, exact output proposal and write declaration
 to that occurrence in the native admission transaction. Deployment and
 declaration must match before claim; launch must recheck the real observation
 and artifact against the pins; resolution must recover the same original
-receipt without reopening source or CAS, claiming again or using the ordinary
+receipt without reopening source or CAS, claiming again or using the
 resolver as a substitute. Neither a private file alone nor these tests grant
 that authority. The wheel does not expose the native unit-test provisioner.
 
 `installed_batch_handoff::wheel_scheduled_batch_requires_native_admission_binding`
-is the separate raw-cut control. It uses one wheel-timer-admitted ordinary
+is the separate raw-cut control. It uses one wheel-timer-admitted
 catalog root for a sealed `(0, 1]` `sample-orders-v1`
 snapshot with one order. Before admission the trusted test fixture binds the
 original run/task, initial source checkpoint, snapshot, schema, window and
@@ -485,7 +485,7 @@ remaining raw-root behavior: after its reply is discarded and the source and
 CAS removed, the original scalar receipt is recovered on passive reopen, with
 one task and attempt and no capture evidence.
 
-The wheel's ordinary `admit_occurrence` route retains opaque digests, not
+The wheel's `admit_occurrence` route retains opaque digests, not
 `required_outputs`, declared writes or `capture_contract`. `submit_capture_batch`
 installs those for a standalone invocation but refuses a reserved trigger-run
 ID (`Invalid`). Using it on a second run or attaching rows after admission
@@ -496,7 +496,7 @@ admission prerequisite; it is not available to the wheel's command. The
 separate provisioner does not use or change this raw-root path.
 
 With the verified wheel and environment above, run the matching-wheel
-prerequisite and the independent existing ordinary native acceptance regression:
+prerequisite and the independent existing native acceptance regression:
 
 ```sh
 cargo test --locked --offline -j 1 -p flow-cli --test schedule_operator \
@@ -510,7 +510,7 @@ cargo test --locked --offline -j 1 -p flow-cli --test local_capture_inbox \
   -- --exact --test-threads=1
 ```
 
-The ordinary regression checks real accepted local batch bytes, source
+The regression checks real accepted local batch bytes, source
 progress, an exact original receipt after reopen, and stale/changed-evidence
 refusals for the native route with a trusted pre-claim binding. Its receipt is
 not evidence for the scheduled root. Neither test activates stock dispatch or
@@ -551,7 +551,7 @@ cargo test --locked --offline -j1 -p flow-store --lib \
 ```
 
 The unit test alone grants no installed authority. Stock schedule resolution
-and restore do not interpret this private binding as ordinary scalar history.
+and restore do not interpret this private binding as scalar history.
 The matching-wheel scalar and completed-empty handoffs keep their separate scope.
 
 ## Separately installed private typed batch provisioner
@@ -721,7 +721,7 @@ profile for both writes and resolution. Sensor evaluation/recipe issuance
 still needs independent, authenticated owner authority bound to that same
 deployment and exact source cut; schedule ownership and a selection digest
 do not grant it. Keep format 77 and stock attachment separately checked. Do not
-copy accepted rows, relabel a database, or attach a legacy receipt to the
+copy accepted rows, relabel a database, or attach an older receipt to the
 fresh store; prove a new capture through the installed producer in the same
 store the sensor will read. Destination authority is separate.
 

@@ -3,12 +3,12 @@ changed no admission decision.
 
 `local_legacy_request_rules.py` is the frozen base-commit Python copy of the
 route matrix. For every request of a corpus (plan sources x run/resume and
-resume-linked options) this test records the legacy verdict and the exact
+resume-linked options) this test records the frozen copy's verdict (`legacy`) and the exact
 request the current SDK builds (arguments, authoring flags, plan frame) in
 `fixtures/plan_request_corpus.json`. The always-on half checks that the file
 is current; the flow-cli test
 `sdk_request_corpus_keeps_every_admission_decision` reads it and proves, for
-every entry, that the native table refuses it exactly when the legacy SDK or
+every entry, that the native table refuses it exactly when the frozen SDK copy or
 the old engine would have:
 
     legacy refused  =>  some native row fires
@@ -199,7 +199,7 @@ class PlanRequestRules(unittest.TestCase):
 
     def test_built_engine_refuses_exactly_the_legacy_refusals(self):
         engine = local_engine()
-        # Every row, including those that now guard only the frozen old routes.
+        # Every row, including those that now guard only the frozen PreviewStore routes.
         rules = subprocess.run(
             [engine, "plan", "rules", "--tsv", "--all"], capture_output=True, check=True,
         )
@@ -223,7 +223,7 @@ class PlanRequestRules(unittest.TestCase):
             with self.subTest(source=entry["source"], args=entry["args"]):
                 if entry["legacy"] == "refused" and not codes:
                     # A run or resume of a plan without legacy facets goes to
-                    # the execution engine, which withdrew the old routes'
+                    # the execution engine, which withdrew the PreviewStore routes'
                     # pins as each stage moved its facets.
                     self.assertTrue(self.engine_route(engine, entry), "a legacy refusal is now admitted")
                 if request_rows:

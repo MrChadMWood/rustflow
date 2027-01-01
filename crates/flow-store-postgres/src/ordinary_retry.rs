@@ -1,4 +1,4 @@
-//! One explicit ordinary failure can spend the preview's immutable retry budget.
+//! One explicit failure can spend the preview's immutable retry budget.
 
 use super::*;
 use flow_store::native_task::local_preview::{
@@ -7,7 +7,7 @@ use flow_store::native_task::local_preview::{
 };
 
 impl PostgresTasks {
-    /// Pin an ordinary preview invocation, its predecessor set, and its optional
+    /// Pin a preview invocation, its predecessor set, and its optional
     /// one-retry policy atomically. No later submit can change any of those pins.
     /// An extended budget or backoff requires the fresh complete-plan route.
     pub fn submit_preview_retry(

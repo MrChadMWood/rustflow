@@ -1,4 +1,4 @@
-//! Explicit operator trust in ordinary Python results, separate from code trust.
+//! Explicit operator trust in Python results, separate from code trust.
 use crate::Error;
 use serde_json::Value;
 

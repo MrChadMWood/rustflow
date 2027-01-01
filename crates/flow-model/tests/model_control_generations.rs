@@ -545,7 +545,7 @@ fn scope() -> Value {
 fn with_logical_view(p: &OperationalProfile) -> Fixture {
     let mut f = Fixture::new(3, p);
     f.bridge(0, 1, false, p);
-    // Template t0 reaches ordinary p1, then a view/alias/read into ordinary p2.
+    // Template t0 reaches p1, then a view/alias/read into p2.
     // Its mandatory physical prerequisite is explicit, not silently omitted.
     f.definition["payload"]["assets"] = json!([{"key":key("managed"),"scope":scope(),"task_path":"p1","output_name":"result","producer_name":"p1"}]);
     let view = json!({"key":key("view"),"scope":scope(),"inputs":[key("managed")],"expression":"ordinary SDK view"});

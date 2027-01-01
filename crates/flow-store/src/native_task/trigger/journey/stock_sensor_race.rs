@@ -1,4 +1,4 @@
-//! R32-P09 on the stock SQLite format: two fenced ordinary evaluators that
+//! R32-P09 on the stock SQLite format: two fenced evaluators that
 //! read one cursor revision race their complete acceptance (cursor, catalog
 //! cut, request intent and receipt) on separate connections.
 

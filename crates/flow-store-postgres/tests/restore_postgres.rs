@@ -546,7 +546,7 @@ fn stage_verify_and_activate_dump() {
         )
         .unwrap();
 
-    // Cross-row corruption passes the ordinary schema constraints, but cannot
+    // Cross-row corruption passes the schema constraints, but cannot
     // activate. Then repair only the test corruption, not restore metadata.
     admin
         .batch_execute("UPDATE flow_native_v1.invocation SET epoch = 3 WHERE task = 'retry'")

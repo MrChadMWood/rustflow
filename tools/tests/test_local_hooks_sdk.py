@@ -1,4 +1,4 @@
-"""Cheap checks of the public ordinary hook declarations and report boundary."""
+"""Cheap checks of the public hook declarations and report boundary."""
 
 import json
 from pathlib import Path

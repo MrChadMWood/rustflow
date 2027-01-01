@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent Python wire identities for synthetic LF-T006 conformance vectors."""
+"""Independent Python wire identities for synthetic worker conformance vectors."""
 import hashlib
 import json
 from pathlib import Path

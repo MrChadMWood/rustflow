@@ -238,7 +238,7 @@ fn bounded_pages_advance_across_unmet_predecessors_and_isolate_routes() {
     assert_page(page.clone(), &[], 1, Some(&first.id));
     let page = store.ready_gated_once(page.next.as_ref(), 1).unwrap();
     assert_page(page.clone(), &[], 1, Some(&second.id));
-    // Neither the capture recipe, ordinary work, nor ungated once work may
+    // Neither the capture recipe, unprotected work, nor ungated once work may
     // consume a slot on this stream between b and z.
     let page = store.ready_gated_once(page.next.as_ref(), 1).unwrap();
     assert_page(page.clone(), &[&last.id], 1, Some(&last.id));

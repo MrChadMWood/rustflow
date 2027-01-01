@@ -405,15 +405,15 @@ fn recovery_journey(action_label: &str, non_start: bool, journey: Journey<'_>) {
     ] {
         assert_miss(&db, &wrong);
     }
-    // Recording and reading the audit neither release the hold nor give an
-    // ordinary reservation permission to start.
+    // Recording and reading the audit neither release the hold nor give a
+    // reservation permission to start.
     assert_eq!(store.inspect_hold(&original).unwrap(), Some(hold));
     assert_eq!(store.lookup_hold_release(&original).unwrap(), None);
     assert_eq!(
         store.lookup_dispatch_gate_seal(&original).unwrap(),
         seal_before
     );
-    // The resource carries no once guard; an ordinary claim on it exercises
+    // The resource carries no once guard; a claim on it exercises
     // the live write exclusion independently of the asset's durable guard.
     let overlap = invocation_id("resource-overlap", "rev", "task");
     let resource = WriteSet::new(key(SPACE), &[WriteScope::Resource(key("export"))]).unwrap();

@@ -16,8 +16,8 @@
 //! Each attempt is still one fresh interpreter (one child process), started
 //! with [`worker_args`]: it sees the worker's environment unchanged
 //! (`PYTHONPATH`, other `PYTHON*` variables and the user site included). The
-//! child imports the module the ordinary way and calls the task's function,
-//! so module-level constants, helpers, classes and imports are ordinary
+//! child imports the module the way and calls the task's function,
+//! so module-level constants, helpers, classes and imports are plain
 //! Python. Values travel as files of a private per-attempt directory
 //! (`0700`, removed afterwards): the worker writes each accepted input's
 //! bytes, the child decodes them with the codec their `output` row records
@@ -124,7 +124,7 @@ const WORKER_MODULE: &str = "rflow._engine_worker";
 /// interpreter's own site-packages when it is installed there, so the
 /// worker module matches the installed package even when the environment
 /// puts another `rflow` earlier on the path; otherwise it is imported the
-/// ordinary way. `sys.path` is left as the environment configured it, and a
+/// way. `sys.path` is left as the environment configured it, and a
 /// task importing `rflow` gets the already loaded package.
 const WORKER_BOOTSTRAP: &str = "\
 import importlib.machinery, importlib.util, runpy, site, sys
@@ -143,7 +143,7 @@ runpy.run_module(module, run_name='__main__', alter_sys=True)
 /// The interpreter arguments that run `module` (an `rflow` worker module)
 /// as `__main__`, followed by the module's own arguments.
 ///
-/// The child is an ordinary interpreter: no isolated mode, no ignored
+/// The child is an interpreter: no isolated mode, no ignored
 /// environment, user site enabled. `-P` only keeps the current directory
 /// off the front of `sys.path`, so a file there cannot stand in for the
 /// worker's own modules; `PYTHONPATH` entries stay on the path.

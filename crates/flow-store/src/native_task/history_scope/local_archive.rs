@@ -21,7 +21,7 @@ impl LocalHistoryArchive {
             return Err(CommandError::Format);
         }
         let guard = Self(DestinationLock::acquire(path, enroll)?);
-        // Exclude both other enrollments and ordinary HistoryArchive writers.
+        // Exclude both other enrollments and other HistoryArchive writers.
         // Drop releases it; unlocking a description that did not get it is a
         // no-op, so a refused acquire releases nothing another holder owns.
         guard.0.dir.try_lock().map_err(io_error)?;
