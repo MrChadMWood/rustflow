@@ -904,7 +904,7 @@ def main():
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing wheel outside this checkout")
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-elig-", dir="/tmp/opencode") as temp:
+        with tempfile.TemporaryDirectory(prefix="rf-elig-") as temp:
             journey(Path(temp).resolve(), wheel)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL installed shared deployment eligibility: {error}", file=sys.stderr)

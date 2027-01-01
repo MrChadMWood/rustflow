@@ -21,7 +21,7 @@ pg_image='postgres@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c
 minio_image='minio/minio@sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1'
 docker image inspect --format 'cached image {{.Id}} {{json .RepoDigests}}' "$pg_image" "$minio_image"
 secret() { openssl rand -hex 16; }
-scratch=$(mktemp -d /tmp/opencode/ordered-s3-services.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ordered-s3-services.XXXXXX")
 network=
 pg=
 s3=

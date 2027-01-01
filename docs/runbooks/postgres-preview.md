@@ -98,8 +98,8 @@ another run, provision another empty dedicated database.
 To verify this control-join route against a composed wheel:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/control_all_done.py "$wheel" --postgres --image postgres:16.4
-TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_object_schedule.py "$wheel" --postgres --image postgres:16.4
+python3 -B tests/installed/control_all_done.py "$wheel" --postgres --image postgres:16.4
+python3 -B tests/installed/ordinary_object_schedule.py "$wheel" --postgres --image postgres:16.4
 ```
 
 [Authored checkpoint deferral](resume-details.md#resume-an-authored-checkpoint)

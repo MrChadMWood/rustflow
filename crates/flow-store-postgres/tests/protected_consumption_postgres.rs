@@ -65,13 +65,7 @@ fn gated_runtime_requires_fresh_postgres_acknowledgement() {
     let readers = BTreeMap::from([(schema, blob_digest(b"reader"))]);
     let policy = blob_digest(b"policy");
     let exact = store.materializations("capture-accepted").unwrap();
-    let parent = std::path::Path::new("/tmp/opencode");
-    let root = if parent.is_dir() {
-        parent.to_owned()
-    } else {
-        std::env::temp_dir()
-    }
-    .join(format!("rf-gated-pg-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rf-gated-pg-{}", std::process::id()));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&root)

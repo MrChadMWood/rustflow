@@ -318,7 +318,7 @@ def run_live(plan):
     if binary is None:
         raise ValueError("local Docker CLI required")
     docker = [str(Path(binary).resolve()), "--host=unix:///var/run/docker.sock"]
-    root = Path(tempfile.mkdtemp(prefix="rf-recovery-reserve-", dir="/tmp/opencode"))
+    root = Path(tempfile.mkdtemp(prefix="rf-recovery-reserve-"))
     cidfile, start = container_commands(plan, docker, root)
     cid = None
 

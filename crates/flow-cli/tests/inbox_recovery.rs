@@ -168,14 +168,7 @@ fn held_resolution_journey(python: Option<&std::ffi::OsStr>) {
     const RECORD: &str = "record-held-resolution";
     const UNKNOWN: &str = "HELD_RESOLUTION_UNKNOWN_CHECK_HISTORY";
     const LEASE: u32 = 60_000;
-    let parent = Path::new("/tmp/opencode");
-    let parent = if parent.is_dir() {
-        parent.to_owned()
-    } else {
-        std::env::temp_dir()
-    }
-    .canonicalize()
-    .unwrap();
+    let parent = std::env::temp_dir().canonicalize().unwrap();
     let scratch = parent.join(format!(
         "rf-held-{}-{}",
         std::process::id(),
@@ -577,14 +570,7 @@ fn python_sdk_records_exact_eligibility_without_releasing_exclusion() {
 fn journey(drop_reply: bool, python: Option<&std::ffi::OsStr>, stop: Option<StopCase>) {
     const NS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
     const LEASE: u32 = 60_000;
-    let parent = Path::new("/tmp/opencode");
-    let parent = if parent.is_dir() {
-        parent.to_owned()
-    } else {
-        std::env::temp_dir()
-    }
-    .canonicalize()
-    .unwrap();
+    let parent = std::env::temp_dir().canonicalize().unwrap();
     let scratch = parent.join(format!(
         "rf-inbox-cli-{}-{drop_reply}-{}-{stop:?}",
         std::process::id(),

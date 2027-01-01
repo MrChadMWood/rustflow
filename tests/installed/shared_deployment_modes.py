@@ -278,7 +278,7 @@ def main():
     if options.rounds < 1:
         parser.error("--rounds must be at least 1")
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-modes-", dir="/tmp/opencode") as temp:
+        with tempfile.TemporaryDirectory(prefix="rf-modes-") as temp:
             report = journey(Path(temp).resolve(), wheel, options.rounds, options.fallback_ms)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL installed shared deployment modes: {error}", file=sys.stderr)

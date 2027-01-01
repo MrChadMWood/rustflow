@@ -113,7 +113,7 @@ class RetainedProviderConsumer(unittest.TestCase):
     def test_enrolled_producer_to_public_passive_replay(self):
         deps = Path(os.environ["NATIVE_PROVIDER_FIXTURE_DEPS"]).resolve(strict=True)
         raw = fixture.PAYLOAD.read_bytes()
-        with TemporaryDirectory(prefix="m501-offline-", dir="/tmp/opencode") as name:
+        with TemporaryDirectory(prefix="m501-offline-") as name:
             scratch = Path(name)
             fixture.stage_inputs(scratch, deps, raw)
             retained_journey(scratch, raw)

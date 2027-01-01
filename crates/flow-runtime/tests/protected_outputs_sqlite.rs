@@ -21,12 +21,7 @@ use flow_store::{
     native_artifacts::LocalArtifacts,
     native_task::{CommandError, SqliteTaskStore},
 };
-use std::{
-    fs,
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
-    time::Instant,
-};
+use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Instant};
 
 const WS: &str = "workspace:r128:0123456789abcdef0123456789abcdef";
 const LEASE_MS: u32 = 60_000;
@@ -35,14 +30,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let parent = Path::new("/tmp/opencode");
-        let parent = if parent.is_dir() {
-            parent.to_path_buf()
-        } else {
-            std::env::temp_dir()
-        }
-        .canonicalize()
-        .unwrap();
+        let parent = std::env::temp_dir().canonicalize().unwrap();
         for nonce in 0.. {
             let root = parent.join(format!(
                 "rustflow-protected-outputs-{}-{nonce}",

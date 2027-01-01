@@ -245,7 +245,7 @@ def main():
     if shutil.which("bwrap") is None:
         parser.error("bubblewrap (bwrap) is required for the node sandboxes")
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-iso-", dir="/tmp/opencode") as temp:
+        with tempfile.TemporaryDirectory(prefix="rf-iso-") as temp:
             journey(Path(temp).resolve(), wheel)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL installed isolated deployment nodes: {error}", file=sys.stderr)

@@ -555,7 +555,7 @@ exports the original batch, empty and consumer invocation receipts separately;
 its `capture pending` reads the two destination scopes independently.
 
 ```sh
-export RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE="$(mktemp -d /tmp/opencode/sealed-json-stopped.XXXXXX)"
+export RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE="$(mktemp -d "${TMPDIR:-/tmp}/sealed-json-stopped.XXXXXX")"
 export RUSTFLOW_TEST_INSTALLED_CATALOG_FLOW=/absolute/private/venv/bin/rflow
 export RUSTFLOW_TEST_INSTALLED_LOCAL_ENGINE=/absolute/private/venv/lib/python3.14/site-packages/rflow/_bin/flow-local
 cargo test --offline --locked -j1 -p flow-cli --test local_capture_inbox -- \
@@ -2000,7 +2000,7 @@ M5 task.
   or cross-run selectors without creating files or changing a published
   generation. Chromium reads exact verdicts and Unknown controls over HTTP
   with no database, CAS, or RustFlow process.
-- `CARGO_TARGET_DIR=/tmp/opencode/m504-static-catalog-target cargo test --offline --locked -j 2 -p flow-inspect catalog::tests`
+- `CARGO_TARGET_DIR="${TMPDIR:-/tmp}/static-catalog-target" cargo test --offline --locked -j 2 -p flow-inspect catalog::tests`
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/prepared/chromium python3 -B web/catalog/browser_test.py`
   (prepared Playwright). Uses Python's unmodified static request handler under
   a subpath and starts no RustFlow process. Exercises keyboard navigation and

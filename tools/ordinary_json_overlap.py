@@ -179,9 +179,8 @@ def collect(wheel, manifest, parent):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
-    require(parent.is_relative_to("/tmp/opencode") and parent != Path("/tmp/opencode")
-            and not parent.is_relative_to(ROOT) and not wheel.is_relative_to(ROOT),
-            "use private scratch under /tmp/opencode and a wheel outside the checkout")
+    require(not parent.is_relative_to(ROOT) and not wheel.is_relative_to(ROOT),
+            "use a private scratch directory and a wheel outside the checkout")
     info = parent.stat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o077 == 0,
             "scratch parent must be owned and private")
@@ -286,7 +285,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--wheel", required=True, type=Path)
     parser.add_argument("--manifest", required=True, type=Path)
-    parser.add_argument("--temp-parent", required=True, type=Path, help="private scratch under /tmp/opencode")
+    parser.add_argument("--temp-parent", required=True, type=Path, help="private scratch directory outside the checkout")
     args = parser.parse_args()
     try:
         result = collect(args.wheel.resolve(), args.manifest.resolve(), args.temp_parent.resolve())

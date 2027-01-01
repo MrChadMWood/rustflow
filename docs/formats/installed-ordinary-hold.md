@@ -18,7 +18,7 @@ finality or permission to start the work in a new store.
 From the product root on Linux, using CPython compatible with the wheel:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_hold.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_hold.py /absolute/path/to/preview.whl
 ```
 
 The check installs the wheel offline into a fresh venv outside the checkout.
@@ -35,7 +35,7 @@ empty WAL sidecar).
 With the G2 PostgreSQL preview wheel and a cached PostgreSQL 16 Docker image:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_hold.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/ordinary_hold.py /absolute/path/to/preview.whl --postgres
 ```
 
 This variant uses the disposable server helper from the installed PostgreSQL

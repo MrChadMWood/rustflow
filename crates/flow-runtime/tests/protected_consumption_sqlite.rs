@@ -1969,14 +1969,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> (Self, SqliteTaskStore) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let parent = PathBuf::from("/tmp/opencode");
-        let parent = if parent.is_dir() {
-            parent
-        } else {
-            std::env::temp_dir()
-        }
-        .canonicalize()
-        .unwrap();
+        let parent = std::env::temp_dir().canonicalize().unwrap();
         let root = loop {
             let candidate = parent.join(format!(
                 "rustflow-protected-dispatch-{}-{}",

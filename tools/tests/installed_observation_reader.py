@@ -524,7 +524,7 @@ def main():
     args = parser.parse_args()
     try:
         source, deps, raw = checked_inputs()
-        with TemporaryDirectory(prefix="m501-installed-", dir="/tmp/opencode") as name:
+        with TemporaryDirectory(prefix="m501-installed-") as name:
             scratch = Path(name)
             digests = stage_inputs(scratch, deps, raw)
             sys.path.insert(0, str(scratch / "deps"))

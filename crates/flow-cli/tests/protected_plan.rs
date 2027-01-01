@@ -26,12 +26,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let preferred = Path::new("/tmp/opencode");
-        let parent = if preferred.is_dir() {
-            preferred.to_owned()
-        } else {
-            std::env::temp_dir()
-        };
+        let parent = std::env::temp_dir();
         for nonce in 0.. {
             let dir = parent.join(format!("rustflow-cli-plan-{}-{nonce}", std::process::id()));
             match fs::DirBuilder::new().mode(0o700).create(&dir) {
