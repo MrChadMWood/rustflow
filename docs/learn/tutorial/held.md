@@ -102,8 +102,8 @@ rflow resume orders.py --db run.sqlite --run-id tuesday
 {"run": "tuesday", "state": "succeeded", "counts": {"succeeded": 5}}
 ```
 
-The first line is the recorded decision and the second is the run: it is
-, and `sent.log` still has one line. The report was not sent
+The first line is the recorded decision and the second is the run, which has
+succeeded. `sent.log` still has one line. The report was not sent
 twice.
 
 ## What happened
