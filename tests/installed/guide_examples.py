@@ -1,8 +1,8 @@
 """Run the guides' documented commands against an exact installed wheel.
 
 The sibling of `tutorial_examples.py` for the Guides tab. The `compare` and
-`why` journeys extract the single-file `orders.py` that `docs/compare.md` (its
-RustFlow tab) and `docs/get-started/why.md` show inline, require it to equal
+`why` journeys extract the single-file `orders.py` that `docs/about/compare.md` (its
+RustFlow tab) and `docs/learn/why.md` show inline, require it to equal
 the first tutorial's file, and run it with `python orders.py` and the `rflow`
 command their prose names. A fresh venv installs only the wheel. The workflow files come from `examples/guides/`,
 which the guides include, and every command this journey runs as a reader
@@ -34,24 +34,24 @@ from tutorial_examples import install, page_blocks, page_files, require
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples/guides"
-GUIDES = ROOT / "docs/runbooks"
-COMPARE = ROOT / "docs/compare.md"
-WHY = ROOT / "docs/get-started/why.md"
+GUIDES = ROOT / "docs/guides"
+COMPARE = ROOT / "docs/about/compare.md"
+WHY = ROOT / "docs/learn/why.md"
 FIRST_WORKFLOW = ROOT / "examples/tutorials/first-workflow"
 # Documented commands this journey does not run, by page, with the reason.
 EXPECTED_UNRUN = {
-    "retry.md": {},
-    "cancel.md": {
+    "run/retry.md": {},
+    "run/cancel.md": {
         line: "the project-target forms run in the engine_run_context journey"
         for line in (
             "rflow cancel transform --run-id orders-2026-12-25 --target prod",
             "rflow cancel --run-id orders-2026-12-25 --target prod    # the whole run",
         )
     },
-    "held-task.md": {},
-    "resume.md": {},
-    "control-dag.md": {},
-    "asset-roles.md": {
+    "run/held-task.md": {},
+    "run/resume.md": {},
+    "author/order.md": {},
+    "data/asset-roles.md": {
         line: "the earlier sections' fixtures run in the structural_columns journey"
         for line in (
             "rflow run tasks.py --db run.sqlite --run-id nightly",
@@ -62,7 +62,7 @@ EXPECTED_UNRUN = {
             "python -m http.server --bind 127.0.0.1 --directory catalog 8000",
         )
     },
-    "rerun.md": {},
+    "run/rerun.md": {},
 }
 # Lines of a shell block that set a value the reader copies from a previous
 # answer. The journey checks the name and sets the value it read.
@@ -311,8 +311,8 @@ def never_started(row):
 
 
 def retry(root, env):
-    page = Guide("retry.md", env)
-    shown_success, shown_waiting = json_blocks("retry.md")
+    page = Guide("run/retry.md", env)
+    shown_success, shown_waiting = json_blocks("run/retry.md")
 
     # The reader makes `ready` while the retry waits. A slowed machine may
     # touch it only once the retry is due; the retry may then run first and
@@ -355,7 +355,7 @@ def retry(root, env):
     retried_without_ready(work, env, value["tasks"]["finish"])
 
     call = 'rflow.local.run("dag.py", db="run.sqlite")'
-    documents("retry.md", call)
+    documents("run/retry.md", call)
     work = new_dir(root, "retry-python")
     copy("retry", work, "dag.py")
     python(work, env, f"""
@@ -410,7 +410,7 @@ def retry(root, env):
         verified_late("retry-stopped", "the runner ran the retry before it stopped")
 
     # Three doubling retries, then a final failure.
-    documents("retry.md", '@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})')
+    documents("run/retry.md", '@task(retry={"delay_ms": 250, "max_retries": 3, "backoff": "exponential"})')
     work = new_dir(root, "retry-multi")
     (work / "dag.py").write_text(textwrap.dedent("""\
         from rflow.local import RetryTask, task
@@ -429,7 +429,7 @@ def retry(root, env):
     # Deadlines: a future cutoff runs; a past cutoff never starts; a running
     # body is stopped at the cutoff; a cutoff that passes with no runner is
     # recorded by the next resume.
-    documents("retry.md", "@task(deadline_at_ms=1_800_000_000_000)")
+    documents("run/retry.md", "@task(deadline_at_ms=1_800_000_000_000)")
     # A slowed machine may claim `slow` only after its cutoff, which then
     # fails it as it fails `late`: the attempt count records which occurred.
     work = new_dir(root, "retry-deadline")
@@ -502,8 +502,8 @@ def retry(root, env):
 
 
 def cancel(root, env):
-    page = Guide("cancel.md", env)
-    shown_task, shown_run = json_blocks("cancel.md")
+    page = Guide("run/cancel.md", env)
+    shown_task, shown_run = json_blocks("run/cancel.md")
 
     work = new_dir(root, "cancel")
     copy("cancel", work, "dag.py")
@@ -521,7 +521,7 @@ def cancel(root, env):
     again = json.loads(flow(work, env, "cancel", "transform", "--db", "run.sqlite").stdout)
     require(again == answer, f"repeat cancel: {again}")
     call = 'rflow.local.cancel("transform", db="run.sqlite")'
-    documents("cancel.md", call)
+    documents("run/cancel.md", call)
     require(json.loads(python(work, env, f"import json, rflow.local; print(json.dumps({call}))"))
             == answer, "Python cancel")
     unknown = json.loads(flow(work, env, "cancel", "nosuch", "--db", "run.sqlite", code=1).stdout)
@@ -552,7 +552,7 @@ def cancel(root, env):
     require(again == answer, f"repeat run cancel: {again}")
 
     call = 'rflow.local.cancel_run(db="run.sqlite")'
-    documents("cancel.md", call)
+    documents("run/cancel.md", call)
     work = new_dir(root, "cancel-run-python")
     copy("cancel", work, "dag.py")
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--slots", "0")
@@ -599,8 +599,8 @@ def kill_runner(work, env, started):
 
 
 def held_task(root, env):
-    page = Guide("held-task.md", env)
-    shown_report, shown_list = json_blocks("held-task.md")
+    page = Guide("run/held-task.md", env)
+    shown_report, shown_list = json_blocks("run/held-task.md")
 
     # The runner is killed while load runs.
     work = new_dir(root, "held")
@@ -676,13 +676,13 @@ def held_task(root, env):
             and value["tasks"]["report"]["state"] == "upstream_failed", f"{value}")
 
     # loss_policy="retry_safe": the next resume runs the lost task again.
-    documents("held-task.md", RETRY_SAFE)
+    documents("run/held-task.md", RETRY_SAFE)
     safe = new_dir(root, "held-retry-safe")
     (safe / "dag.py").write_text(held_source(RETRY_SAFE))
     kill_runner(safe, env, lambda: (safe / "load-started").exists())
 
     # once=: three runs, each held, each resolved with a different command.
-    documents("held-task.md", ONCE)
+    documents("run/held-task.md", ONCE)
     once = held_source(f'@task(\n    inputs={{"value": "extract"}},\n    {ONCE}\n)')
     dirs = {}
     for name in ("reconcile", "repeat", "release"):
@@ -775,7 +775,7 @@ def continued(work, env, code, value):
 
 
 def resume(root, env):
-    page = Guide("resume.md", env)
+    page = Guide("run/resume.md", env)
     work = new_dir(root, "resume")
     copy("resume", work, "dag.py")
     page.run(work, "rflow run dag.py --db run.sqlite --max-attempts 1", code=1)
@@ -811,7 +811,7 @@ def resume(root, env):
     require(report(idle.stdout) == third, f"resume chose {idle.stdout}")
 
     call = 'rflow.local.resume("dag.py", db="run.sqlite")'
-    documents("resume.md", call)
+    documents("run/resume.md", call)
     work = new_dir(root, "resume-python")
     copy("resume", work, "dag.py")
     flow(work, env, "run", "dag.py", "--db", "run.sqlite", "--max-attempts", "1", code=1)
@@ -922,13 +922,13 @@ def resume(root, env):
 
 
 def control_dag(root, env):
-    page = Guide("control-dag.md", env)
+    page = Guide("author/order.md", env)
     work = new_dir(root, "control-dag")
     copy("control-dag", work, "dag.py", "follow_up.py", "resource.py")
     page.run(work, "rflow list dag.py")
     json.loads(page.run(work, "rflow plan dag.py"))
     for call in ('rflow.local.list_tasks("dag.py")', 'rflow.local.plan("dag.py")'):
-        documents("control-dag.md", call)
+        documents("author/order.md", call)
         python(work, env, f"import rflow.local; {call}")
     value = report(page.run(work, "rflow run dag.py --db run.sqlite --workers 2"))
     require(value["tasks"]["finish"]["value"] == 42, f"{value}")
@@ -960,8 +960,8 @@ def control_dag(root, env):
 
 
 def rerun(root, env):
-    page = Guide("rerun.md", env)
-    (shown,) = json_blocks("rerun.md")
+    page = Guide("run/rerun.md", env)
+    (shown,) = json_blocks("run/rerun.md")
     work = new_dir(root, "rerun")
     copy("rerun", work, "dag.py")
     value = report(page.run(work, "rflow run dag.py --db run.sqlite --run-id first", code=1))
@@ -1057,7 +1057,7 @@ def rerun(root, env):
 def asset_roles(root, env):
     """One function bound to two assets, in Python and in YAML: each binding
     is its own task, and a role change of one asset reruns only its task."""
-    page = Guide("asset-roles.md", env)
+    page = Guide("data/asset-roles.md", env)
     values = {"customer_keys": 1, "product_keys": 2, "report": 3}
 
     def actions(stdout):

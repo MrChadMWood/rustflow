@@ -5,7 +5,7 @@ that map to exact column names. A task parameter bound to the asset receives
 an `AssetView` of those roles and may state which roles it uses for what. This
 page records the first two phases: declare, check and deliver roles, and
 reuse one function for several tasks (`task.bind`). The user guide is
-[Declare asset roles](../runbooks/asset-roles.md).
+[Declare asset roles](../guides/data/asset-roles.md).
 
 A third phase (declared column lineage, OpenLineage export, schema checks) is
 not part of these phases, and the case numbers SC09 to SC11 are not used.
@@ -44,7 +44,7 @@ the implementation file's annotations without importing it.
 ## Descriptive fields
 
 A declaration may also carry an optional `description`, `owners` and `tags`
-(R32-G07; [Describe an asset](../runbooks/asset-roles.md#describe-an-asset)).
+(R32-G07; [Describe an asset](../guides/data/asset-roles.md#describe-an-asset)).
 They live beside the roles in the plan's `structure.assets` entry, are omitted
 from the stored document when not declared (so a plan without them keeps its
 revision) and are not task inputs: they never change a task's definition
@@ -53,7 +53,7 @@ as declared ([read model](../formats/read-model-v2.md#declared-asset-fields)).
 
 A declaration may also name the asset's physical dataset, `dataset:
 {namespace, name}` ([Name the physical
-dataset](../runbooks/asset-roles.md#name-the-physical-dataset)): the
+dataset](../guides/data/asset-roles.md#name-the-physical-dataset)): the
 OpenLineage identity of the bucket and key, table or path the task writes,
 which the task code does not otherwise state. It is stored like the
 descriptive fields, so declaring or changing it is a new plan revision without

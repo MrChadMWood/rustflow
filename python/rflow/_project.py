@@ -9,7 +9,7 @@ with their implementation module like `rflow plan --yaml`.
 Every setting resolves to an effective value with an ``origin``
 (``explicit``, ``default`` or ``derived``) and a ``source`` (``FILE:LINE``,
 relative to the project root, or ``builtin``). The documented defaults table
-is :data:`SETTINGS`; ``docs/formats/project-file.md`` is tested against it.
+is :data:`SETTINGS`; ``docs/reference/project-file.md`` is tested against it.
 Settings are stored and shown only: later work enforces them.
 
 Secrets are references (``{env: NAME}``, ``{file: PATH}``). A URL holding a
@@ -17,7 +17,7 @@ password and a literal ``password`` value are refused, and ``show`` and
 ``flows`` read no environment variable or secret file.
 
 `rflow project plan|apply|status` compare the project with a target's
-deployment and apply it (``docs/formats/project-plan.md``). Only they open a
+deployment and apply it (``docs/reference/project-plan.md``). Only they open a
 backend: the target's backend becomes a temporary owner-private profile,
 and a ``{env: NAME}`` password is written only to a temporary 0600 file
 beside it. The plan document never holds a target's backend, a password or
@@ -85,7 +85,7 @@ _RETENTION_CLASSES = {
 # Settings with a fixed path: (path, kind, default, description). The kind
 # names the accepted values; a default of None is shown as null, and
 # "derived" is computed from other settings. This is the documented defaults
-# table: docs/formats/project-file.md must list exactly these rows.
+# table: docs/reference/project-file.md must list exactly these rows.
 SETTINGS = (
     ("flow-paths", "paths", ["flows"], "directories searched for flows"),
     ("config-paths", "paths", ["config"], "directories of YAML fragments and typed flow configuration"),

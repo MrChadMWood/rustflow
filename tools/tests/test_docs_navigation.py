@@ -22,14 +22,14 @@ class Navigation(unittest.TestCase):
         nav = public_docs.site_nav(reference)
         self.assertEqual(
             [entry[0] for entry in nav],
-            ["Home", "Get started", "Guides", "Reference", "Project"],
+            ["Home", "Learn", "Guides", "Concepts", "Reference", "About"],
         )
         self.assertEqual(nav[0], ("Home", "index.md"))
         self.assertEqual(dict(nav)["Reference"][0], reference[0])
 
     def test_unplaced_public_page_is_refused(self):
         sections = dict(public_docs.NAV_SECTIONS)
-        sections["Project"] = sections["Project"][1:]
+        sections["About"] = sections["About"][1:]
         with unittest.mock.patch.object(public_docs, "NAV_SECTIONS", sections):
             with self.assertRaisesRegex(ValueError, "exactly once"):
                 public_docs.site_nav([])
@@ -52,7 +52,7 @@ class Navigation(unittest.TestCase):
     def test_guides_open_with_a_plain_paragraph(self):
         # Each guide starts with prose, not a command or a link list, and the
         # opening paragraph stays short.
-        for page in public_docs.NAV_SECTIONS["Guides"]:
+        for page in public_docs.section_pages("Guides"):
             with self.subTest(page=page):
                 text = (public_docs.ROOT / "docs" / page).read_text(encoding="utf-8")
                 opening = text.split("\n\n")[1]

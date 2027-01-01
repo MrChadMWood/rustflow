@@ -165,7 +165,7 @@ rules, shared deployments):
 | Budget | Bounds | Default | On the execution engine |
 | --- | --- | --- | --- |
 | `task_ms` | 1,000–86,400,000 | none | Each attempt of every task: past it the worker stops the task process and the attempt **fails** with `failure_class` `timeout`. Other work continues, dependents of the task do not run (an `all_done` join does), the command exits 1, and the timeout is not retried by a `retry` policy |
-| `exchange_ms` | 1,000–60,000 | none | The claim lease that the worker of `rflow run`, `rflow resume` or `rflow rerun --parent` requests: seven exchanges, renewed by the worker loop as any lease. A body whose lease could not be renewed by its end is stopped and its attempt goes to its [loss policy](held-task.md) |
+| `exchange_ms` | 1,000–60,000 | none | The claim lease that the worker of `rflow run`, `rflow resume` or `rflow rerun --parent` requests: seven exchanges, renewed by the worker loop as any lease. A body whose lease could not be renewed by its end is stopped and its attempt goes to its [loss policy](../guides/run/held-task.md) |
 | `staging_ms` | 10 to six exchanges | none | No separate bound: input staging and output publication run inside the attempt, under its lease |
 
 `task_ms` is persisted with each invocation and shown as `attempt_timeout_ms`

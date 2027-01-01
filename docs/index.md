@@ -66,32 +66,32 @@ machine with SQLite, without running a separate orchestration service.
 
 | Step | Page |
 | --- | --- |
-| Decide whether it fits | [Why RustFlow](get-started/why.md) |
-| See it beside Dagster, Prefect and Airflow | [Compare with other tools](compare.md) |
-| Build and install the wheel | [Install](get-started/install.md) |
-| Learn the words | [Concepts](get-started/concepts.md) |
-| Run, stop and continue a workflow | [Run and continue your first workflow](tutorials/first-workflow.md) |
-| Fetch public data and write a CSV | [Download World Bank data and write a CSV](tutorials/world-bank-etl.md) |
-| Declare a pipeline and its assets in YAML | [Build an asset pipeline in YAML](tutorials/yaml-assets.md) |
+| Decide whether it fits | [Why RustFlow](learn/why.md) |
+| See it beside Dagster, Prefect and Airflow | [Compare with other tools](about/compare.md) |
+| Build and install the wheel | [Install](learn/install.md) |
+| Learn the words | [Concepts](concepts/index.md) |
+| Run, stop and continue a workflow | [Run and continue your first workflow](learn/tutorial/first-flow.md) |
+| Fetch public data and write a CSV | [Download World Bank data and write a CSV](learn/examples/world-bank-etl.md) |
+| Declare a pipeline and its assets in YAML | [Build an asset pipeline in YAML](learn/examples/yaml-assets.md) |
 
 ## Do a specific task
 
 | I want to… | Guide |
 | --- | --- |
-| Connect tasks and pass Python objects between them | [Write Python tasks](runbooks/local-python-tasks.md) |
-| Declare the workflow in YAML | [Author a DAG in YAML](runbooks/yaml-dag.md) |
-| Give tasks the column names of a table | [Declare asset roles](runbooks/asset-roles.md) |
-| Make a task wait for another, or run after a failure | [Control task order](runbooks/control-dag.md) |
-| Finish a run that stopped partway | [Resume a run](runbooks/resume.md) |
-| Try a task again after a temporary failure | [Retry failed tasks](runbooks/retry.md) |
-| Decide what to do with a task whose outcome is unknown | [Resolve a held task](runbooks/held-task.md) |
-| Run some tasks again after fixing a problem | [Rerun selected tasks](runbooks/rerun.md) |
-| Stop a task or a whole run | [Cancel work](runbooks/cancel.md) |
-| Run tasks on several machines with PostgreSQL | [Run workers on a shared deployment](runbooks/shared-deployments.md) |
-| Keep flows and their settings in one project | [Lay out a project](runbooks/projects.md) |
-| Run a project's flows on a schedule | [Run flows on a schedule](runbooks/schedules.md) |
-| Start runs when new upstream data appears | [Sensors](runbooks/shared-deployments.md#sensors) |
-| Run a flow over a range of past dates or keys | [Backfill a flow on a deployment](runbooks/schedules.md#backfill-a-flow-on-a-deployment) |
+| Connect tasks and pass Python objects between them | [Write Python tasks](guides/author/tasks.md) |
+| Declare the workflow in YAML | [Author a DAG in YAML](guides/author/yaml.md) |
+| Give tasks the column names of a table | [Declare asset roles](guides/data/asset-roles.md) |
+| Make a task wait for another, or run after a failure | [Control task order](guides/author/order.md) |
+| Finish a run that stopped partway | [Resume a run](guides/run/resume.md) |
+| Try a task again after a temporary failure | [Retry failed tasks](guides/run/retry.md) |
+| Decide what to do with a task whose outcome is unknown | [Resolve a held task](guides/run/held-task.md) |
+| Run some tasks again after fixing a problem | [Rerun selected tasks](guides/run/rerun.md) |
+| Stop a task or a whole run | [Cancel work](guides/run/cancel.md) |
+| Run tasks on several machines with PostgreSQL | [Run workers on a shared deployment](guides/deploy/shared-deployment.md) |
+| Keep flows and their settings in one project | [Lay out a project](guides/automate/projects.md) |
+| Run a project's flows on a schedule | [Run flows on a schedule](guides/automate/schedules.md) |
+| Start runs when new upstream data appears | [Sensors](guides/deploy/shared-deployment.md#sensors) |
+| Run a flow over a range of past dates or keys | [Backfill a flow on a deployment](guides/automate/schedules.md#backfill-a-flow-on-a-deployment) |
 
 ## Reference
 
@@ -99,8 +99,8 @@ machine with SQLite, without running a separate orchestration service.
   [Python SDK](reference/python-sdk.md), [limits](reference/limits.md),
   [diagnostics](reference/diagnostics.md) and
   [runtime errors](reference/runtime-errors.md)
-- [Project file](formats/project-file.md)
-- [Project plan file](formats/project-plan.md)
+- [Project file](reference/project-file.md)
+- [Project plan file](reference/project-plan.md)
 - [Glossary](reference/glossary.md)
 
 ## Project

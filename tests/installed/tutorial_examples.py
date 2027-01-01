@@ -36,7 +36,7 @@ from read_model import Export  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().with_name("fixtures")
 EXAMPLES = ROOT / "examples/tutorials"
-TUTORIALS = ROOT / "docs/tutorials"
+TUTORIALS = ROOT / "docs/learn"
 RECORDED = FIXTURES / "world-bank-usa-population-2020-2023.json"
 API_HOST = "https://api.worldbank.org"
 API_PATH = "/v2/country/USA/indicator/SP.POP.TOTL"
@@ -45,12 +45,12 @@ API_QUERY = "date=2020:2023&format=json&per_page=4"
 # no wheel and installs the supplied one into its own venv (`install`), as the
 # Install page describes.
 EXPECTED_UNRUN = {
-    "first-workflow.md": {
+    "tutorial/first-flow.md": {
         'work=$(mktemp -d "$HOME/rustflow-orders.XXXXXX")': "the harness creates the directory",
         'cd "$work"': "the harness runs in the work directory",
     },
-    "world-bank-etl.md": {},
-    "yaml-assets.md": {
+    "examples/world-bank-etl.md": {},
+    "examples/yaml-assets.md": {
         'work=$(mktemp -d "$HOME/rustflow-sales.XXXXXX")': "the harness creates the directory",
         'cd "$work"': "the harness runs in the work directory",
         "python -m http.server --bind 127.0.0.1 --directory catalog 8000":
@@ -164,9 +164,9 @@ def install(root, wheel, env):
 
 
 def first_workflow(work, env):
-    page = Tutorial("first-workflow.md", work, env)
+    page = Tutorial("tutorial/first-flow.md", work, env)
     require(page.run("rflow --version").startswith("RustFlow "), "rflow --version")
-    files = page_files(TUTORIALS / "first-workflow.md")
+    files = page_files(TUTORIALS / "tutorial/first-flow.md")
     require(set(files) == {"orders.csv", "orders.py"}, f"first-workflow.md files: {sorted(files)}")
     for name, text in files.items():
         example = EXAMPLES / "first-workflow" / name
@@ -220,7 +220,7 @@ class Recorded(BaseHTTPRequestHandler):
 
 
 def world_bank(work, env, host):
-    page = Tutorial("world-bank-etl.md", work, env)
+    page = Tutorial("examples/world-bank-etl.md", work, env)
     source = (EXAMPLES / "world-bank-etl/population.py").read_text(encoding="utf-8")
     require(source.count(API_HOST) == 1, "population.py must name the API host once")
     require(
@@ -270,7 +270,7 @@ def world_bank(work, env, host):
 
 
 def yaml_assets(work, env):
-    page = Tutorial("yaml-assets.md", work, env)
+    page = Tutorial("examples/yaml-assets.md", work, env)
     require(page.run("rflow --version").startswith("RustFlow "), "rflow --version")
     for name in ("sales.csv", "tasks.py", "pipeline.yaml", "snapshot.yaml"):
         shutil.copyfile(EXAMPLES / "yaml-assets" / name, work / name)

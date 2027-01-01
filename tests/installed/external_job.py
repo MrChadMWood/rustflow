@@ -42,7 +42,7 @@ Each wait blocks on a FIFO or a process, never on a time.
 The one-second lease of the killed commands can end before a dispatch's
 body reaches its first hook, when a store commit takes longer than that (a
 busy host). Such a dispatch starts no body and logs nothing: its worker
-releases it as never started (``docs/runbooks/shared-deployments.md``) and
+releases it as never started (``docs/guides/deploy/shared-deployment.md``) and
 the task runs again under the next attempt. Its attempt number is then
 missing from the log; the order of the logged steps is what each case checks.
 """

@@ -9,7 +9,7 @@ Python flows and one YAML flow and checks, with `rflow project show` and
 2. `show --json` twice gives identical bytes;
 3. removing an explicit key that equals its default changes only that
    setting's `origin` (to `default`) and `source` (to `builtin`);
-4. every row of the defaults table in `docs/formats/project-file.md` appears
+4. every row of the defaults table in `docs/reference/project-file.md` appears
    in the output of a project file with only `version` and `name`;
 5. every task shows `loss_policy`, `queue`, `trigger_rule`, `retry`,
    `deadline_at_ms` and `attempt_timeout_ms`, with the task's file and line
@@ -33,7 +33,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-FORMAT_PAGE = ROOT / "docs" / "formats" / "project-file.md"
+FORMAT_PAGE = ROOT / "docs" / "reference" / "project-file.md"
 SECRET_VALUE = "s3cr3t-value-never-printed"
 TASK_FIELDS = ("loss_policy", "queue", "trigger_rule", "retry", "deadline_at_ms", "attempt_timeout_ms")
 

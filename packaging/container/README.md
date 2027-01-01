@@ -67,5 +67,5 @@ with `--offline`, so Cargo uses only those fetched dependencies. Docker caches
 the toolchain stage, so a rebuild of a new commit downloads only the Cargo
 dependencies.
 
-Install the result as described in [install](../../docs/get-started/install.md),
+Install the result as described in [install](../../docs/learn/install.md),
 pointing `--find-links` at `wheels/release`.

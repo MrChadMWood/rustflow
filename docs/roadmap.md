@@ -29,7 +29,7 @@ ships when it works end to end in the installed package.
   and a static catalog that works with RustFlow stopped. The catalog's web UI
   is the opt-in `rflow-ui` distribution, installed with `rflow[ui]` or
   `rflow[all]`; without it an export writes its data only. See
-  [choose what to install](get-started/choose-what-to-install.md).
+  [choose what to install](learn/choose-what-to-install.md).
 - CPython 3.11, 3.12, 3.13 and 3.14 on x86-64 and ARM64 (aarch64) Linux with
   glibc 2.28 or newer. The ARM64 build is checked under emulation, not yet on
   ARM64 hardware.
@@ -68,7 +68,7 @@ refused today.
 
 - A comparison with other orchestrators that includes measurements, taken on
   the final engine with a published, repeatable method. The current
-  [comparison](compare.md) shows code only.
+  [comparison](about/compare.md) shows code only.
 
 ## Not planned
 

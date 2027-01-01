@@ -944,7 +944,7 @@ bounded step and completes it. Nothing runs while no worker runs.
 - **Kinds without a step.** Every kind of `MaintenanceKind::ALL` has a job row; a kind
   whose `implemented()` is false is never due in `MaintenanceStatus::claimable`, never
   picked and never claimed, and its epoch stays 0.
-- **`retention.runs`** (`src/retention.rs`, operator guide `docs/runbooks/retention.md`)
+- **`retention.runs`** (`src/retention.rs`, operator guide `docs/guides/deploy/retention.md`)
   is claimable only while the applied `retention_policy/runs` has an explicit rule or an
   `expiring` tombstone exists. A step under the exclusive deployment lock either deletes
   at most `batch` rows of one expiring run in `RunTable` order (and, when they all fit,
@@ -967,7 +967,7 @@ bounded step and completes it. Nothing runs while no worker runs.
   `retention_policy/plans` has an explicit rule, the job continues after its run pages
   with a plan phase (cursor `plans/…`) that deletes revisions only removed runs used.
 - **`retention.automation`** (`src/automation/retention.rs`, operator guide
-  `docs/runbooks/retention.md`) is claimable only while the applied
+  `docs/guides/deploy/retention.md`) is claimable only while the applied
   `retention_policy/automation` has an explicit rule (`evaluations.keep-last`,
   `requests.keep-for`). Each step, under the exclusive lock, pages automations by name
   (JSON cursor) and removes at most `batch` rows: evaluations beyond the newest
@@ -985,7 +985,7 @@ bounded step and completes it. Nothing runs while no worker runs.
   resubmit of run `AUTOMATION:KEY` for a tick at or before the cursor is refused with
   `RUN_EXPIRED` (`spent`, checked in `submit_linked`), so a removed tick cannot run again.
 - **`retention.values`, `artifacts.sweep`** (`src/values.rs`, operator guide
-  `docs/runbooks/retention.md`). Value retention expires values of finished runs under the
+  `docs/guides/deploy/retention.md`). Value retention expires values of finished runs under the
   exclusive lock (`ExpireOutput` plus an open `expired` guard-8 record carrying the policy
   generation); `values::asset_kept` keeps the value of an asset's current
   materialization (reason `asset`), lets a superseded one follow the value rules, and
@@ -1014,7 +1014,7 @@ lowered `PlanSpec`, the routing policy and settings resources, each a list of va
 origin and source) with what the deployment applied, and applies the result.
 
 - **Plan** (`plan_project`, one read, no writes) produces the canonical
-  `rflow.project-plan/1` document (`docs/formats/project-plan.md`): an action per flow
+  `rflow.project-plan/1` document (`docs/reference/project-plan.md`): an action per flow
   and resource (`create`, `update`, `none`), every value, `before`/`after` for changed
   values, the base (incarnation, project generation, policy generation, state digest),
   the bodies of changed flows and policy, and `plan_digest`. Digests cover values, not

@@ -198,7 +198,7 @@ class Site(SiteFixture):
             self.assertIn(f'id="{anchor}"', runtime)
         self.assertIn('href="runtime-errors.html"', diagnostics)
         tutorial = unescape(
-            re.sub(r"<[^>]+>", "", (site / "tutorials/first-workflow.html").read_text())
+            re.sub(r"<[^>]+>", "", (site / "learn/tutorial/first-flow.html").read_text())
         )
         self.assertIn("def paid_total(orders):", tutorial)
         self.assertNotIn("--8<--", tutorial)
@@ -308,7 +308,7 @@ class Generated(SiteFixture):
             public_docs.limits_reference(self.root)
 
     def test_snippets_only_from_examples(self):
-        tutorial = self.root / "docs/tutorials/first-workflow.md"
+        tutorial = self.root / "docs/learn/tutorial/first-flow.md"
         with tutorial.open("a") as file:
             file.write('\n```text\n--8<-- "todo.md"\n```\n')
         with self.assertRaisesRegex(ValueError, "snippets come only from examples/"):

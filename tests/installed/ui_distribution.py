@@ -42,7 +42,7 @@ UI_FILES = ("catalog/index.html", "catalog/catalog.js", "catalog/source.js", "ca
             "app/index.html", "app/app.js", "app/app.css", "app/app-layout.js")
 # The browser files an export writes beside its data: the app, or the single-run reader.
 SERVED = {"index.html", "app.js", "app.css", "app-layout.js", "catalog.js", "source.js", "catalog.css"}
-CHOOSE = ROOT / "docs/get-started/choose-what-to-install.md"
+CHOOSE = ROOT / "docs/learn/choose-what-to-install.md"
 FOUND = "import importlib.util as u; print(u.find_spec('rflow_ui') is not None)"
 
 

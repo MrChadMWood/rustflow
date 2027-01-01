@@ -5,7 +5,7 @@ file. Both YAML and Python authoring use the same task runner. Planning
 validates declarations without importing the implementation file or executing task
 bodies. Running does execute trusted Python; it is not a sandbox. For a guided,
 end-to-end example, start with the
-[YAML asset pipeline tutorial](../tutorials/yaml-assets.md).
+[YAML asset pipeline tutorial](../learn/examples/yaml-assets.md).
 
 Create `tasks.py`:
 
@@ -281,7 +281,7 @@ The YAML and equivalent Python declarations lower to the same plan.
 
 A producer reads a recorded asset's data with an `inputs` entry that names
 the asset, `{asset: KEY}`, with optional `mapping`, `missing` and `from`: see
-[Read an asset's data](partitions.md#read-an-assets-data).
+[Read an asset's data](../guides/data/partitions.md#read-an-assets-data).
 
 ### Pass named outputs
 
@@ -320,7 +320,7 @@ Pickle and custom decoding can execute code: add `--trust-codecs` to every
 `run`, `resume` and `rerun`, and use them only with trusted producers,
 packages and stores. Install a custom codec's package in the environment that
 runs the tasks. A value above 16 KiB is stored in the artifact store, as
-[Task values and storage](values-and-storage.md) describes:
+[Task values and storage](../guides/author/values.md) describes:
 
 ```sh
 rflow run tasks.py --yaml dag.yaml --db named.sqlite --artifact-root "$CAS" --trust-codecs
@@ -444,9 +444,9 @@ one retry after the initial attempt and `fixed` backoff. The policy also takes
 `max_retries` of 1–10,000, `backoff: exponential` (double the delay on each
 successive retry), `max_delay_ms` (1 ms to 30 days) to cap the delay and
 `jitter` (0 to 1 in steps of 0.001) to take up to that fraction off each
-delay, as the [Python declaration](retry.md#allow-more-retries-longer-delays-and-jitter)
+delay, as the [Python declaration](../guides/run/retry.md#allow-more-retries-longer-delays-and-jitter)
 does, and `"on"` (quoted: a bare `on` is a YAML boolean), a list of
-[exception types](retry.md#retry-on-named-exception-types) that also retry; the same policy gives the same plan. `rflow plan --json` includes the
+[exception types](../guides/run/retry.md#retry-on-named-exception-types) that also retry; the same policy gives the same plan. `rflow plan --json` includes the
 normalized policy; `rflow list` still lists names and direct dependencies.
 Neither executes Python.
 

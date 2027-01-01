@@ -183,7 +183,7 @@ UNSUPPORTED = {
     "maintenance override": ("generate:\n  overrides:\n"
                              "    \"hr.*\": {lineage: {include-maintenance: false}}\n"),
 }
-# Every documented `generate` setting (docs/formats/project-file.md) with
+# Every documented `generate` setting (docs/reference/project-file.md) with
 # its value and origin in a project that sets none and declares no
 # destination: an `auto` setting resolves to false, origin derived.
 DOCUMENTED = {

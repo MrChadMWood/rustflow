@@ -4,7 +4,7 @@ Use the composed Linux CPython preview wheel with resume support.
 For a database copy rather than a runner restart, follow
 [local database recovery](recovery.md).
 To run tasks on workers of several nodes, use a
-[shared deployment](shared-deployments.md) instead.
+[shared deployment](../guides/deploy/shared-deployment.md) instead.
 This runbook uses SQLite. For a dedicated local PostgreSQL database over a
 Unix socket, follow the [connection setup](postgres-preview.md#install-run-and-inspect)
 and use `--postgres` instead of `--db run.sqlite` on every command. Keep the
@@ -72,7 +72,7 @@ runs once. A joiner can consume built-in JSON objects and named JSON slots
 produced by another participant. Every participant waits for the whole run
 and returns the same final report. A `resume` after every task has succeeded
 returns the retained report without registering a worker. Workers on other
-nodes join a [shared deployment](shared-deployments.md#run-workers) with
+nodes join a [shared deployment](../guides/deploy/shared-deployment.md#run-workers) with
 `rflow worker`.
 
 ### What a runner crash cannot lose
@@ -117,7 +117,7 @@ and cross-host continuation are out of scope.
 
 ## Resume an authored checkpoint
 
-On SQLite, PostgreSQL or a [shared deployment](shared-deployments.md), any
+On SQLite, PostgreSQL or a [shared deployment](../guides/deploy/shared-deployment.md), any
 task can return a durable checkpoint and release its worker slot. Save this
 trusted example as `poll.py`:
 

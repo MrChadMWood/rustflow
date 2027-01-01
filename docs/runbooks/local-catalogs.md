@@ -55,7 +55,7 @@ rflow catalog openlineage-engine --db runs.sqlite --run-id etl > etl.openlineage
 rflow inspect --run-id etl --attempts --db runs.sqlite
 ```
 
-In a [project](projects.md), name a target's deployment with `--target T`
+In a [project](../guides/automate/projects.md), name a target's deployment with `--target T`
 (and `--project DIR` from outside the project) instead of `--db` or
 `--postgres`, on these commands and on `rflow lineage emit`:
 
@@ -100,7 +100,7 @@ store record:
   of that task's `COMPLETE` instead of its value, with the stored value's
   version and size, and an asset a task reads as a partition input or a
   consumer is an input. An asset whose declaration names its physical
-  dataset ([Name the physical dataset](asset-roles.md#name-the-physical-dataset))
+  dataset ([Name the physical dataset](../guides/data/asset-roles.md#name-the-physical-dataset))
   is named by that namespace and name instead, with the asset key in a
   `symlinks` facet.
 
@@ -169,7 +169,7 @@ see them.
 ### See what an asset declares about itself
 
 An asset declared with a `description`, `owners` or `tags`
-([Describe an asset](asset-roles.md#describe-an-asset)) shows them on its page:
+([Describe an asset](../guides/data/asset-roles.md#describe-an-asset)) shows them on its page:
 the description under the title and in the **About** card, and the owners
 (with their type) and tags in the **About** card, each marked **declared**
 because they come from the plan as its author wrote them, not from anything

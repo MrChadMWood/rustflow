@@ -24,35 +24,35 @@ OUTPUT_ROOT = (
 )
 PUBLIC_PAGES = {
     "Home": "index.md",
-    "Why RustFlow": "get-started/why.md",
-    "Install": "get-started/install.md",
-    "Choose what to install": "get-started/choose-what-to-install.md",
-    "Concepts": "get-started/concepts.md",
-    "Run and continue your first workflow": "tutorials/first-workflow.md",
-    "Download World Bank data and write a CSV": "tutorials/world-bank-etl.md",
-    "Build an asset pipeline in YAML": "tutorials/yaml-assets.md",
-    "Write Python tasks": "runbooks/local-python-tasks.md",
-    "Pass values and store them": "runbooks/values-and-storage.md",
-    "Author a DAG in YAML": "runbooks/yaml-dag.md",
-    "Declare asset roles": "runbooks/asset-roles.md",
-    "Control task order": "runbooks/control-dag.md",
-    "Resume a run": "runbooks/resume.md",
-    "Retry failed tasks": "runbooks/retry.md",
-    "Resolve a held task": "runbooks/held-task.md",
-    "Start an external job and wait for it": "runbooks/external-jobs.md",
-    "Rerun selected tasks": "runbooks/rerun.md",
-    "Cancel work": "runbooks/cancel.md",
-    "Run workers on a shared deployment": "runbooks/shared-deployments.md",
-    "Lay out a project": "runbooks/projects.md",
-    "Set up a first project target": "runbooks/first-target.md",
-    "Keep and remove old runs, values and artifacts": "runbooks/retention.md",
-    "Run flows on a schedule": "runbooks/schedules.md",
-    "Partition assets": "runbooks/partitions.md",
-    "Load each new version once": "runbooks/consumers.md",
-    "Project file": "formats/project-file.md",
-    "Project plan file": "formats/project-plan.md",
+    "Why RustFlow": "learn/why.md",
+    "Install": "learn/install.md",
+    "Choose what to install": "learn/choose-what-to-install.md",
+    "Concepts": "concepts/index.md",
+    "Run and continue your first workflow": "learn/tutorial/first-flow.md",
+    "Download World Bank data and write a CSV": "learn/examples/world-bank-etl.md",
+    "Build an asset pipeline in YAML": "learn/examples/yaml-assets.md",
+    "Write Python tasks": "guides/author/tasks.md",
+    "Pass values and store them": "guides/author/values.md",
+    "Author a DAG in YAML": "guides/author/yaml.md",
+    "Declare asset roles": "guides/data/asset-roles.md",
+    "Control task order": "guides/author/order.md",
+    "Resume a run": "guides/run/resume.md",
+    "Retry failed tasks": "guides/run/retry.md",
+    "Resolve a held task": "guides/run/held-task.md",
+    "Start an external job and wait for it": "guides/run/external-jobs.md",
+    "Rerun selected tasks": "guides/run/rerun.md",
+    "Cancel work": "guides/run/cancel.md",
+    "Run workers on a shared deployment": "guides/deploy/shared-deployment.md",
+    "Lay out a project": "guides/automate/projects.md",
+    "Set up a first project target": "guides/deploy/scheduled-command.md",
+    "Keep and remove old runs, values and artifacts": "guides/deploy/retention.md",
+    "Run flows on a schedule": "guides/automate/schedules.md",
+    "Partition assets": "guides/data/partitions.md",
+    "Load each new version once": "guides/data/consumers.md",
+    "Project file": "reference/project-file.md",
+    "Project plan file": "reference/project-plan.md",
     "Glossary": "reference/glossary.md",
-    "Compare with other tools": "compare.md",
+    "Compare with other tools": "about/compare.md",
     "Roadmap": "roadmap.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
@@ -71,59 +71,87 @@ PUBLIC_ASSETS = (
     "screenshots/catalog-asset-roles.png",
     "stylesheets/extra.css",
 )
-# Top-level navigation tabs and the public pages under each, in order. Every
-# public page appears in exactly one section; GENERATED marks where the
-# generated reference pages go.
+# Top-level navigation tabs and the public pages under each, in order. A
+# (group, pages) entry is a titled sidebar group. Every public page appears
+# exactly once; GENERATED marks where the generated reference pages go.
 GENERATED = None
 NAV_SECTIONS = {
     "Home": ["index.md"],
-    "Get started": [
-        "get-started/why.md",
-        "compare.md",
-        "get-started/install.md",
-        "get-started/choose-what-to-install.md",
-        "get-started/concepts.md",
-        "tutorials/first-workflow.md",
-        "tutorials/world-bank-etl.md",
-        "tutorials/yaml-assets.md",
+    "Learn": [
+        ("Start", [
+            "learn/why.md",
+            "learn/install.md",
+            "learn/choose-what-to-install.md",
+        ]),
+        ("Tutorial", [
+            "learn/tutorial/first-flow.md",
+        ]),
+        ("Worked examples", [
+            "learn/examples/world-bank-etl.md",
+            "learn/examples/yaml-assets.md",
+        ]),
     ],
     "Guides": [
-        "runbooks/local-python-tasks.md",
-        "runbooks/values-and-storage.md",
-        "runbooks/yaml-dag.md",
-        "runbooks/asset-roles.md",
-        "runbooks/control-dag.md",
-        "runbooks/resume.md",
-        "runbooks/retry.md",
-        "runbooks/held-task.md",
-        "runbooks/external-jobs.md",
-        "runbooks/rerun.md",
-        "runbooks/cancel.md",
-        "runbooks/shared-deployments.md",
-        "runbooks/projects.md",
-        "runbooks/first-target.md",
-        "runbooks/retention.md",
-        "runbooks/schedules.md",
-        "runbooks/partitions.md",
-        "runbooks/consumers.md",
+        ("Author", [
+            "guides/author/tasks.md",
+            "guides/author/values.md",
+            "guides/author/yaml.md",
+            "guides/author/order.md",
+        ]),
+        ("Data", [
+            "guides/data/asset-roles.md",
+            "guides/data/partitions.md",
+            "guides/data/consumers.md",
+        ]),
+        ("Run and recover", [
+            "guides/run/resume.md",
+            "guides/run/retry.md",
+            "guides/run/rerun.md",
+            "guides/run/cancel.md",
+            "guides/run/held-task.md",
+            "guides/run/external-jobs.md",
+        ]),
+        ("Automate", [
+            "guides/automate/projects.md",
+            "guides/automate/schedules.md",
+        ]),
+        ("Deploy and operate", [
+            "guides/deploy/scheduled-command.md",
+            "guides/deploy/shared-deployment.md",
+            "guides/deploy/retention.md",
+        ]),
     ],
+    "Concepts": ["concepts/index.md"],
     "Reference": [
         GENERATED,
-        "formats/project-file.md",
-        "formats/project-plan.md",
+        ("Files", [
+            "reference/project-file.md",
+            "reference/project-plan.md",
+        ]),
         "reference/glossary.md",
     ],
-    "Project": [
+    "About": [
+        "about/compare.md",
         "roadmap.md",
-        "development/build-and-test.md",
-        "architecture/engine.md",
-        "adr/sdk-first.md",
-        "adr/native-acceptance.md",
-        "adr/operational-profiles.md",
-        "adr/lifecycle-authority.md",
-        "adr/identity-and-compatibility.md",
+        ("Contributing", [
+            "development/build-and-test.md",
+            "architecture/engine.md",
+            "adr/sdk-first.md",
+            "adr/native-acceptance.md",
+            "adr/operational-profiles.md",
+            "adr/lifecycle-authority.md",
+            "adr/identity-and-compatibility.md",
+        ]),
     ],
 }
+
+
+def section_pages(section):
+    """The pages of one navigation tab, groups flattened, in order."""
+    return [page for entry in NAV_SECTIONS[section] if entry is not GENERATED
+            for page in (entry[1] if isinstance(entry, tuple) else [entry])]
+
+
 SNIPPET = re.compile(r'^[ \t]*-+8<-+[ \t]+"([^"\n]+)"[ \t]*$', re.MULTILINE)
 
 
@@ -321,9 +349,9 @@ def summary_line(text):
 # Guides an entry of the SDK reference links to after its docstring
 # (docstrings render as literal prose, so a link lives here).
 SDK_GUIDES = {
-    "defer": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
-    "run_context": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
-    "recovery": (("Start an external job and wait for it", "../runbooks/external-jobs.md"),),
+    "defer": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
+    "run_context": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
+    "recovery": (("Start an external job and wait for it", "../guides/run/external-jobs.md"),),
 }
 
 
@@ -1752,8 +1780,8 @@ def site_nav(reference_nav):
                 items.append((group, [(titles[member], member) for member in members]))
             else:
                 items.append((titles[page], page))
-        # A section of one page, such as Home, is a plain tab.
-        nav.append(items[0] if len(items) == 1 else (section, items))
+        # Home is a plain tab; every other tab keeps its name with one page.
+        nav.append(items[0] if section == "Home" else (section, items))
     return nav
 
 

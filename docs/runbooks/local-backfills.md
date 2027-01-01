@@ -6,7 +6,7 @@ Run, repair and restore fixed UTC daily backfill campaigns. Install the preview 
 ## Backfill a flow on a deployment
 
 Project backfills (`rflow backfills`) are described in
-[Run flows on a schedule](schedules.md#backfill-a-flow-on-a-deployment).
+[Run flows on a schedule](../guides/automate/schedules.md#backfill-a-flow-on-a-deployment).
 
 ## Fill schedule gaps automatically
 
@@ -43,7 +43,7 @@ rflow backfills list --target prod                 # started_by: policy nightly.
   of automatic backfills (`skipped: not_selected`); scheduled runs still
   run it.
 - Pausing the schedule pauses its policy; removing the block retires it.
-  The fields are in [the project-file reference](../formats/project-file.md#automatic-backfill).
+  The fields are in [the project-file reference](../reference/project-file.md#automatic-backfill).
 
 The sections below describe the earlier SQLite capture campaign
 (`rflow backfill`, singular), which is separate.
@@ -128,7 +128,7 @@ A failed day blocks apply for itself and every later selected day; a new
 campaign over the same destination scope, including one that selects only
 later days, is refused. This campaign route has no repair command. To repair a
 failed day that later days wait for, declare the task ordered in a project
-flow ([ordered tasks and gates](../formats/project-file.md#ordered-tasks-and-gates))
+flow ([ordered tasks and gates](../reference/project-file.md#ordered-tasks-and-gates))
 and use `rflow backfills repair`.
 
 The active limit counts reserved fetch days, including a day waiting to

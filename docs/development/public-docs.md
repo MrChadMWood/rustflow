@@ -23,7 +23,7 @@ The default output root is `$HOME/.cache/rustflow-docs`. Set
 - **Tutorials:** start from a clean supported environment and deliver one
   recognizable outcome. Include the input, runnable code, commands, and
   observable results, including intentional nonzero exits. The
-  [first workflow](../tutorials/first-workflow.md) is the canonical beginner
+  [first workflow](../learn/tutorial/first-flow.md) is the canonical beginner
   path; link to it rather than maintaining separate quickstarts.
 - **Task guides:** organize around user actions. State what state or credentials
   the command needs, what result to expect, and which route limits affect that

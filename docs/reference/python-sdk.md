@@ -336,7 +336,7 @@ the run, or up to 1 MiB where an artifact store holds it. The next dispatch star
 exactly those bytes as its `checkpoint`. The engine validates the
 request after the task returns; an invalid request fails the attempt.
 
-Guide: [Start an external job and wait for it](../runbooks/external-jobs.md).
+Guide: [Start an external job and wait for it](../guides/run/external-jobs.md).
 
 ### run_context
 
@@ -371,7 +371,7 @@ is created and every attempt of every task of the run reads the same
 one. Code that tested `run_context() is None` to detect a run without
 a context tests `not run_context().as_dict()` instead.
 
-Guide: [Start an external job and wait for it](../runbooks/external-jobs.md).
+Guide: [Start an external job and wait for it](../guides/run/external-jobs.md).
 
 ### RetryTask
 
@@ -2279,7 +2279,7 @@ Its action is recorded as actor `evaluator:NAME` and refused by the
 same rules an operator's `rflow recovery resolve` is. Calling the
 function still runs the plain body.
 
-Guide: [Start an external job and wait for it](../runbooks/external-jobs.md).
+Guide: [Start an external job and wait for it](../guides/run/external-jobs.md).
 
 ### sensor
 
