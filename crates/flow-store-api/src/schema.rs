@@ -2423,12 +2423,13 @@ mod tests {
             "CREATE INDEX \"request_pending\" ON \"automation_request\" (\"not_before_ms\", \
              \"created_at_ms\", \"automation\", \"key\") WHERE \"state\" IN ('pending')"
         ));
-        // `run.context` is immutable like the rest of a run's identity.
+        // `run.context` is immutable like the rest of a run's identity;
+        // `run.tasks` grows when a sealed expansion adds its children.
         assert!(sqlite.contains("\"flow\" TEXT,\n  \"context\" TEXT,\n  PRIMARY KEY (\"run\")"));
         assert!(sqlite.contains(
             "CREATE TRIGGER \"run_immutable\" BEFORE UPDATE OF \"run\", \"revision\", \
              \"parameters\", \"created_at_ms\", \"deadline_at_ms\", \"max_running\", \
-             \"tasks\", \"flow\", \"context\" ON \"run\""
+             \"flow\", \"context\" ON \"run\""
         ));
         for vocabulary in [
             AutomationKind::NAMES,
