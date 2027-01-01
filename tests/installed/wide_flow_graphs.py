@@ -1,17 +1,16 @@
-"""The BI devops graphs as written, from an exact installed wheel.
+"""Wide flow graphs, fan-in and queued runs, from an exact installed wheel.
 
-    python3 -B tests/installed/bi_devops_graphs.py WHEEL [--postgres]
+    python3 -B tests/installed/wide_flow_graphs.py WHEEL [--postgres]
 
-A standing regression of a user's proof of concept (W13; shapes and caps in
-``bi_devops_support.py``, every name synthetic). A fresh venv installs only
-the wheel; one project holds the five graph flows (6, 18, 78, 84 and 636
-operations), two fan-in probes and a wide flow, and its target is a SQLite
-file or (``--postgres``) a schema of a disposable socket-only PostgreSQL
-16.4 that ``create-schema: true`` lets the first ``rflow run --target
-shared --apply`` create. No workaround of the original suite is used: no
-barrier tasks, no submission windows, no polling.
+Shapes and caps are in ``audited_flows_support.py``; every name is
+synthetic. A fresh venv installs only the wheel; one project holds the five
+graph flows (6, 18, 78, 84 and 636 operations), two fan-in probes and a
+wide flow, and its target is a SQLite file or (``--postgres``) a schema of
+a disposable socket-only PostgreSQL 16.4 that ``create-schema: true`` lets
+the first ``rflow run --target shared --apply`` create. The flows need no
+barrier tasks, no submission windows and no polling.
 
-1. ``direct``: the first ``run --apply`` applies all five flows as written,
+1. ``direct``: the first ``run --apply`` applies all five flows unchanged,
    ``finish`` of ``ops636`` taking 636 inputs, and ``rflow plan`` of that
    file reports them.
 2. ``fan_in``: ``fan64`` and ``fan65``, a ``finish`` after 64 and 65 roots,
@@ -40,7 +39,7 @@ Every wait is the exit of a process this journey started.
 
 import json
 
-from bi_devops_support import (
+from audited_flows_support import (
     IDLE,
     SHAPES,
     TARGET,
@@ -53,19 +52,18 @@ from local_preview import require
 
 # This journey's release-gate lanes (tools/qualify_interpreters.py reads them).
 GATE_LANES = {
-    "family": "bi devops",
+    "family": "wide flows, fan-in and queued runs",
     "interpreters": "release",
     "summary": (
-        "the user's BI devops graphs as written, on SQLite and PostgreSQL: five flows of 6 to "
-        "636 operations under their task caps applied with no barrier tasks, a 636-input "
-        "finish, 64- and 65-way fan-in, one day of all five drained by bounded and concurrent "
-        "workers, a worker allowed one task behind 520 it may not run, and queues of 33, 65 "
-        "and 90 waiting runs that keep progressing; the lane's SDK lowers the generated "
-        "flows and runs every body."
+        "five flows of 6 to 636 operations on SQLite and PostgreSQL, under their task caps "
+        "applied with no barrier tasks, a 636-input finish, 64- and 65-way fan-in, one day of "
+        "all five drained by bounded and concurrent workers, a worker allowed one task behind "
+        "520 it may not run, and queues of 33, 65 and 90 waiting runs that keep progressing; "
+        "the lane's SDK lowers the generated flows and runs every body."
     ),
     "lanes": {
-        "bi_devops_graphs": (),
-        "postgres-bi_devops_graphs": ("--postgres",),
+        "wide_flow_graphs": (),
+        "postgres-wide_flow_graphs": ("--postgres",),
     },
 }
 
@@ -192,13 +190,13 @@ def queue(case):
 
 def body(journey, postgres):
     flows = {"fan64": fan(64, False), "fan65": fan(65, True), "wide": WIDE}
-    case = Deployment(journey, postgres, "bigraphs", flows, graphs=tuple(SHAPES))
+    case = Deployment(journey, postgres, "wideflows", flows, graphs=tuple(SHAPES))
     try:
         for step in (direct, fan_in, daily, restricted, queue):
-            case.step(step)
+            step(case)
     finally:
         case.stop_started()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(__doc__, "BI devops graphs", body))
+    raise SystemExit(main(__doc__, "wide flow graphs", body))

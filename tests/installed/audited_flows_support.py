@@ -1,8 +1,8 @@
-"""Shared pieces of the ``bi_devops_*`` installed journeys.
+"""Shared pieces of the audited-flow installed journeys.
 
-The journeys are a standing regression of a user's local proof of concept
-(an existing BI pipeline estate moved onto RustFlow): its graph shapes, its
-task caps and its cases. Only the shapes are kept; every name is synthetic.
+Used by ``wide_flow_graphs.py``, ``deferred_job_recovery.py``,
+``schedule_calendar_history.py`` and ``concurrent_first_apply.py``; every
+name is synthetic.
 
 Graph shapes (``SHAPES``): five flows of 6, 18, 78, 84 and 636 operations.
 Each operation is one step of an entity's chain (``pull``, ``shape``,
@@ -10,10 +10,10 @@ Each operation is one step of an entity's chain (``pull``, ``shape``,
 day on; ``start`` is every chain's root and ``finish`` takes every
 operation's value as an input (a 636-way fan-in for the largest flow, with
 no barrier tasks) and counts them in one expression as long as the flow is
-wide. ``ops18`` keeps the one irregular entity of the source estate: three
-dependent entities whose first step needs that entity's ``pull``. Each flow
-has ``max-active-runs: 1`` and ``on-limit: wait``, and all its tasks are
-members of a named limit of the flow's task cap (``CAPS``).
+wide. ``ops18`` has one irregular entity: three dependent entities whose
+first step needs that entity's ``pull``. Each flow has ``max-active-runs:
+1`` and ``on-limit: wait``, and all its tasks are members of a named limit
+of the flow's task cap (``CAPS``).
 
 Every task body appends one line, ``[flow, run, task, attempt, value]``, to
 the audit log ``marks.jsonl`` with one ``O_APPEND`` write, so the log's order
@@ -38,7 +38,7 @@ from postgres_preview import Journey
 
 TARGET = "shared"
 STAGES = ("pull", "shape", "land")
-# Task caps of the five flows: named limits, as the source estate declares them.
+# Task caps of the five flows, each a named limit over all of the flow's tasks.
 CAPS = {"ops6": 2, "ops18": 2, "ops78": 2, "ops84": 2, "ops636": 12}
 
 
@@ -87,7 +87,7 @@ from pathlib import Path
 from rflow.local import run_context, task
 
 infer_inputs = True
-AUDIT = Path(os.environ["BI_DEVOPS_AUDIT"])
+AUDIT = Path(os.environ["RFLOW_JOURNEY_AUDIT"])
 
 
 def mark(value):
@@ -171,7 +171,7 @@ class Deployment:
             (self.project / "flows" / f"{flow}.py").write_text(flow_source(flow))
         for flow, source in flows.items():
             (self.project / "flows" / f"{flow}.py").write_text(source)
-        self.env = {**journey.env, "BI_DEVOPS_AUDIT": str(self.audit)}
+        self.env = {**journey.env, "RFLOW_JOURNEY_AUDIT": str(self.audit)}
         self.started = []
         _, stderr = self.command_both("first run --apply", "run", "--target", TARGET, "--apply")
         require("created" in stderr and "applied" in stderr, f"first run --apply: {stderr}")
@@ -214,27 +214,6 @@ class Deployment:
         require(process.returncode in codes,
                 f"{process.args[1:4]}: exit {process.returncode}\n{out[-3000:]}\n{err[-3000:]}")
         return out, err
-
-    def step(self, check):
-        """Run the step ``check``; after a ``DefectMet`` release what the
-        defect held, finish the work and go on with the next step."""
-        try:
-            check(self)
-        except DefectMet:
-            self.settle(True)
-            for hold in self.json("recovery", "list")["holds"]:
-                self.json("recovery", "resolve", "--run", hold["run"], "--task", hold["task"],
-                          "--epoch", str(hold["epoch"]), "--action", "authorise-repeat",
-                          "--risk", "possible_overlap_and_duplicate_effects",
-                          "--actor", "journey", "--explanation", "known defect")
-            self.workers(1, "--slots", "8")
-            last = self.run("after the known defect")
-            require(last["pending"] == IDLE, f"after the known defect: {last}")
-            self.settle(False)
-
-    def settle(self, draining):
-        """Let all work finish while ``step`` drains (``draining``), and
-        restore the journey's own control of it afterwards."""
 
     def workers(self, count, *options):
         """``count`` ``rflow run --target shared OPTIONS`` started together:
@@ -336,27 +315,6 @@ def kill_engine(journey, cli):
         os.close(fd)
 
 
-# Product defects a step of these journeys meets on the current cut. The
-# step still asserts the correct behaviour: a failure it names is printed as
-# ``XFAIL NAME`` with the evidence, the journey goes on, and its ``PASS`` line
-# lists the names it met, so the gate shows them. Remove an entry once the
-# defect is fixed; a deterministic one that passes fails the journey.
-KNOWN_DEFECTS = {}
-MET = []
-
-
-def met(name, evidence):
-    """Record an occurrence of the known defect ``name``."""
-    require(name in KNOWN_DEFECTS, f"unknown defect {name}")
-    print(f"XFAIL {name}: {KNOWN_DEFECTS[name]}\n  {evidence[:1500]}")
-    if name not in MET:
-        MET.append(name)
-
-
-class DefectMet(Exception):
-    """A known defect made the rest of a step meaningless: see ``Deployment.step``."""
-
-
 def main(doc, title, body, *, postgres_only=False):
     """The journeys' common command line: ``WHEEL [--postgres]``."""
     import argparse
@@ -376,7 +334,7 @@ def main(doc, title, body, *, postgres_only=False):
         parser.error("this journey runs on PostgreSQL only: pass --postgres")
     backend = "PostgreSQL" if args.postgres else "SQLite"
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-bi-") as temp:
+        with tempfile.TemporaryDirectory(prefix="rf-flows-") as temp:
             root = Path(temp).resolve()
             require(not root.is_relative_to(ROOT), "set TMPDIR outside the checkout")
             docker = shutil.which("docker") if args.postgres else None
@@ -390,6 +348,5 @@ def main(doc, title, body, *, postgres_only=False):
             subprocess.SubprocessError) as error:
         print(f"FAIL installed {title} ({backend}): {error}", file=sys.stderr)
         return 1
-    marked = f" with known defects {', '.join(MET)}" if MET else ""
-    print(f"PASS installed {title} ({backend}){marked}: {wheel}")
+    print(f"PASS installed {title} ({backend}): {wheel}")
     return 0

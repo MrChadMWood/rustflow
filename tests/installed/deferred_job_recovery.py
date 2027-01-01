@@ -1,9 +1,8 @@
-"""The BI devops external jobs, faults and repairs, from an exact installed wheel.
+"""Deferred external jobs under loss and repair, from an exact installed wheel.
 
-    python3 -B tests/installed/bi_devops_external.py WHEEL [--postgres]
+    python3 -B tests/installed/deferred_job_recovery.py WHEEL [--postgres]
 
-A standing regression of a user's proof of concept (W13; names synthetic).
-A fresh venv installs only the wheel; one project on a SQLite file or
+Every name is synthetic. A fresh venv installs only the wheel; one project on a SQLite file or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 schema that the
 first ``rflow run --target shared --apply`` creates (``create-schema``).
 The remote system is a stand-in that journals every acceptance in
@@ -38,9 +37,9 @@ on another; nothing waits on a time.
    is lost, its whole process group SIGKILLed (``kill``) or only the native
    engine, its body then released (``crash``). ``rflow run --target shared
    FLOW --run-id RUN`` holds it (``prior_dispatch_unresolved``) and exits 4
-   ``RUN_BLOCKED``; a plain ``rflow run --target shared`` that touches no
-   run exits 4 too (D1), its ``pending`` counting the hold, as does ``rflow
-   deploy status``; nothing was submitted twice and the downstream task
+   ``RUN_BLOCKED``; a plain ``rflow run --target shared`` that touches none
+   of the held run's work exits 4 too, its ``pending`` counting the hold,
+   as does ``rflow deploy status``; nothing was submitted twice and the downstream task
    never ran. ``rflow recovery resolve --action reconcile-completion`` with
    the receipt lets the downstream task run once, and ``rflow run`` exits 0.
 """
@@ -52,25 +51,25 @@ import select
 import signal
 import subprocess
 
-from bi_devops_support import IDLE, TARGET, Deployment, kill_engine, main
+from audited_flows_support import IDLE, TARGET, Deployment, kill_engine, main
 from local_preview import require
 
 # This journey's release-gate lanes (tools/qualify_interpreters.py reads them).
 GATE_LANES = {
-    "family": "bi devops",
+    "family": "deferred external jobs under loss and repair",
     "interpreters": "release",
     "summary": (
-        "the user's BI devops external jobs and faults, on SQLite and PostgreSQL: deferral "
-        "after a plain task and in parallel roots, two entities by three dependent "
-        "deferred stages in one flow under a two-slot limit with no worker alive while the "
-        "remote system works, one acceptance per key across a SIGKILL after acceptance, "
-        "RetryTask, a selected rerun without a manifest, and a submission lost to a process "
-        "group or engine kill held with exit 4 for every later run until it is reconciled; "
-        "the lane's SDK runs the deferring bodies and reads run_context()."
+        "on SQLite and PostgreSQL, deferral after a plain task and in parallel roots, two "
+        "entities by three dependent deferred stages in one flow under a two-slot limit with "
+        "no worker alive while the remote system works, one acceptance per key across a "
+        "SIGKILL after acceptance, RetryTask, a selected rerun without a manifest, and a "
+        "submission lost to a process group or engine kill held with exit 4 for every later "
+        "run until it is reconciled; the lane's SDK runs the deferring bodies and reads "
+        "run_context()."
     ),
     "lanes": {
-        "bi_devops_external": (),
-        "postgres-bi_devops_external": ("--postgres",),
+        "deferred_job_recovery": (),
+        "postgres-deferred_job_recovery": ("--postgres",),
     },
 }
 
@@ -86,8 +85,8 @@ from pathlib import Path
 from rflow.local import RetryTask, defer, run_context, task
 
 infer_inputs = True
-JOBS = Path(os.environ["BI_DEVOPS_JOBS"])
-MARKS = Path(os.environ["BI_DEVOPS_AUDIT"])
+JOBS = Path(os.environ["RFLOW_JOURNEY_JOBS"])
+MARKS = Path(os.environ["RFLOW_JOURNEY_AUDIT"])
 
 
 def journal(name, line):
@@ -261,10 +260,10 @@ class Case(Deployment):
         flows = {name: REMOTE + text for name, text in (
             ("stages", STAGES_FLOW), ("parallel", PARALLEL_FLOW), ("remote", REMOTE_FLOW),
             ("retrying", RETRY_FLOW), ("repair", REPAIR_FLOW), ("uncertain", UNCERTAIN_FLOW))}
-        self.jobs = journey.root / "biexternal-jobs"
+        self.jobs = journey.root / "deferredjobs-jobs"
         self.jobs.mkdir()
-        journey.env["BI_DEVOPS_JOBS"] = str(self.jobs)
-        super().__init__(journey, postgres, "biexternal", flows, extra=PROJECT)
+        journey.env["RFLOW_JOURNEY_JOBS"] = str(self.jobs)
+        super().__init__(journey, postgres, "deferredjobs", flows, extra=PROJECT)
         for fifo in ("signal", "gate"):
             os.mkfifo(self.audit / fifo, 0o600)
 
@@ -272,14 +271,6 @@ class Case(Deployment):
         path = self.jobs / "accepted.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] \
             if path.exists() else []
-
-    def settle(self, draining):
-        # The remote system finishes every job, the drain's too, at once.
-        autodone = self.jobs / "autodone"
-        if draining:
-            autodone.write_text("")
-        else:
-            autodone.unlink()
 
     def keys(self):
         return [entry["key"] for entry in self.accepted()]
@@ -488,7 +479,7 @@ def body(journey, postgres):
     case = Case(journey, postgres)
     try:
         for step in (deferral, external, retry, rerun):
-            case.step(step)
+            step(case)
         lost(case, "kill", whole_group=True)
         lost(case, "crash", whole_group=False)
     finally:
@@ -496,4 +487,4 @@ def body(journey, postgres):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(__doc__, "BI devops external jobs", body))
+    raise SystemExit(main(__doc__, "deferred job recovery", body))

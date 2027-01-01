@@ -1,9 +1,8 @@
 """Four simultaneous first ``rflow run --apply`` commands, from an exact installed wheel.
 
-    python3 -B tests/installed/bi_devops_concurrent_apply.py WHEEL --postgres
+    python3 -B tests/installed/concurrent_first_apply.py WHEEL --postgres
 
-A standing regression of a user's proof of concept (W13; names synthetic).
-A scheduler starts the same job on four hosts at once against a PostgreSQL
+Every name is synthetic. A scheduler starts the same job on four hosts at once against a PostgreSQL
 target nobody has initialised. The target's profile sets ``create-schema:
 true`` for an ordinary login, ``rf_job``, and each of the four commands is
 ``rflow run --target shared --apply ops6 --run-id first --param day=DAY``,
@@ -32,7 +31,7 @@ import re
 import subprocess
 from urllib.parse import quote
 
-from bi_devops_support import (
+from audited_flows_support import (
     IDLE,
     TARGET,
     Deployment,
@@ -46,16 +45,16 @@ from bi_devops_support import (
 from local_preview import require
 
 GATE_LANES = {
-    "family": "bi devops",
+    "family": "concurrent first apply",
     "interpreters": "release",
     "summary": (
-        "the user's four simultaneous first rflow run --apply commands on PostgreSQL, "
+        "four simultaneous first rflow run --apply commands on PostgreSQL, "
         "against a missing schema with create-schema: true and an administrator-made empty "
         "schema owned by a login without database CREATE: every command succeeds, one "
         "deployment is created and the project applied once, and the one run's work is "
         "done once."
     ),
-    "lanes": {"postgres-bi_devops_concurrent_apply": ("--postgres",)},
+    "lanes": {"postgres-concurrent_first_apply": ("--postgres",)},
 }
 
 LOGIN = "rf_job"
@@ -80,7 +79,7 @@ class Target(Deployment):
             f"schema: {schema}, create-schema: true}}}}\n"
             + settings_yaml(("ops6",)) + limits_yaml(("ops6",)))
         (self.project / "flows" / "ops6.py").write_text(flow_source("ops6"))
-        self.env = {**journey.env, "BI_DEVOPS_AUDIT": str(self.audit)}
+        self.env = {**journey.env, "RFLOW_JOURNEY_AUDIT": str(self.audit)}
         self.started = []
 
     def sql(self, statement):
@@ -181,4 +180,4 @@ def body(journey, postgres):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(__doc__, "BI devops concurrent apply", body, postgres_only=True))
+    raise SystemExit(main(__doc__, "concurrent first apply", body, postgres_only=True))

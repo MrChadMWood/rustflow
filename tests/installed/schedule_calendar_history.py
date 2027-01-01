@@ -1,15 +1,14 @@
-"""The BI devops calendar, history and native backfill, from an exact installed wheel.
+"""Schedule calendars, early starts and sequential backfills, from an exact installed wheel.
 
-    python3 -B tests/installed/bi_devops_history.py WHEEL [--postgres]
+    python3 -B tests/installed/schedule_calendar_history.py WHEEL [--postgres]
 
-A standing regression of a user's proof of concept (W13; names synthetic).
-A fresh venv installs only the wheel; one project on a SQLite file or
+Every name is synthetic. A fresh venv installs only the wheel; one project on a SQLite file or
 (``--postgres``) a disposable socket-only PostgreSQL 16.4 schema that the
 first ``rflow run --target shared --apply`` creates (``create-schema``).
 ``probe.boundary`` returns ``run_context().interval``. Two daily schedules
 at midnight in America/Los_Angeles: ``nightly`` (``start`` 1 January 2024)
 and ``legacy`` (``start`` 1 June 2009). ``ops6`` is the six-operation graph
-of ``bi_devops_support.py``.
+of ``audited_flows_support.py``.
 
 1. ``calendar``: ticks submitted with ``rflow deploy submit --schedule
    nightly --tick`` carry their civil day: 23 hours across the spring
@@ -34,24 +33,23 @@ import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from bi_devops_support import TARGET, Deployment, check_run, main
+from audited_flows_support import TARGET, Deployment, check_run, main
 from local_preview import require
 
 # This journey's release-gate lanes (tools/qualify_interpreters.py reads them).
 GATE_LANES = {
-    "family": "bi devops",
+    "family": "schedule calendars, early starts and sequential backfills",
     "interpreters": "release",
     "summary": (
-        "the user's BI devops calendar and history, on SQLite and PostgreSQL: Pacific daily "
-        "ticks across both DST changes and two leap days, 2024 ticks and a 2024 schedule "
-        "backfill inside the calendar a start extends, an early start that still fires "
-        "today, and a sequential key backfill of the six-operation graph that rflow "
-        "backfills wait takes to the end; the lane's SDK reads run_context()'s interval and "
-        "key in every body."
+        "on SQLite and PostgreSQL, Pacific daily ticks across both DST changes and two leap "
+        "days, 2024 ticks and a 2024 schedule backfill inside the calendar a start extends, "
+        "an early start that still fires today, and a sequential key backfill of the "
+        "six-operation graph that rflow backfills wait takes to the end; the lane's SDK reads "
+        "run_context()'s interval and key in every body."
     ),
     "lanes": {
-        "bi_devops_history": (),
-        "postgres-bi_devops_history": ("--postgres",),
+        "schedule_calendar_history": (),
+        "postgres-schedule_calendar_history": ("--postgres",),
     },
 }
 
@@ -187,7 +185,7 @@ def native(case):
 
 
 def body(journey, postgres):
-    case = Deployment(journey, postgres, "bihistory", {"probe": PROBE}, extra=SCHEDULES,
+    case = Deployment(journey, postgres, "calendars", {"probe": PROBE}, extra=SCHEDULES,
                       graphs=("ops6",))
     try:
         calendar(case)
@@ -199,4 +197,4 @@ def body(journey, postgres):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(__doc__, "BI devops history", body))
+    raise SystemExit(main(__doc__, "schedule calendar history", body))
