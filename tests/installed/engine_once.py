@@ -188,9 +188,14 @@ def lose(case):
         [case.journey.flow, "run", case.source, *case.target, "--run-id", "first",
          "--workers", "3"], cwd=case.cwd, env=case.env, stdout=subprocess.DEVNULL, stderr=log)
     try:
-        case.wait("both bodies were lost", lambda: (case.cwd / "export.lost").exists()
-                  and (case.cwd / "refund.lost").exists()
-                  and case.state("other") == "succeeded", cli)
+        def lost_after_other():
+            other = case.state("other")
+            require(other not in ("held", "failed", "cancelled", "skipped"),
+                    f"lose: `other` ended {other} before the engine was killed")
+            return ((case.cwd / "export.lost").exists()
+                    and (case.cwd / "refund.lost").exists() and other == "succeeded")
+
+        case.wait("both bodies were lost", lost_after_other, cli)
         case.kill_engine(cli)
     finally:
         (case.cwd / "release").touch()
