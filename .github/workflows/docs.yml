@@ -18,10 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    env:
-      RUSTFLOW_DOCS_OUTPUT_ROOT: ${{ runner.temp }}/rustflow-docs
     steps:
       - uses: actions/checkout@v4
+      # A job's env cannot read the runner context; a step can.
+      - name: Place the docs output under the runner's temporary directory
+        run: echo "RUSTFLOW_DOCS_OUTPUT_ROOT=$RUNNER_TEMP/rustflow-docs" >> "$GITHUB_ENV"
       # The docs tools run on 3.13; the command-line reference is generated
       # with python3.14, whose argparse lays out --help as the pages show it.
       - uses: actions/setup-python@v5
