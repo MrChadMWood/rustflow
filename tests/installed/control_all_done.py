@@ -349,6 +349,9 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
     stop = ("--max-attempts", "3") if retry else ()
     first = invoke("initial DAG", "run", *source_args, *storage, *concurrency, *stop, code=1)
     resume = ("resume", *source_args, *storage)
+    # The exit status follows the settled run's state: a cancelled predecessor
+    # is done, so that run succeeds; a failed one fails the run.
+    settled = 0 if cancelled else 1
     if retry:
         deadline = pending(first, "b_parent", expected, started, delay_ms)
         retained = check_receipts(read_receipts, accepted)
@@ -430,7 +433,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
             require(snapshot() == before, "changed-rule refusal mutated the store")
             check_effects(cwd, 1, joined=False)
             source.write_text(dag, encoding="utf-8")
-        finished = invoke("resume with exact source after eligibility", *resume, code=1)
+        finished = invoke("resume with exact source after eligibility", *resume, code=settled)
     else:
         retained = {}
         finished = first
@@ -462,7 +465,7 @@ def check_case(journey, name, *, yaml=False, postgres=False, sdk=False):
                 "a body without a reply was not a child_protocol failure")
     check_effects(cwd, 2 if retry else 1, joined=joined, cancelled=cancelled)
     require(
-        json.loads(invoke("resume after the final report", *resume, code=1))
+        json.loads(invoke("resume after the final report", *resume, code=settled if retry else 1))
         == json.loads(finished),
         "repeated resume changed the report",
     )
