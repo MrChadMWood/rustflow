@@ -489,6 +489,10 @@ pub struct WorkerReport {
     pub failed: u64,
     /// Attempts whose fence was lost before they could complete.
     pub lost: u64,
+    /// Attempts released unstarted: their lease ended before the body
+    /// started, and the store accepted the release because no recovery had
+    /// settled them; the task was claimable again at once.
+    pub released: u64,
     /// Of `lost`: completions the deployment refused (a stale fence, for
     /// example of a worker that returned after its lease was recovered).
     pub rejected: u64,

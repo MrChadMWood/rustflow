@@ -345,6 +345,16 @@ fn run_job_traced(mut job: Job) -> Done {
             unavailable,
         };
     }
+    // Nothing of the body has run yet: a lease that already ended releases
+    // the attempt unstarted instead of starting the body only to stop it.
+    if job.stop.reason() == Some(StopReason::LeaseLost) {
+        return Done {
+            attempt,
+            outcome: Outcome::LeaseEndedBeforeStart,
+            placed: None,
+            unavailable,
+        };
+    }
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         job.program.run(&job.attempt, &job.stop)
     }))
@@ -458,7 +468,7 @@ fn paced(held: &[Held], outcome: &Outcome) -> Vec<Paced> {
         | Outcome::Throttled { report, .. }
         | Outcome::Deferred { report, .. }
         | Outcome::Evaluated { report, .. } => Some(report),
-        Outcome::Stopped(_) => return Vec::new(),
+        Outcome::Stopped(_) | Outcome::LeaseEndedBeforeStart => return Vec::new(),
     };
     let mut paced: Vec<Paced> = match report {
         Some(report) => report
@@ -2206,6 +2216,17 @@ impl<S: Store> Worker<'_, S> {
             limits: self.engine.limits().clone(),
             observe,
         };
+        // The lease counts from before the claim: a commit (of the claim or
+        // of its group) or a preparation that took longer than the lease
+        // has ended it already, and the body is not started.
+        let now = self.options.lease_clock.now();
+        if self
+            .running
+            .get(&attempt)
+            .is_some_and(|running| !running.capped && (running.lost || running.lease_until <= now))
+        {
+            return self.release_unstarted(&attempt);
+        }
         trace::end(trace::start(), "dispatch", Some(&attempt));
         if self
             .jobs
@@ -2589,6 +2610,38 @@ impl<S: Store> Worker<'_, S> {
         }
     }
 
+    /// Release an attempt whose body this worker never started because its
+    /// lease ended first: the store accepts it while no recovery has settled
+    /// the attempt, and the task is claimable again; otherwise the fence is
+    /// stale and the attempt is lost, as after any lease that ended. The
+    /// command is idempotent per fence, so an unknown commit is simply
+    /// repeated. It is never part of a group.
+    fn release_unstarted(&mut self, attempt: &str) -> Result<(), ExecError> {
+        let Some(running) = self.running.remove(attempt) else {
+            return Ok(());
+        };
+        self.overslept |= overslept(&running, self.options.lease_clock.now());
+        self.flush()?;
+        loop {
+            match self.engine.release_unstarted(&running.fence) {
+                Ok(()) => {
+                    self.report.released += 1;
+                    return Ok(());
+                }
+                Err(Error::CommitUnknown | Error::Store(StoreError::Transient(_))) => {
+                    thread::sleep(MIN_IDLE);
+                }
+                Err(Error::Rejected(Rejection::Inactive)) => return Err(ExecError::Inactive),
+                // Settled by a recovery: the loss policy decided.
+                Err(Error::Rejected(_)) => {
+                    self.report.lost += 1;
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     /// A body returned: build the envelope, retain it and complete.
     fn finish(
         &mut self,
@@ -2632,6 +2685,10 @@ impl<S: Store> Worker<'_, S> {
             Outcome::Stopped(StopReason::LeaseLost) => {
                 self.report.lost += 1;
                 return Ok(());
+            }
+            Outcome::LeaseEndedBeforeStart => {
+                self.running.insert(attempt.to_owned(), running);
+                return self.release_unstarted(attempt);
             }
             Outcome::Stopped(StopReason::Interrupted) => {
                 self.report.abandoned += 1;

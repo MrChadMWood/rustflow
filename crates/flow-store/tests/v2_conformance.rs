@@ -904,6 +904,121 @@ fn measure_submit_claim_and_complete_on_a_large_ready_queue() {
     assert_eq!(run.run, "wide");
 }
 
+/// A worker's release of an attempt it never started and an expiry recovery
+/// of the same attempt: whichever commits first is the one outcome. The
+/// first is paused inside its COMMIT; the second really waits on the writer
+/// lock, then finds the attempt settled.
+#[test]
+fn unstarted_release_and_expiry_recovery_have_one_winner() {
+    use flow_model::native_task::{Recovery, Rejection};
+    use flow_store_api::InvocationState;
+    use flow_store_api::testkit::{Controlled, Controls};
+    let scratch = Scratch::new("unstarted-race");
+    let path = scratch.database();
+    let mut setup = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let run = setup
+        .submit(&plan(&["expire-first", "release-first"]), &request("run"))
+        .unwrap();
+    let target = |task: &str| InvocationId {
+        run: run.run.clone(),
+        revision: run.revision.clone(),
+        task: task.into(),
+    };
+    let worker = setup.register_worker("worker", "host").unwrap();
+    // The recovering connection's clock is past every lease of the worker's.
+    let late = Controls::default();
+    late.advance(120_000);
+    let recovering = || {
+        Engine::open(Controlled::new(
+            SqliteStore::open(&path).unwrap(),
+            late.clone(),
+        ))
+        .unwrap()
+    };
+    let state = |task: &str| {
+        let mut e = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+        e.explain(&target(task), "observer")
+            .unwrap()
+            .unwrap()
+            .invocation
+            .state
+    };
+    let wait = Duration::from_secs(10);
+    for release_first in [true, false] {
+        let task = if release_first {
+            "release-first"
+        } else {
+            "expire-first"
+        };
+        let fence = setup
+            .claim(&worker, &Selector::only(&target(task)), 60_000)
+            .unwrap()
+            .unwrap()
+            .fence;
+        let mut releasing = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+        let mut recovery = recovering();
+        let (in_commit, first_in_commit) = mpsc::channel();
+        let (blocked, second_is_blocked) = mpsc::channel::<()>();
+        let hook =
+            move || in_commit.send(()).is_err() || second_is_blocked.recv_timeout(wait).is_err();
+        if release_first {
+            releasing
+                .store_mut()
+                .connection()
+                .commit_hook(Some(hook))
+                .unwrap();
+        } else {
+            recovery
+                .store_mut()
+                .inner
+                .connection()
+                .commit_hook(Some(hook))
+                .unwrap();
+        }
+        let (released, recovered) = std::thread::scope(|scope| {
+            BLOCKED.with(|slot| slot.replace(None));
+            if release_first {
+                let first = scope.spawn(move || releasing.release_unstarted(&fence));
+                first_in_commit.recv_timeout(wait).unwrap();
+                BLOCKED.with(|slot| slot.replace(Some(blocked)));
+                recovery
+                    .store_mut()
+                    .inner
+                    .connection()
+                    .busy_handler(Some(report_blocked))
+                    .unwrap();
+                let recovered = recovery.recover_expired(&target(task));
+                (first.join().unwrap(), recovered)
+            } else {
+                let id = target(task);
+                let first = scope.spawn(move || recovery.recover_expired(&id));
+                first_in_commit.recv_timeout(wait).unwrap();
+                BLOCKED.with(|slot| slot.replace(Some(blocked)));
+                releasing
+                    .store_mut()
+                    .connection()
+                    .busy_handler(Some(report_blocked))
+                    .unwrap();
+                let released = releasing.release_unstarted(&fence);
+                (released, first.join().unwrap())
+            }
+        });
+        assert!(
+            BLOCKED.with(|slot| slot.borrow().is_none()),
+            "the second really waited on the lock"
+        );
+        if release_first {
+            released.unwrap();
+            assert_eq!(recovered.unwrap(), Recovery::NotExpired);
+            assert_eq!(state(task), InvocationState::Ready);
+        } else {
+            assert_eq!(recovered.unwrap(), Recovery::Held);
+            assert!(matches!(released, Err(Error::Rejected(Rejection::Stale))));
+            assert_eq!(state(task), InvocationState::Held);
+        }
+    }
+}
+
 /// Two connections claim different invocations that write one asset. The
 /// first is paused inside its COMMIT; the second really waits on the writer
 /// lock, then finds the reservation and admits nothing.

@@ -1264,6 +1264,58 @@ fn completion_and_expiry_recovery_have_one_winner() {
 
 #[test]
 #[ignore = "requires a fresh disposable PostgreSQL database"]
+fn unstarted_release_and_expiry_recovery_have_one_winner() {
+    let schema = fresh_schema("unstarted");
+    initialize(&schema);
+    let (now, late) = (Controls::default(), Controls::default());
+    late.advance(i64::from(LEASE) + 60_000);
+    let (mut worker, mut recovery) = (engine(&schema, &now), engine(&schema, &late));
+    let run = worker
+        .submit(
+            &plan(vec![task("release-first"), task("expire-first")]),
+            &request("unstarted"),
+        )
+        .unwrap();
+    let w = worker.register_worker("worker", "host").unwrap();
+
+    // The release commits first; recovery waits, then finds nothing to settle.
+    let racing = id(&run, "release-first");
+    let fence = admit(&mut worker, &w, &racing).fence;
+    let (released, recovered) = race(
+        &mut worker,
+        |e| e.release_unstarted(&fence),
+        &mut recovery,
+        |e| e.recover_expired(&racing),
+        Meets::Waits,
+    );
+    released.unwrap();
+    assert_eq!(recovered.unwrap(), Recovery::NotExpired);
+    assert_eq!(state(&mut recovery, &racing), InvocationState::Ready);
+
+    // Recovery commits first (the task holds); the release waits, then is stale.
+    let racing = id(&run, "expire-first");
+    let fence = admit(&mut worker, &w, &racing).fence;
+    let (recovered, released) = race(
+        &mut recovery,
+        |e| e.recover_expired(&racing),
+        &mut worker,
+        |e| e.release_unstarted(&fence),
+        Meets::Waits,
+    );
+    assert_eq!(recovered.unwrap(), Recovery::Held);
+    assert!(matches!(released, Err(Error::Rejected(Rejection::Stale))));
+    assert_eq!(state(&mut worker, &racing), InvocationState::Held);
+    let holds: Vec<_> = worker
+        .holds(None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|hold| hold.task)
+        .collect();
+    assert_eq!(holds, ["expire-first"]);
+}
+
+#[test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
 fn concurrent_identical_completions_accept_once_and_replay_the_receipt() {
     let schema = fresh_schema("replay");
     initialize(&schema);

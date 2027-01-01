@@ -300,6 +300,10 @@ fn core_cases<B: Backend>() -> Vec<Case<B>> {
             expiry,
         ),
         (
+            "an_unstarted_release_is_accepted_only_while_no_recovery_settled_the_attempt",
+            unstarted_release,
+        ),
+        (
             "cancellation_never_relabels_a_dispatch_as_never_started",
             cancel_states,
         ),
@@ -937,6 +941,99 @@ fn expiry<B: Backend>(h: &mut Harness<B>) {
             ("retry".to_owned(), EventKind::Succeeded),
         ]
     );
+}
+
+fn unstarted_release<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let mut retry = task("expired");
+    retry.loss_policy = LossPolicy::RetrySafe;
+    let run = e
+        .submit(
+            &plan_of(vec![
+                task("released"),
+                retry,
+                task("held"),
+                task("scanned"),
+                task("cancelled"),
+            ]),
+            &request("one-run"),
+        )
+        .unwrap();
+    let task_id = |name: &str| id(&run, name);
+    let worker = e.register_worker("slow", "host").unwrap();
+    let released = admit(&mut e, &worker, &task_id("released"));
+    let expired = admit(&mut e, &worker, &task_id("expired"));
+    let held = admit(&mut e, &worker, &task_id("held"));
+    let scanned = admit(&mut e, &worker, &task_id("scanned"));
+    let cancelled = admit(&mut e, &worker, &task_id("cancelled"));
+    // Every lease ends before its worker started a body.
+    h.controls.advance(i64::from(LEASE) + 1);
+    let mut control = h.engine();
+
+    // Unsettled: accepted though the lease ended, with no hold and no retry
+    // spent, even for a task whose loss policy holds; a repeat is a no-op.
+    rejected(e.renew(&released.fence, LEASE), Rejection::Stale);
+    e.release_unstarted(&released.fence).unwrap();
+    e.release_unstarted(&released.fence).unwrap();
+    assert_eq!(state(&mut e, &task_id("released")), InvocationState::Ready);
+    assert_eq!(
+        control.recover_expired(&task_id("released")).unwrap(),
+        Recovery::NotExpired
+    );
+    rejected(e.complete(&succeed(&released, "late")), Rejection::Stale);
+    let again = admit(&mut control, &worker, &task_id("released"));
+    assert_eq!(again.fence.epoch, released.fence.epoch + 1);
+    assert_eq!((released.retries_used, again.retries_used), (0, 0));
+    // The accepted release replays; it never touches the new fence.
+    e.release_unstarted(&released.fence).unwrap();
+    assert_eq!(
+        state(&mut e, &task_id("released")),
+        InvocationState::Running
+    );
+    control.complete(&succeed(&again, "released")).unwrap();
+
+    // Expiry recovery settled it first: refused, whatever it decided.
+    assert_eq!(
+        control.recover_expired(&task_id("expired")).unwrap(),
+        Recovery::Ready
+    );
+    rejected(e.release_unstarted(&expired.fence), Rejection::Stale);
+    assert_eq!(
+        control.recover_expired(&task_id("held")).unwrap(),
+        Recovery::Held
+    );
+    rejected(e.release_unstarted(&held.fence), Rejection::Stale);
+    assert_eq!(state(&mut e, &task_id("held")), InvocationState::Held);
+    // A new fence took the task: the old one stays refused.
+    let retried = admit(&mut control, &worker, &task_id("expired"));
+    rejected(e.release_unstarted(&expired.fence), Rejection::Stale);
+    assert_eq!(state(&mut e, &task_id("expired")), InvocationState::Running);
+    // The current fence is released, its lease live or not.
+    e.release_unstarted(&retried.fence).unwrap();
+    assert_eq!(state(&mut e, &task_id("expired")), InvocationState::Ready);
+
+    // A recovery scan listed the attempt, then the release committed: the
+    // recovery finds nothing to settle. One outcome, no hold.
+    assert!(control.expired(10).unwrap().contains(&task_id("scanned")));
+    e.release_unstarted(&scanned.fence).unwrap();
+    assert_eq!(
+        control.recover_expired(&task_id("scanned")).unwrap(),
+        Recovery::NotExpired
+    );
+    assert_eq!(state(&mut e, &task_id("scanned")), InvocationState::Ready);
+    // Cancellation asked for meanwhile holds nothing the body never began.
+    assert_eq!(
+        control.cancel(&task_id("cancelled")).unwrap(),
+        C::HeldForRecovery
+    );
+    rejected(e.release_unstarted(&cancelled.fence), Rejection::Stale);
+    let holds: Vec<_> = control
+        .holds(None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|hold| hold.task)
+        .collect();
+    assert_eq!(holds, ["cancelled", "held"]);
 }
 
 fn cancel_states<B: Backend>(h: &mut Harness<B>) {
