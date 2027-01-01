@@ -11,6 +11,18 @@ import unittest
 from unittest.mock import patch
 
 from rflow import _local_cli, local
+from engine_standin import watched_through_run
+
+_WATCHED = watched_through_run()
+
+
+def setUpModule():
+    _WATCHED.start()
+
+
+def tearDownModule():
+    _WATCHED.stop()
+
 
 SOURCE = """\
 from rflow.local import task

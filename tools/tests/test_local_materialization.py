@@ -13,7 +13,19 @@ import unittest
 from unittest.mock import patch
 
 from rflow import _local_cli, local
+from engine_standin import watched_through_run
 from local_plan_check import admit_checks
+
+
+_WATCHED = watched_through_run()
+
+
+def setUpModule():
+    _WATCHED.start()
+
+
+def tearDownModule():
+    _WATCHED.stop()
 
 
 _TASK = "produce"

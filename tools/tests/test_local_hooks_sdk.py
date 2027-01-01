@@ -8,16 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from rflow import local
+from engine_standin import watched_through_run
 from local_plan_check import admit_checks
 
 
-def _watched_through_run(command, frame, *, stdout, stderr):
-    """These tests stand in for the engine by patching ``subprocess.run``; a
-    run or resume launch reaches it too, with its plan frame as the input."""
-    return local.subprocess.run(command, input=frame, stdout=stdout, stderr=stderr, check=False)
-
-
-_WATCHED = patch("rflow.local._watched", _watched_through_run)
+_WATCHED = watched_through_run()
 
 
 def setUpModule():
