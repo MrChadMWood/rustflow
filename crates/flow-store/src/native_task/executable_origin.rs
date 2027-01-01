@@ -396,7 +396,7 @@ impl<'a> CheckedNamedOrigin<'a> {
     }
 }
 
-/// Producer provenance only. The SDK alternative cannot enter the legacy
+/// Producer provenance only. The SDK alternative cannot enter the older
 /// stage, completion, or consumer APIs.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
@@ -797,7 +797,7 @@ impl SqliteTaskStore {
     }
 
     /// Join the exact pin to the normal first attempt under the SQLite writer
-    /// transaction. This route is not part of ordinary discovery or dispatch.
+    /// transaction. This route is not part of discovery or dispatch.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn claim_local_executable_origin<'a>(

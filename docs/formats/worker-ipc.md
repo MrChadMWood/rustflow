@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Worker IPC implementation progress — LF-T006
+# Worker IPC implementation progress
 
 Implemented: the pure twelve-message typed dispatch and a synchronous bounded
 Unix socket receive lane. This is not a completed supervisor, launch grant,
@@ -73,7 +73,7 @@ implementation user. No cgroup delegation is assumed or configured.
 
 An actual unprivileged user/PID-namespace probe succeeded using the installed
 util-linux `unshare` 2.42.2 and a trusted `-I -S` Python fixture. It created a
-namespace init, ordinary child, detached-session child and grandchild; acquired
+namespace init, plain child, detached-session child and grandchild; acquired
 pidfds after checking ancestry/start identity; killed the launcher; observed
 all four deaths and disappearance of their original process identities. Its
 binary/interpreter/fixture identities and actual results are retained under

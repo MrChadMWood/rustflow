@@ -534,7 +534,7 @@ with DAG('nested') as workflow:
 
     @unittest.skipUnless(os.environ.get("RUSTFLOW_BRANCH_PREDECESSOR"), "explicit pre-branch reader required")
     def test_predecessor_accepts_base_store_then_refuses_branch_semantics(self):
-        # Isolate the branch fence on this fresh empty legacy fixture; the later
+        # Isolate the branch fence on this fresh empty older fixture; the later
         # blueprint default has a separate actual-reader compatibility control.
         header = json.loads((self.workspace / "format.json").read_bytes()[5:])
         header["record_contracts"]["required_contracts"].pop("blueprint-provenance", None)

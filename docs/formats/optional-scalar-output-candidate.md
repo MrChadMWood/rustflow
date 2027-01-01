@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Optional scalar output — LF-T011 candidate increment
+# Optional scalar output
 
 ```python
 from rflow import DAG, task, ABSENT
@@ -44,7 +44,7 @@ from the bound completion proposal and rejects conflicting projections.
 
 An optional absent producer is SUCCEEDED with required_outputs COMPLETE. A DATA
 consumer still requires PRESENT selected data and is blocked before admission;
-ordinary CONTROL children can run after the producer succeeds. The current
+CONTROL children can run after the producer succeeds. The current
 bounded workflow summarizes blocked required work as FAILED/MISSING and retains
 blocked task paths; it does not invent a failed consumer attempt or waive data
 gates. Present null and zero-byte managed files remain available data, not absence.

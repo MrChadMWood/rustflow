@@ -636,7 +636,7 @@ def _request_message(message, stages, *, admitted_fixture=False, descriptor_mode
         raise ValueError("worker materialization request does not match local plan")
     if not mapped_batch and materialization_assets is not None and len(inputs) == 2:
         # A two-input batch requires the exact static materialization graph.
-        # A scalar-compatible frame alone does not prove distinct ordinary roots.
+        # A scalar-compatible frame alone does not prove distinct roots.
         _materialization_graph(_task_entries(tasks))
     if collect_yields:
         materialization_assets = _YieldSlots(materialization_assets)
@@ -805,7 +805,7 @@ class _FixtureDefer:
             or type(self.checkpoint) is not bytes
             or not 1 <= len(self.checkpoint) <= _DEFERRAL_FIXTURE_BYTES
         ):
-            # An invalid cooperative end is not an ordinary failure or retry.
+            # An invalid cooperative end is not a failure or retry.
             raise SystemExit(2)
         return {
             "version": 1,
@@ -1232,7 +1232,7 @@ def main(*, private_decoder=None, report=False):
         failure = exc
         response = {"version": 1, "status": "failed"}
     except BaseException:
-        # Process cancellation/system exit is not an ordinary task exception.
+        # Process cancellation/system exit is not a task exception.
         os._exit(2)
     try:
         if os.getpid() != owner:

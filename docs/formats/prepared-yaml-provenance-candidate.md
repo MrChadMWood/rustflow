@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Prepared YAML task provenance — LF-T011 increment
+# Prepared YAML task provenance
 
 Request precision with `python -m rflow.prepare --yaml workflow.yaml
 --source-locations ...` (or `prepare_yaml(..., source_locations=True)`). The default
@@ -28,7 +28,7 @@ literal in the generated entry, not as a known source resource. Opted-in prepara
 keeps that compatible entry data and additionally retains the same bytes under
 the exact reserved resource path `rustflow-source/workflow.yaml`. A dependency
 collision refuses. No other `.yaml` resource is implicitly treated as author code.
-The ordinary resources/ZIP format is unchanged; there is no new prepared version,
+The resources/ZIP format is unchanged; there is no new prepared version,
 record domain, table, scheduler, or writer. Old readers retain their old meanings;
 old prepared YAML without origins continues with whole-root fallback.
 
@@ -64,7 +64,7 @@ diagnostic response can be omitted when it does not fit, without changing the
 refusal code. This passive rejection grants no execution or apply authority and
 does not require opted-in prepared-source retention.
 
-This delivers successful task-declaration location anchors and ordinary native
+This delivers successful task-declaration location anchors and plain native
 execution/source-free inspection. It does not close full-node spans, all YAML error
 locations/semantics, branch/planning parity, Q07, full LF-T011, aggregate M64, or release
 qualification. The existing Python/YAML normalized-context parity oracle still

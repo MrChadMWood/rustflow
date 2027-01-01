@@ -1,4 +1,4 @@
-"""Follow an accepted ordinary capture through an installed SQLite DAG."""
+"""Follow an accepted capture through an installed SQLite DAG."""
 
 import argparse
 import json

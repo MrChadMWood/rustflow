@@ -1,4 +1,4 @@
-"""LF-T003 independent bytes and native passive-process boundary tests."""
+"""Independent identity bytes and native passive-process boundary tests."""
 import hashlib
 import importlib.util
 import json

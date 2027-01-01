@@ -29,8 +29,8 @@ const CHAIN: [&str; 3] = [
     r#"{"name":"c","inputs":{"y":"b"},"after":["a"]}"#,
 ];
 
-/// Which plans the dispatcher sends where. Every engine row is an ordinary
-/// scalar DAG feature; every legacy row names its facet.
+/// Which plans the dispatcher sends where. Every engine row is a
+/// scalar DAG feature; every older row names its facet.
 #[test]
 fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_route() {
     let engine: &[&[&str]] = &[
@@ -137,7 +137,7 @@ fn dispatch_table_sends_scalar_dags_to_the_engine_and_keeps_every_facet_on_its_r
 /// timeout (part of the plan revision), `exchange_ms` the claim lease of the
 /// command's worker (seven exchanges, not part of any task's spec), whatever
 /// else the plan declares (artifacts, named outputs, a deferral, a trigger
-/// rule), which the old route refused beside budgets.
+/// rule), which the PreviewStore route refused beside budgets.
 #[test]
 fn budgets_lower_onto_attempt_timeouts_and_the_worker_lease() {
     let budgets = |task_ms: u32, exchange_ms: u32| {
@@ -229,7 +229,7 @@ fn once_scopes_lower_onto_once_only_write_scopes() {
     let mut engine = Engine::open(MemoryStore::initialize(NAMESPACE)).unwrap();
     engine.submit(&lowered.plan, &lowered.request).unwrap();
     // The old once route's refusals do not apply on the engine, and they
-    // still guard the old route.
+    // still guard the PreviewStore route.
     assert!(routed(&raw, false).is_err());
     let wide: Vec<String> = (0..70)
         .map(|n| format!(r#"{{"name":"t{n:02}","inputs":{{}},"once":[{{"asset":"wh:t{n:02}"}}]}}"#))
@@ -263,7 +263,7 @@ fn routed(raw: &str, engine: bool) -> std::result::Result<Plan, Vec<&'static str
 
 #[test]
 fn stage_two_rows_are_lifted_only_on_the_engine_and_d6_replaces_the_no_inputs_rule() {
-    // A join with retry and a deadline: refused on the old route, admitted here.
+    // A join with retry and a deadline: refused on the PreviewStore route, admitted here.
     let join = frame(&[
         r#"{"name":"a","inputs":{}}"#,
         r#"{"name":"j","inputs":{},"after":["a"],"trigger_rule":"all_done","retry":{"delay_ms":1},"deadline_at_ms":4102444800000}"#,
@@ -394,7 +394,7 @@ fn lowering_maps_edges_rules_retry_and_deadline_and_the_engine_admits_it() {
 }
 
 /// Authored retry reaches the engine's `RetryPolicy` range: 10,000 retries,
-/// 30-day delays, a cap and jitter lower exactly; a plan an old route takes
+/// 30-day delays, a cap and jitter lower exactly; a plan that the PreviewStore route takes
 /// keeps that route's bounds; each key out of range has its own code on
 /// either route; the canonical form leaves old policies' revisions alone.
 #[test]
@@ -597,7 +597,7 @@ fn retry_on_names_reach_the_engine_policy_and_its_revision() {
 }
 
 /// A recording task's retry is admitted and lowered on the engine, where a
-/// failure publishes no record; the old routes (artifact root, subset)
+/// failure publishes no record; the PreviewStore routes (artifact root, subset)
 /// still refuse it.
 #[test]
 fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
@@ -652,7 +652,7 @@ fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
             "{old}: {refused:?}"
         );
     }
-    // Without retry the old routes' recording rows admit the same tasks.
+    // Without retry the PreviewStore routes' recording rows admit the same tasks.
     let plain = raw.replace(r#","retry":{"delay_ms":1000,"max_retries":2}"#, "");
     let artifacts = plain.replacen(r#""tasks""#, r#""artifacts":true,"tasks""#, 1);
     assert!(
@@ -666,7 +666,7 @@ fn a_recording_task_retries_on_the_engine_and_is_refused_on_old_routes() {
 /// A recording task's loss policy, with its retry, is admitted on the
 /// engine (`engine::lower` sets it on the task's spec): a lost attempt's
 /// fence is stale once recovery settles it, so only the succeeding
-/// attempt's records commit. Every old route (a plan that an artifact
+/// attempt's records commit. Every PreviewStore route (a plan that an artifact
 /// root or a subsettable recording keeps there) still refuses it.
 #[test]
 fn a_recording_task_declares_a_loss_policy_on_the_engine_and_is_refused_on_old_routes() {
@@ -1030,7 +1030,7 @@ fn submit_list_inspect_explain_and_cancel_many_runs_in_one_sqlite_deployment() {
     let mut words = RUN.to_vec();
     words.extend(["--slots", "0"]);
     // A first run pinned to a provisioned deployment is admitted only by the
-    // old route, so even a plain plan goes back with it; with engine-only
+    // PreviewStore route, so even a plain plan goes back with it; with engine-only
     // bounds the pin is a usage error.
     let mut pinned = RUN.to_vec();
     pinned.extend(["--expect-incarnation", "provisioned"]);
@@ -1142,16 +1142,16 @@ fn older_recovery_and_linked_resume_forms_name_their_engine_command() {
 
 #[test]
 fn a_plain_run_goes_to_the_old_route_only_for_a_store_the_old_route_opens() {
-    let scratch = Scratch::new("old-route");
+    let scratch = Scratch::new("PreviewStore");
     let db = scratch.db();
     let raw = frame(&CHAIN);
-    // A store the old route wrote is that route's to continue or refuse.
+    // A store the PreviewStore route wrote is that route's to continue or refuse.
     drop(flow_store::native_task::SqliteTaskStore::initialize(&db, "old").unwrap());
     match dispatch(args(RUN, &db), raw.as_bytes(), None) {
         Ok(Outcome::Legacy(bytes)) => assert_eq!(bytes, raw.as_bytes()),
-        _ => panic!("an old-route store did not go back to its route"),
+        _ => panic!("a PreviewStore database did not go back to its route"),
     }
-    // An engine deployment restamped with the old route's or an unknown
+    // An engine deployment restamped with the PreviewStore route's or an unknown
     // format belongs to neither route: it stays with the engine, which
     // refuses it by name (tools/tests/installed_engine_store.py checks the
     // installed commands; this build has no worker loop), and it is unchanged.
@@ -1171,7 +1171,7 @@ fn a_plain_run_goes_to_the_old_route_only_for_a_store_the_old_route_opens() {
                     dispatch(args(&words, &engine), raw.as_bytes(), None),
                     Ok(Outcome::Legacy(_))
                 ),
-                "format {version}: {verb} went to the old route"
+                "format {version}: {verb} went to the PreviewStore route"
             );
             words.extend(["--slots", "0"]);
             let message = failure(dispatch(args(&words, &engine), raw.as_bytes(), None));
@@ -1734,7 +1734,7 @@ fn recovery_lists_inspects_and_resolves_engine_holds() {
             "{message}"
         );
     }
-    // The actor is a name; the explanation is an ordinary sentence.
+    // The actor is a name; the explanation is a sentence.
     let audit = |actor: &str, explanation: &str| {
         call(&[
             "recovery",
@@ -2170,7 +2170,7 @@ fn lowering_names_the_module_and_definitions_commit_to_the_code() {
     engine.submit(&bare.plan, &bare.request).unwrap();
 }
 
-/// Only the engine imports a module: old routes refuse module-level code
+/// Only the engine imports a module: the PreviewStore routes refuse module-level code
 /// and installed modules, which they cannot run.
 #[test]
 fn module_level_code_and_installed_modules_are_refused_on_old_routes() {

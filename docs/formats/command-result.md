@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -61,7 +61,7 @@ contains `root_source_snapshot_id`, `diagnostic`, `sources` (verified snapshot,
 relative `module_paths`, captured `source_utf8`), `retained_bytes_verified: true`
 and `semantic_mapping_verified: false`. It contains **no** `source_map` or
 `definition_id`: diagnostic geometry is not graph success or semantic proof.
-Ordinary rejection replay preserves the same error. Both native routes need no
+Rejection replay preserves the same error. Both native routes need no
 author files, archive, interpreter, grants or writer; corrupt retained bytes or
 foreign origins refuse rather than falling back to an author path.
 
@@ -83,7 +83,7 @@ genesis records and digests are unchanged. Old manifests remain readable; they
 do not authorize writing the new evidence variant. An old store receives only
 the essential native cycle error if this capability is absent, not a rewritten
 header. Old closed readers may reject the new required capability/fact/terminal
-variant; updated readers accept legacy rejections as `NATIVE_AT_REJECTION`
+variant; updated readers accept older rejections as `NATIVE_AT_REJECTION`
 testimony, without pretending they had independently installed graph evidence.
 
 The new variant uses one `SOURCE_CYCLE_DIAGNOSTIC_INSTALLED` fact in the existing
@@ -126,7 +126,7 @@ terminal removes its marker, details or spans. They require the native associati
 and historical sequence order (SOURCE < construction < normal receipt < proof <
 terminal), the original diagnostic, real witness members/edges, canonical pointers,
 and rederived retained module bytes/aliases/ranges. Missing/corrupt/future or
-substituted evidence refuses; it cannot select a weaker legacy decoder. This
+substituted evidence refuses; it cannot select a weaker older decoder. This
 prevents a rehashed false self-cycle or a geometry-valid different call from
 replacing the original rejection. It does not claim cryptographic authenticity
 against a trusted native controller or a coordinated rewrite of all native facts

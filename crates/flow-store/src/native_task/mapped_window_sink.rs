@@ -865,7 +865,7 @@ pub(super) fn check_claim(
         plan.verify_expected(expected)?;
         return Ok(plan.data_receipts(tx, deployment)?.is_some());
     }
-    // The scalar roots remain ordinary; the sink requires the explicit route.
+    // The scalar roots remain unprotected; the sink requires the explicit route.
     Ok(plan.roots.iter().any(|root| &root.id == id))
 }
 
@@ -967,7 +967,7 @@ pub(super) fn validate_completion(
         OutcomeStatus::Failed => require(bundle.is_none() && plan.pin.mixed.is_none())?,
     }
     // A v1 failed completion leaves the exclusion held. Its exact replay
-    // publishes nothing and is checked by the ordinary full command comparison.
+    // publishes nothing and is checked by the full command comparison.
     if !replay || completion.status == OutcomeStatus::Succeeded {
         verify_claim(tx, &plan, fence, replay)?;
     }
@@ -976,7 +976,7 @@ pub(super) fn validate_completion(
 
 impl SqliteTaskStore {
     /// Atomically stage one output authority and its exact same-run edges in a
-    /// fresh ordinary SQLite deployment. Does not grant a live sink fence.
+    /// fresh SQLite deployment. Does not grant a live sink fence.
     pub fn submit_mapped_window_sink(
         &mut self,
         request: &MappedWindowSink,

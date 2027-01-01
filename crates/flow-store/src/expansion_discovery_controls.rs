@@ -226,7 +226,7 @@ pub(super) fn ordinary_guard_history_controls(
             }
         }
         // Diagnostic rows are not a supported-capacity/profile witness. Replay
-        // the genuinely admitted ordinary task through its public native API.
+        // the genuinely admitted task through its public native API.
         expansion_publication::arm_guard_probe();
         let replay = store
             .admit_construction_task(
@@ -1501,7 +1501,7 @@ fn publication_controls<'a>(
     let next_id = event("command", 245);
     next["command_id"] = next_id.clone().into();
     // Existing explicit reuse-eligible grammar pins a request-specific owner
-    // policy. The ordinary same-owner/baseline V1 policy-collision refusal is
+    // policy. The same-owner/baseline V1 policy-collision refusal is
     // retained in native-v4, not fixed or reclassified by this control.
     next["arguments"]["reuse_eligible"] = true.into();
     let mut next_commands = object!({"up":event("command",246),"down":event("command",247)});
@@ -2025,7 +2025,7 @@ fn seal_controls(store: &mut Store<'_>, workflow: &str, discovery: &str) {
         .connection
         .execute_batch("ROLLBACK TO seal_orphan; RELEASE seal_orphan;")
         .unwrap();
-    // Swap valid slot facts/receipts coherently: ordinary authentication still
+    // Swap valid slot facts/receipts coherently: authentication still
     // succeeds, but deterministic membership offsets must reject this history.
     store
         .connection

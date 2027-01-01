@@ -2,7 +2,7 @@
 
 `tests/installed/ordinary_renewal.py --runner-loss` exercises one handoff in the
 [portable microbatch requirement](../architecture/initial-release.md#portable-microbatch-processing-and-reproducible-failure-testing-2-december-2026):
-loss of an ordinary runner **after renewal but before acceptance**. The default
+loss of a runner **after renewal but before acceptance**. The default
 renewal cases keep the runner alive through a scalar body, an object encoder, or
 the task cutoff. The installed `ordinary_resume.py` and the R32-I
 `ordinary_recovery.py` binding kill a runner **after explicit cancellation**;
@@ -27,7 +27,7 @@ markers. Allow about a minute of wall time. It observes the real initial
 35-second lease and waits past it with the body still at its file barrier.
 A read-only SQL snapshot must show the same epoch-1 attempt, deployment and
 worker, still in `dispatch`, with the renewed deadline capped at the original
-absolute task cutoff. The ordinary resume helper verifies and kills only the
+absolute task cutoff. The resume helper verifies and kills only the
 venv's native coordinator by pidfd, waits for the wrapper to report the kill,
 then releases the live body. The fixture records the late return path inside the
 renewed window, observes its owned Python worker exit, and uses only that pinned

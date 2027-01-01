@@ -1,4 +1,4 @@
-//! SQLite ordinary trigger tasks; schedule delivery remains separate.
+//! SQLite trigger tasks; schedule delivery remains separate.
 
 #[path = "sensor_evaluation.rs"]
 pub(crate) mod sensor;
@@ -118,7 +118,7 @@ impl PreparedRoot {
         })
     }
 
-    /// The evaluator and dispatcher must agree on which ordinary prepared
+    /// The evaluator and dispatcher must agree on which prepared
     /// roots can cross a sensor request.
     fn parse_sensor(ordinary_plan: &[u8], task: &str, retained_inputs: &[u8]) -> Result<Self> {
         let target = Self::parse(ordinary_plan, task, retained_inputs)?;
@@ -193,7 +193,7 @@ impl PreparedRoot {
         offered: &InvocationId,
     ) -> Result<Option<ResolvedRoot<'p>>> {
         // Native namespaces can be valid task keys without being a valid
-        // workspace for an ordinary ResultBundle. Refuse before claim.
+        // workspace for a ResultBundle. Refuse before claim.
         if store.deployment() != deployment
             || !is_event_id("workspace", &deployment.namespace)
             || self.catalog_cut() != schedule.target()
@@ -361,7 +361,7 @@ impl ResolvedRoot<'_> {
             task: &self.prepared.plan.tasks[self.prepared.task],
             source: &self.prepared.plan.source,
             invocation: self.invocation.clone(),
-            // The native root has no edges. The checked ordinary bindings are
+            // The native root has no edges. The checked bindings are
             // satisfied by the cut's retained scalar values, not fresh work.
             predecessors: vec![],
             retained: self

@@ -3,11 +3,11 @@
 Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_postgres_test.py WHEEL [--evidence DIR]
 
 The exact wheel, in a fresh virtual environment, runs two operator-approved
-four-task DAG runs (old route) and then one plain `rflow run` of the same DAG
+four-task DAG runs (the PreviewStore route) and then one plain `rflow run` of the same DAG
 (execution engine) in one PostgreSQL 16.4 database, a plain engine run in a
-second database and a dependent scalar materialization chain (old route) in a
+second database and a dependent scalar materialization chain (the PreviewStore route) in a
 third. `rflow catalog export-workspace-postgres` reads four deployments, one
-profile each (the mixed database has an old-route and an engine deployment),
+profile each (the mixed database has a PreviewStore and an engine deployment),
 through SELECT-only Unix-socket logins, each in one read-only snapshot, and
 seals one generation of packs with the web app as its index.html. Refusals
 keep the previous head and leave the database dump unchanged. With the
@@ -41,7 +41,7 @@ from read_model import HEAD, Export  # noqa: E402
 from workspace_sqlite_test import DAG, DAG_TASKS, generation_files, visit  # noqa: E402
 
 DATABASES = ("ws_approved", "ws_chain", "ws_stock")
-# One profile per deployment: ws_approved holds an old-route and an engine
+# One profile per deployment: ws_approved holds a PreviewStore and an engine
 # deployment; ws_engine names the engine one.
 DEPLOYMENTS = (("ws_approved", "flow_native_v1"), ("ws_engine", "flow_native_v2"),
                ("ws_chain", "flow_native_v1"), ("ws_stock", "flow_native_v2"))
@@ -86,8 +86,8 @@ def produce(pg):
 
     for db in DATABASES:
         pg.sql("postgres", f"CREATE DATABASE {db}")
-    # An old-route materialization store, for the old-store reader.
-    pg.command("old-route materialization", old_materialization.command(pg.flow, chain, cas),
+    # A PreviewStore materialization store, for the old-store reader.
+    pg.command("PreviewStore materialization", old_materialization.command(pg.flow, chain, cas),
                cwd=cwd, env=pg.flow_env("ws_chain"))
     # A plain run takes the execution engine, with two concurrent task bodies.
     report = flow("ws_stock", "run", dag, "--postgres", "--workers", "2")
@@ -102,7 +102,7 @@ def produce(pg):
         tasks = report["runs"][name]["tasks"]
         require(len(tasks) == 4 and all(t["succeeded"] for t in tasks.values()), f"{name} incomplete")
     # A plain run beside the approved runs: the engine's schema in the same
-    # database as the old route's.
+    # database as the PreviewStore route's.
     report = flow("ws_approved", "run", dag, "--postgres")
     require(report["route"] == "engine" and report["state"] == "succeeded", f"ws_approved: {report}")
     runs["ws_engine"] = report["run"]
@@ -224,7 +224,7 @@ def journey(pg, work):
     stale.touch(mode=0o600)
     stale.write_text(json.dumps(dict(profiles[0][1], deployment_incarnation="0" * 32)), encoding="utf-8")
     export(pg, catalog, [*paths[1:], stale], error=UNAVAILABLE)
-    # A profile pins its deployment, engine or old route, by namespace too.
+    # A profile pins its deployment, engine or the PreviewStore route, by namespace too.
     other = cwd / "other.json"
     other.touch(mode=0o600)
     other.write_text(json.dumps(dict(profiles[1][1], namespace="workspace:other")), encoding="utf-8")
@@ -365,7 +365,7 @@ def main():
         # The PostgreSQL server and every RustFlow process are stopped here.
         browse(work / "http", raw, root, asset, key, hops, inc, engine, evidence)
     print(f"PASS installed PostgreSQL {version} rustflow.read/2 workspace export: five runs from four deployments "
-          f"in three databases (one database holds an old-route and an engine deployment), refusals keep the "
+          f"in three databases (one database holds a PreviewStore and an engine deployment), refusals keep the "
           f"head, the GET-only web app read one old run from its index leaf and pack, opened an engine run, "
           f"searched runs and tasks, opened the asset, followed three predecessor hops and passed the real-export "
           f"journey with axe: {wheel}")

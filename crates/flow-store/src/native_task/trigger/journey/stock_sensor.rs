@@ -1,4 +1,4 @@
-//! Stock SQLite acceptance and a wheel-installed ordinary evaluator race.
+//! Stock SQLite acceptance and a wheel-installed evaluator race.
 
 use super::*;
 use serde_json::{Value, json};

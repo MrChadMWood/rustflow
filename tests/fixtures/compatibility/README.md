@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../../../docs/architecture/initial-release.md) supersedes old mandatory constraints here.

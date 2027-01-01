@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Native startup observations — LF-T053 development slice
+# Native startup observations
 
 `rflow help`, `rflow --help`, `rflow version` and `rflow --version` dispatch through
 `crates/flow-cli/src/bootstrap.rs`: constant native text, no workspace/config
@@ -19,7 +19,7 @@ target/debug/rflow version --json --startup-observation
 target/debug/rflow version --json --startup-observation --no-startup-timing
 ```
 
-The optional observation appears under the ordinary terminal CommandResult's
+The optional observation appears under the terminal CommandResult's
 `data.startup_observation`; stdout remains one JSON envelope. These flags require
 help/version and `--json`, with no duplicates. `--no-startup-timing` requires the
 observation flag. Invalid combinations reject before workspace command execution.

@@ -7,16 +7,16 @@ use crate::{
     ordinary_retry::RetryPolicy,
 };
 
-/// Hard ceiling on the tasks of one ordinary plan. It protects the whole-plan
+/// Hard ceiling on the tasks of one plan. It protects the whole-plan
 /// transactions (atomic submission, resume verification, run cancellation and
 /// source-free inspection), which read or write every task at once. Readiness
 /// and dispatch never depend on it: they page through bounded candidate sets.
 pub const MAX_PLAN_TASKS: usize = 100_000;
-/// Default configured task limit of one ordinary plan. A deployment may set any
+/// Default configured task limit of one plan. A deployment may set any
 /// limit from 1 to [`MAX_PLAN_TASKS`]; a larger plan is refused at submission.
 pub const DEFAULT_PLAN_TASKS: usize = 100_000;
 
-/// One ordinary invocation and its immutable predecessor and retry declarations.
+/// One invocation and its immutable predecessor and retry declarations.
 #[derive(Debug, Clone, Copy)]
 pub struct PreviewSubmission<'a> {
     pub invocation: &'a Invocation,
@@ -54,7 +54,7 @@ pub fn validate_named_preview_plan(
     validate_plan(tasks, false, Some(producer), None)
 }
 
-/// Ordinary plan whose asset tasks each pin their own materialization contract.
+/// Plan whose asset tasks each pin their own materialization contract.
 /// `contracts` maps each asset task to its contract digest; every other task
 /// shares one plan-wide contract (scalar, local bytes, or object descriptors).
 /// The caller must bind each digest to its retained contract and write set.
@@ -77,7 +77,7 @@ pub fn validate_asset_preview_plan(
     validate_plan_with(tasks, false, None, None, contracts)
 }
 
-/// Structural validation for the unconfigured ordinary scalar route.
+/// Structural validation for the unconfigured scalar route.
 /// The caller must check the reserved namespace and scalar output contract.
 pub fn validate_scalar_preview_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {
     validate_plan(tasks, true, None, None)
@@ -151,7 +151,7 @@ fn validate_plan_with(
     }
     Ok(())
 }
-/// Separately configured execution budgets of one ordinary plan, recorded with
+/// Separately configured execution budgets of one plan, recorded with
 /// the plan so resume, restore and source-free inspection see the same values.
 ///
 /// * `task_ms` bounds waiting for one attempt's task process (import, codec
@@ -306,7 +306,7 @@ impl TerminalRule {
 
 pub type TerminalRules = std::collections::BTreeMap<String, TerminalRule>;
 
-/// Native run prefix reserved for operator-approved ordinary runs. Other
+/// Native run prefix reserved for operator-approved runs. Other
 /// reserved preview, materialization, trigger and stock runs never use it.
 pub const APPROVED_RUN_PREFIX: &str = "approved:";
 
@@ -333,7 +333,7 @@ pub fn is_approved_run(run: &str) -> bool {
             .is_some_and(approved_name)
 }
 
-/// Structural validation for one approved ordinary scalar plan: the shared
+/// Structural validation for one approved scalar plan: the shared
 /// plan rules, an approved run, no classified retry, Hold or retry-safe loss.
 /// The caller checks the scalar output contract and the stored invocations.
 pub fn validate_approved_plan(tasks: &[PreviewSubmission<'_>]) -> Result<(), Rejection> {

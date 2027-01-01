@@ -135,7 +135,7 @@ def tasks(stdout):
 
 
 # The execution engine's states for each state the tutorials name.
-# A plan a frozen old route still runs reports `status` in those names.
+# A plan the frozen PreviewStore route still runs reports `status` in those names.
 ENGINE_STATES = {"succeeded": {"succeeded"}, "pending": {"waiting", "ready"}}
 
 

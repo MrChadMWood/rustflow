@@ -8,7 +8,7 @@ use flow_model::result_bundle::{
 };
 
 enum RequiredOutputs {
-    /// An ordinary asset task's declared outputs; matching needs the commit.
+    /// An asset task's declared outputs; matching needs the commit.
     Asset(AssetOutputContract),
     Empty(EmptyOutputContract),
     Materialized(MaterializedOutputContract),

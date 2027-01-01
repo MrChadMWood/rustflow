@@ -63,7 +63,7 @@ impl PostgresTasks {
     }
 
     /// Verify the attached active deployment, retained link for the exact parent
-    /// revision, exact target graph, and current ordinary state in one read-only
+    /// revision, exact target graph, and current state in one read-only
     /// snapshot. This never reads the parent or grants dispatch authority.
     pub fn verify_local_preview_linked_resume(
         &self,
@@ -207,7 +207,7 @@ pub(crate) fn initialize_preview(
 }
 
 // Keep the expected mode outside the manifest relation. Losing that relation
-// (or its singleton) must not make a linked store look like an ordinary one.
+// (or its singleton) must not make a linked store look like a one.
 fn expects_link(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     let row = tx
         .query_opt(

@@ -296,7 +296,7 @@ fn destination_with_gate(
     {
         return Err(Error("ARCHIVE_CLEANUP_INCOMPLETE"));
     }
-    // Even an injected open failure must leave an ordinary owned directory
+    // Even an injected open failure must leave an owned directory
     // removable. Reopen only inside S; a real permission/protection loss refuses.
     if root.is_none() {
         root = Some(File::from(

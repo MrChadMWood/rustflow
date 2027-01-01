@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -32,7 +32,7 @@ system environment or global network settings are changed.
 Network calls here are deliberate fixture probes. This is not packet/syscall
 monitoring proving that arbitrary core paths never attempt network calls. Namespace
 and connect observations are retained in the workflow evidence packet. No network
-restriction is added to the ordinary product profile, and trusted same-user code
+restriction is added to the product profile, and trusted same-user code
 is not represented as sandboxed. The helper's existing PID/user qualification is
 not automatically a supported-target qualification of this test-only net mode.
 

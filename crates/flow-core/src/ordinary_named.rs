@@ -1,4 +1,4 @@
-//! Checked declaration lowering for the finite ordinary named-output graph.
+//! Checked declaration lowering for the finite named-output graph.
 
 pub mod yaml;
 
@@ -36,7 +36,7 @@ pub struct NamedPlan<'a> {
     pub consumer: NamedTask<'a>,
     pub parameter: &'a str,
     pub selected_slot: &'a str,
-    /// The SDK declares a required managed JSON result. This is the ordinary
+    /// The SDK declares a required managed JSON result. This is the
     /// codec selection for that result; the executable builder still needs a
     /// native completion contract that accepts it on the named-input route.
     pub consumer_result: ObjectCodec,
@@ -44,7 +44,7 @@ pub struct NamedPlan<'a> {
 
 /// Lower a content-bound workspace Definition after SDK construction. The
 /// caller still owns source, callable and environment authentication. The
-/// consumer's SDK `result` declaration selects an ordinary codec, but this
+/// consumer's SDK `result` declaration selects a codec, but this
 /// projection does not assign a native output-contract digest.
 pub fn lower_definition<'a>(
     record: &'a Value,

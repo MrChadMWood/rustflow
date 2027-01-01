@@ -46,7 +46,7 @@ fn assert_unregistered_destination_gate(root: &Path, db: &Path, archive: &Path, 
             assert!(matches!(export(destination, archived), Err(IO)));
         }
     };
-    // An unrelated ordinary source cannot switch an enrolled destination,
+    // An unrelated source cannot switch an enrolled destination,
     // even with a valid archive selection or with no archive at all.
     assert_denied(&paths.destination);
     assert_eq!(fs::read_dir(&paths.destination).unwrap().count(), 2);

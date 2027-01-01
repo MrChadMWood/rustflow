@@ -95,7 +95,7 @@ pub(super) fn definition(definition: &mut Value, p: &OperationalProfile) {
     let Some(case) = CASE.with(Cell::get) else {
         return;
     };
-    // Reuse the ordinary unused task declaration, not a second fixture builder.
+    // Reuse the unused task declaration, not a second fixture builder.
     let mut collector = definition["payload"]["tasks"][1].clone();
     collector["path"] = "collector".into();
     collector["bindings"] = object!({
@@ -137,8 +137,8 @@ pub(super) fn definition(definition: &mut Value, p: &OperationalProfile) {
             );
     }
     if matches!(case, Case::ClosedTwo { .. }) {
-        // This positive is ordinary noncredentialed JSON completion. Do not
-        // bypass restrictive policy on the legacy fixture's dummy secret.
+        // This positive is noncredentialed JSON completion. Do not
+        // bypass restrictive policy on the older fixture's dummy secret.
         definition["payload"]["tasks"][0]["bindings"]
             .as_object_mut()
             .unwrap()

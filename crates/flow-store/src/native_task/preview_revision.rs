@@ -39,7 +39,7 @@ pub struct PreviewRerun {
     /// outputs and resolves retained producer codecs without the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objects: Option<ObjectPlan>,
-    /// Captured from verified ordinary parent pins.
+    /// Captured from verified parent pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplied_inputs: Option<PreviewLinkedInputs>,
     /// Stock named fanout evidence. The object plan is its derived
@@ -638,7 +638,7 @@ mod tests {
     use crate::native_task::local_preview::MAX_ARTIFACT_BYTES;
     use flow_model::{artifact_ref::ArtifactRef, identity::blob_digest};
 
-    // Canonical bytes of an ordinary rerun before repair was added.
+    // Canonical bytes of a rerun before repair was added.
     const UNREPAIRED_MANIFEST: &str = concat!(
         r#"{"parent":{"namespace":"workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912","incarnation":"original"},"#,
         r#""parent_revision":"sha256:41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d","#,

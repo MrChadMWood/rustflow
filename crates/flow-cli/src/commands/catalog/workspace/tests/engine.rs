@@ -308,7 +308,7 @@ fn an_engine_run_on_the_v2_store_projects_into_the_read_model() {
 }
 
 /// `export-workspace` takes each SQLite file in its own format: an
-/// execution-engine deployment and an old-route store of one workspace seal
+/// execution-engine deployment and a PreviewStore store of one workspace seal
 /// into one generation, and the engine file is read without being written.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1457,7 +1457,7 @@ fn exports_apply_flow_overrides_and_carry_source_only_when_asked() {
         tasks.iter().all(|t| t["code"]["source"].is_string()),
         "{tasks:?}"
     );
-    // Without the option, or read beside old-route sources, no source.
+    // Without the option, or read beside PreviewStore sources, no source.
     let plain = engine_source::export(&snapshot, "sqlite", false).unwrap();
     assert!(plain.facts.tasks.iter().all(|t| t.source.is_none()));
     let all = engine_source::source(&snapshot, "sqlite").unwrap();

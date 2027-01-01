@@ -1,4 +1,4 @@
-//! Dedicated Unix-socket owners for ordinary scalar execution.
+//! Dedicated Unix-socket owners for scalar execution.
 
 use super::{
     Error, Graph, Mode, ObjectStore, Preparation, Publication, Result,
@@ -51,7 +51,7 @@ pub(super) enum Route {
     Scalar,
     Bytes,
     Json,
-    /// Operator-approved ordinary runs in one shared local database.
+    /// Operator-approved runs in one shared local database.
     Approved,
 }
 
@@ -698,7 +698,7 @@ impl Worker {
         self.accepted_response(result)
     }
 
-    /// Accept an ordinary asset task's verified local outputs and verdicts.
+    /// Accept an asset task's verified local outputs and verdicts.
     pub(super) fn complete_assets(
         &mut self,
         completion: &Completion,

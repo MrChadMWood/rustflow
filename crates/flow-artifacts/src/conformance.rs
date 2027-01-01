@@ -672,7 +672,7 @@ fn list_and_delete(store: &dyn ArtifactStore) {
         store.list(Some("nope"), 1),
         Err(ArtifactError::Invalid(_))
     ));
-    // A rewrite after a delete is an ordinary put.
+    // A rewrite after a delete is a put.
     assert_eq!(store.put_bytes(b"swept").unwrap(), doomed);
     store.verify(&doomed).unwrap();
 }

@@ -171,7 +171,7 @@ with DAG('cancel') as workflow:
                 self.assertEqual(json.loads(restored.stdout), cancellation)
                 self.assertFalse(self.task_marker.exists())
         # Same-owner writer replay/admission refusal was exercised before damage.
-        # A new ordinary writer must NOT bypass unfinished-workflow recovery just
+        # A new writer must NOT bypass unfinished-workflow recovery just
         # to reach cancellation replay; passive restoration remains exact above.
         with database(f'file:{self.workspace}/metadata.sqlite?mode=ro', uri=True) as connection:
             before = {table: connection.execute(f'SELECT * FROM {table} ORDER BY 1').fetchall() for table in tables}

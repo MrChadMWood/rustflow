@@ -76,11 +76,10 @@ RUSTFLOW_STARTUP_TEST_BINARY="$PWD/target/startup-block-test-bin/flow-stripped" 
   .venv-dev/bin/python -B -m unittest tools.tests.test_startup_measure tools.tests.test_startup_cache -v
 ```
 
-The legacy suites still build their native dependency locked/offline; the explicit
+The older suites still build their native dependency locked/offline; the explicit
 test-binary override selects a separately bound artifact without replacing Cargo's
 output. Actual statistical campaigns require a quiet selected machine and resolved
-prospective approvals. This lane does not claim confirmation, full PB-01 or any
-LF-T043/T044/T046/T047 exit. Old fixture/protocol JSON remains immutable; v13 is a
+prospective approvals. This lane does not claim a confirmed result. Old fixture/protocol JSON remains immutable; v13 is a
 source-bound successor fixture, not a retroactive update of performance-v20.
 
 `linux_trace.observe` is a development-only own-child observer using prepared

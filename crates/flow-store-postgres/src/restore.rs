@@ -143,7 +143,7 @@ fn lock_deployment_state(
 ) -> Result<(bool, bool), Error> {
     validate(valid_deployment(copied))?;
     check_format(tx)?;
-    // Exclusive against every ordinary writer, not passive snapshot reads.
+    // Exclusive against every writer, not passive snapshot reads.
     let row = tx
         .query_opt(
             concat!(

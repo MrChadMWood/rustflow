@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -30,7 +30,7 @@ Construction omits this parameter from user bindings without calling the body.
 Explicit `context=` overrides, positional/defaulted/untyped reserved context
 parameters reject. Exact string annotations `TaskContext` and
 `rflow.TaskContext` are accepted for postponed annotations; arbitrary annotation
-expressions are never evaluated. Other ordinary parameters retain exact argument
+expressions are never evaluated. Other parameters retain exact argument
 binding/default behavior. These checks use `UNSUPPORTED_PYTHON_CALLABLE` or
 `INVALID_AUTHORING_DEFINITION`; native admission separately rejects forged
 `context` input bindings with `UNSUPPORTED_TASK_BINDING`.
@@ -48,9 +48,9 @@ The object carries no channel handle, workspace/store, scheduler, publisher or
 secret resolver. File-declared tasks additionally receive the native-bound staging
 helper described in [decorated-file-output-candidate.md](decorated-file-output-candidate.md);
 it proposes output and cannot grant Result/installation authority. Read-only behavior is an API boundary,
-not hostile-code sandboxing: trusted Python can bypass ordinary object mechanics.
+not hostile-code sandboxing: trusted Python can bypass object mechanics.
 Current opaque/noncacheable task contracts remain unchanged; context access does
-not assert deterministic reuse. Legacy undecorated callables retain their older
+not assert deterministic reuse. Older undecorated callables retain their older
 dictionary context until their separate contract is revised.
 
 The SDK and bootstrap byte changes invalidate prior executable/environment

@@ -15,7 +15,7 @@ UTF-8 text (at most 16 KiB), including whitespace. It does not reserialize
 the artifact, infer a schema, or consult a latest-version selector. Missing,
 corrupt, oversized or non-UTF-8 bytes yield no new verdict.
 
-`evaluate_local_text_check` uses `CheckedOutputContract`, the ordinary
+`evaluate_local_text_check` uses `CheckedOutputContract`, the
 hold-only claim, and `complete_local_materializations`. The diagnostic
 artifact identifies the exact check slot and verdict. A valid text mismatch
 records `FAIL` in a successfully executed evaluation; task acceptance alone

@@ -145,7 +145,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                 reused_group = began["reuse"]["action"] == "REUSE";
             }
         }
-        // This immutable capability hint only avoids probing ordinary workflows.
+        // This immutable capability hint only avoids probing workflows.
         // Native selection/allocation/permission still recheck their authority.
         let expansion_scheduling = replay.is_none() && store.expansion_scheduling_enabled()?;
         let deadline = Instant::now()
@@ -246,7 +246,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
         )
     }
 
-    /// Execute one sealed instance through the ordinary native worker
+    /// Execute one sealed instance through the native worker
     /// lifecycle. This deliberately permits no local overlap; Store admission
     /// independently reconstructs all reservations, including generated work.
     pub fn run_keyed_child(
@@ -358,11 +358,11 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
         )
     }
 
-    /// Commit completed ordinary selector decisions without dispatching work.
+    /// Commit completed selector decisions without dispatching work.
     /// Useful at a finite controller checkpoint; the Store retains all authority.
     pub fn resolve_branches(&mut self) -> Result<(), Error> {
         // Immutable definition hint only; native decisions still authenticate
-        // fresh completion/provenance and ownership. Ordinary workflows incur
+        // fresh completion/provenance and ownership. Workflows incur
         // no extra Store operation or history reconstruction.
         if !self.branches_declared {
             return Ok(());
@@ -463,7 +463,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
                         && let Some(step) = self.store.workflow_expansion_step(&id, path)?
                     {
                         // Initial dynamic dispatch remains sequential and
-                        // shares the same ordinary worker pipeline. Never
+                        // shares the same worker pipeline. Never
                         // treat an active family as its reserved template.
                         if !self.in_flight.is_empty() {
                             self.drain_target = Some(path.clone());
@@ -625,7 +625,7 @@ impl<'a, 'p> PythonWorkflow<'a, 'p> {
     }
 }
 
-/// Shared ordinary task lifecycle. Both workflow dispatch and an explicit
+/// Shared task lifecycle. Both workflow dispatch and an explicit
 /// standalone invocation use this same admission/permission/worker path.
 struct TaskDispatcher<'a, 'p> {
     store: &'a mut Store<'p>,

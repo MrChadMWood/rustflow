@@ -1,4 +1,4 @@
-"""Verify exact stock ordinary ancestry with source and CAS offline.
+"""Verify exact stock ancestry with source and CAS offline.
 
 `rflow catalog upstream` reads the DATA ancestry of one accepted engine
 attempt from the deployment alone. A copy whose retained acceptances or

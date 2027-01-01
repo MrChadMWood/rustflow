@@ -1,4 +1,4 @@
-//! Check the exact installed AssetWorkflow and bind it to the ordinary stock
+//! Check the exact installed AssetWorkflow and bind it to the stock
 //! whole-asset publication. This file supplies neither a writer nor worker.
 use super::super::wire::MAX_SOURCE_BYTES;
 use super::{Error, MAX_ARTIFACT_BYTES, Plan, PreviewMaterialization, Result};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::io::Read;
 
 pub(super) fn read_source(input: &mut impl Read) -> Result<Vec<u8>> {
-    // An explicit length separates the exact authored bytes from the ordinary
+    // An explicit length separates the exact authored bytes from the
     // plan frame. Bound each independently before reading either body.
     let mut size = [0; 4];
     input.read_exact(&mut size).map_err(|_| Error::Contract)?;

@@ -1,4 +1,4 @@
-//! Shared ordinary output extent preparation and sealed-prefix CAS installation.
+//! Shared output extent preparation and sealed-prefix CAS installation.
 use crate::native_artifacts::LocalArtifacts;
 use flow_model::{artifact_ref::ArtifactRef, ordinary_object::ObjectFailure};
 use rustix::fs::{self, SealFlags};

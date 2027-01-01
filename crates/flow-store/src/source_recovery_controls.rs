@@ -184,7 +184,7 @@ fn closed_source_recovery_rolls_back_reached_owner_authority_terminal_and_projec
             assert_eq!(result["workflow"]["execution"], "SUCCEEDED");
             let after = catalog(&store.connection);
             // Coherently stripping recovery fields cannot reinterpret a recovered
-            // terminal as legacy while its immutable authority still exists.
+            // terminal as an older one while its immutable authority still exists.
             store
                 .connection
                 .execute_batch("SAVEPOINT recovery_downgrade")

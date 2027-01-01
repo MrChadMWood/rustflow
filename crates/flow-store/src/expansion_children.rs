@@ -141,7 +141,7 @@ impl Snapshot<'_> {
             if child["child"]["workflow_id"] != workflow {
                 return Err(Error("WORKFLOW_SCOPE_MISMATCH"));
             }
-            // A legacy allocation still needs its original full candidate join.
+            // An older allocation still needs its original full candidate join.
             if initial["construction"]["definition"]["payload"]["keyed_expansions"]["format_version"]
                 != 2
             {
@@ -233,7 +233,7 @@ impl Store<'_> {
         }
         // The native context has checked the entire effective profile. Reuse
         // its existing immutable allocation for the immediate preparation;
-        // legacy/no-context paths keep the offered profile unchanged. Earlier
+        // older/no-context paths keep the offered profile unchanged. Earlier
         // join/scope refusals precede this optional ownership handoff. Select
         // only this child's verified context, never an unrelated outer scope.
         let profile_owner = child
@@ -486,7 +486,7 @@ fn read_child_uncached(
 
 /// Receipt data after native fact/slot/projection joins. This has no Value
 /// dereference or task/row authority. Complete producer/Definition validation
-/// remains required; conversion for legacy callers is explicit.
+/// remains required; conversion for older callers is explicit.
 pub(super) struct AllocationReceipt {
     envelope: allocation_envelope::Envelope,
     child: allocation_envelope::Child,
@@ -1023,7 +1023,7 @@ fn visit_raw_member_receipts(
 }
 
 /// Resolve a task from its native command membership, never from caller task
-/// bytes. Ordinary commands keep the original immutable Definition lookup.
+/// bytes. Commands keep the original immutable Definition lookup.
 #[cfg(test)]
 pub(super) fn task_for_command<'a>(
     c: &Connection,
@@ -1237,7 +1237,7 @@ fn task_proof_after_context<'a>(
         TaskLookup::Authored(task) => return Ok(TaskProof::Authored(task)),
         TaskLookup::Allocated(key) => key,
     };
-    // Fresh permission may already have populated the ordinary plain-task
+    // Fresh permission may already have populated the plain-task
     // computation. Its internal JSON representation remains unchanged.
     if let Some(task) = read_operation::memo_prepared(c, &key, || Ok(None))? {
         return Ok(TaskProof::Child(task));
@@ -1853,7 +1853,7 @@ pub(super) fn with_fresh_task_for_command<'a, T>(
             return Err(Error("CORRUPT_STORE"));
         }
         if native {
-            // GEN deliberately bypasses ordinary memoization. The complete
+            // GEN deliberately bypasses memoization. The complete
             // prefix has already retained the native candidate for immediate
             // consumers; an unused memo-key and owned clone add no proof.
             return consume(std::borrow::Cow::Owned(verified.task), p);

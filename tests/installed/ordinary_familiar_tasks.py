@@ -1,10 +1,10 @@
 """Exercise the project case A task story end to end with an exact installed wheel.
 
-A fresh venv installs only the wheel. Ordinary Python tasks then return an
+A fresh venv installs only the wheel. Python tasks then return an
 integer, False and None, retry once after a classified failure, wait on a
 control-only dependency, compact local files without declaring an asset, join
 a failed and a successful branch with a tolerant all_done rule, and produce a
-declared asset. Each run reaches ordinary success through `rflow run` or `flow
+declared asset. Each run reaches success through `rflow run` or `flow
 materialize` alone: no business check, publication or approval command. The
 same story runs on SQLite or (with --postgres) disposable socket-only
 PostgreSQL 16.
@@ -113,7 +113,7 @@ def notify():
 
 
 def rows(report, expected):
-    # Ordinary scalar DAGs run on the execution engine: `state` per task.
+    # Scalar DAGs run on the execution engine: `state` per task.
     require(report.get("route") == "engine", f"not an engine report: {report}")
     tasks = report["tasks"]
     require(tasks.keys() == expected.keys(), f"unexpected tasks: {sorted(tasks)}")
@@ -225,7 +225,7 @@ def check_story(backend):
     })
     require((backend.root / "tolerant" / "summarized").exists(), "join did not run")
 
-    # A declared asset task materializes with its ordinary return; no other command.
+    # A declared asset task materializes with its return; no other command.
     store = backend.store("asset")
     produced = json.loads(backend.invoke(
         "declared asset task", [flow, "materialize", "dag.py", *store], "asset",

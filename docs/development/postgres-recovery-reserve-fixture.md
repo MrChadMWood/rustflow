@@ -20,7 +20,7 @@ variables, not passwords. Validate the actual server version and settings.
 
 | Lane | Held slots (default) | Fixture roles |
 | --- | ---: | --- |
-| Ordinary | 2 | `fixture_producer`: 1; `fixture_holder`: 1. With a larger budget, scale only holders. `fixture_overflow` has its own credential for the positive preflight and one subsequently denied startup; it is not a third allotment. |
+| Task (`ordinary`) | 2 | `fixture_producer`: 1; `fixture_holder`: 1. With a larger budget, scale only holders. `fixture_overflow` has its own credential for the positive preflight and one subsequently denied startup; it is not a third allotment. |
 | Control | 1 | `fixture_control`: 1 |
 | Recovery | 2 | `fixture_discovery`: 1; `fixture_replay`: 1 |
 | Admin | 1 | Socket peer `postgres`: setup exits before probes; observer enters last. This is a harness limit, not a superuser role cap. |
@@ -37,7 +37,7 @@ size); there is no retry/reconnect or budget refund.
 
 The producer commits an inventory record and matching fixture receipt in
 one transaction without any read or replay grant. The launcher retains
-the producer, all ordinary holders, and the control session, then requires
+the producer, all holders, and the control session, then requires
 the preflighted overflow role's fresh startup to hit PostgreSQL's reserved
 connection denial. Without closing those held sessions, it opens separate
 discovery and replay owners and finally the admin observer. The discovery
@@ -45,7 +45,7 @@ owner must read exactly `commit-1` from inventory; the independent replay
 owner must read exactly `accepted:version-1` for that receipt key. Cross-role
 queries and the replay mutation must fail with `42501`, and control and admin
 must complete positive SQL exchanges with both recovery sessions still live.
-The admin observes the positive occupant count, then each ordinary client
+The admin observes the positive occupant count, then each client
 proves it still responds on the same held psql pipe. Commands and expected
 results are in the JSON plan.
 

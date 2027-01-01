@@ -55,7 +55,7 @@ pub trait GatedOnceBody {
 
     fn run(&mut self, fence: &Fence, inputs: Self::Inputs) -> Self::Value;
 
-    /// Produce the exact nonsecret ordinary outcome bytes for the pinned contract.
+    /// Produce the exact nonsecret outcome bytes for the pinned contract.
     fn prepare(&mut self, value: &Self::Value) -> Result<Vec<u8>, Self::Error>;
 }
 
@@ -92,7 +92,7 @@ impl<C, P> std::fmt::Debug for RegisteredOnceError<C, P> {
 pub type RegisteredOnceResult<T, C, P> = Result<Option<Accepted<T>>, RegisteredOnceError<C, P>>;
 
 /// The selector can only match a registered invocation; it cannot supply
-/// pins or select an implementation. No miss or error falls back to ordinary
+/// pins or select an implementation. No miss or error falls back to
 /// execution or replacement. `None` is not proof no admission committed.
 /// Do not retry dispatch after an ambiguous response.
 pub fn run_registered_once<S: RegisteredOnceCommands, B: GatedOnceBody>(

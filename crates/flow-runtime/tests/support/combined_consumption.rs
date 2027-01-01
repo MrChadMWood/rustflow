@@ -826,7 +826,7 @@ fn registered_combined_does_not_retry_after_lost_acknowledgments() {
                 DispatchGate::Authorized
             }
         );
-        // Even an authorized combined hold is not a legacy consumption lookup.
+        // Even an authorized combined hold is not an older consumption lookup.
         // TracedInbox rejects any attempt to look up the destination operation.
         assert!(matches!(
             lookup_held(&store, &mut destination, &plan.id).unwrap(),

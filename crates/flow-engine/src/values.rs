@@ -209,7 +209,7 @@ pub fn asset_bound(writes: &str) -> bool {
 /// A recorded materialization ([`crate::assets`]) that is its asset's
 /// current one (no later materialization of the same asset and partition
 /// was accepted) is always kept: it is the asset's value. A superseded
-/// materialization is an ordinary value, and the value rules decide it.
+/// materialization is a value, and the value rules decide it.
 /// A value of a task that writes an asset scope but records no
 /// materialization for it says nothing about which version is current, so
 /// it is kept, as before materializations were recorded.
@@ -826,7 +826,7 @@ fn sweep_decision<T: Tx + ?Sized>(
                 }
                 // Stored again after its removal, and named by nothing:
                 // condemned again once older than the grace, removed by
-                // a later pass; a younger copy is an ordinary new object.
+                // a later pass; a younger copy is a new object.
                 Some(row) if row.state == CondemnedState::Deleted => {
                     if now_ms - object.modified_at_ms >= policy.grace_ms {
                         mutations.push(Mutation::PutCondemned(CondemnedRow {

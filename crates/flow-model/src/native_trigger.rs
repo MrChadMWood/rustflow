@@ -7,7 +7,7 @@ pub const MAX_TRIGGER_CURSOR_BYTES: usize = 4096;
 pub const MAX_TRIGGER_REQUEST_BYTES: usize = 4096;
 pub const MAX_TRIGGER_REQUESTS: usize = 64;
 
-/// A bounded catalog cut for one ordinary task, with no resources or custom
+/// A bounded catalog cut for one task, with no resources or custom
 /// capabilities. Only the catalog authority may publish it to a backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogTaskCut {
@@ -75,7 +75,7 @@ impl TriggerRequest {
         })
     }
 
-    /// `Err` denotes a malformed reserved envelope; `Ok(None)` is opaque legacy intent.
+    /// `Err` denotes a malformed reserved envelope; `Ok(None)` is opaque older intent.
     pub fn catalog_cut(&self) -> Result<Option<&str>, crate::native_task::Rejection> {
         let Some(bytes) = self.payload.strip_prefix(CATALOG_REQUEST_PREFIX) else {
             return Ok(None);

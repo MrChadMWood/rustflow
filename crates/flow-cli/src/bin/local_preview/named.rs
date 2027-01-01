@@ -1,4 +1,4 @@
-//! The stock named-output adapter to the ordinary worker's claim/lease loop.
+//! The stock named-output adapter to the worker's claim/lease loop.
 use super::{Entry, Error, Mode, Plan, Preparation, PreviewStore, Result, child, object_io, wire};
 use flow_model::{
     Limits,

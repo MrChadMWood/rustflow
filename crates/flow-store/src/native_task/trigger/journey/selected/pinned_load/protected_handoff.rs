@@ -1,4 +1,4 @@
-//! Check the sensor side of admission on one existing native root. An ordinary
+//! Check the sensor side of admission on one existing native root. A
 //! catalog root can match every pin and still lack the protected declaration.
 
 use super::*;
@@ -189,7 +189,7 @@ pub(super) fn check(
     generic_protected_submit(&mut writer);
     assert!(read_invocation(&writer.conn, &root.id).unwrap().is_none());
 
-    // Deliberately exercise the existing ordinary root lane as a lookalike:
+    // Deliberately exercise the existing root lane as a lookalike:
     // it inserts the exact invocation but cannot express a gated declaration.
     // No trigger ACK or worker call follows.
     assert!(matches!(

@@ -29,7 +29,7 @@ struct Line<'a> {
 }
 
 // No continuations, string prefixes, non-ASCII identifiers, tabs or multiline
-// literals. Escapes inside ordinary strings are opaque data, never executable.
+// literals. Escapes inside strings are opaque data, never executable.
 fn lines(source: &str, limit: usize) -> Option<Vec<Line<'_>>> {
     lexical_lines(source, limit, false)
 }
@@ -407,7 +407,7 @@ fn has_encoding_declaration(source: &str) -> bool {
 }
 
 /// Derive only from native-checked retained bytes. `None` selects the unchanged
-/// legacy descriptor rather than rejecting an otherwise supported project.
+/// older descriptor rather than rejecting an otherwise supported project.
 pub fn derive(source: &str, interpreter: &Value, limits: Limits) -> Result<Option<Value>, Error> {
     let layout = source
         .splitn(3, '\n')
@@ -529,7 +529,7 @@ pub fn derive(source: &str, interpreter: &Value, limits: Limits) -> Result<Optio
 }
 
 /// Revalidate the exact closure and entry eligibility; an alleged successor can
-/// never fall back to legacy. Call before accepting a new descriptor and again
+/// never fall back to an older descriptor. Call before accepting a new descriptor and again
 /// against retained captures before worker permission.
 pub fn verify(source: &str, descriptor: &Value, limits: Limits) -> Result<(), Error> {
     if !is_semantic(descriptor) {
@@ -585,7 +585,7 @@ fn layout_manifest(manifest: &Value, limits: Limits) -> Result<Value, Error> {
 
 /// V2 environments bind the finite semantic closure. Exact archives, module
 /// digests and byte counts remain authenticated by the SourceSnapshot, not
-/// relabelled as semantic module files. None preserves the exact legacy path.
+/// relabelled as semantic module files. None preserves the exact older path.
 pub fn layout_environment(source: &str, limits: Limits) -> Result<Option<Value>, Error> {
     if !source
         .splitn(3, '\n')

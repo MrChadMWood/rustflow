@@ -4,10 +4,10 @@ Usage: CATALOG_BROWSER_PYTHON -B web/app/tests/workspace_sqlite_test.py INSTALLE
 
 The installed wheel builds six dedicated native databases: a weekly two-day
 partitioned publication, its stopped (held) sibling and a dependent scalar
-materialization chain on their old routes, and a plain four-task DAG run
+materialization chain on their PreviewStore routes, and a plain four-task DAG run
 and a `record_assets` run with three checks and a static-domain run
 selecting two partitions (`rflow run`) on the execution engine. `rflow catalog export-workspace` seals
-every retained run of all six, old-route and engine alike, into one
+every retained run of all six, PreviewStore and engine alike, into one
 generation of the versioned read model: content-addressed packs of paged
 collections, point-read resources, paged relations and derived indexes, with
 the web app as the export's index.html. Refusals keep the served head. With
@@ -72,7 +72,7 @@ def report(rows, base):
 """
 # R32-G07: on SQLite the engine DAG's first task binds an asset declared
 # with a description, owners and tags (the PostgreSQL journey runs DAG as
-# approved old-route runs, which take no asset bindings).
+# approved PreviewStore runs, which take no asset bindings).
 ENGINE_DAG = DAG.replace("from rflow.local import task\n", """\
 from rflow.local import AssetView, asset, task
 
@@ -82,7 +82,7 @@ orders = asset("dw:orders", description="One row per order.",
 """).replace("@task\ndef extract():", '@task(bind={"orders": "dw:orders"})\ndef extract(orders: AssetView):')
 assert ENGINE_DAG.count("dw:orders") == 2
 # The plain DAG runs on the execution engine; `export-workspace` reads its
-# store beside the old-route stores of the other sources.
+# store beside the PreviewStore stores of the other sources.
 DAG_TASKS = ("clean", "enrich", "extract", "report")
 # R32-G04: a recording task on the execution engine materializes one asset
 # with three checks: one passes, one fails and the warn check reports
@@ -118,7 +118,7 @@ def summary(rows):
                        checks={"positive": True, "balanced": False})
 """.replace("FIXTURE", repr(str(ORDERS_V1)))
 DAYS = ("civil-day:1730592000", "civil-day:1730764800")
-# R32-M4-01 PT-10: a run of a static-domain asset selecting two of its
+# A run of a static-domain asset selecting two of its
 # three keys. The selection and the domain are exported; until the body
 # returns per-partition outputs (PT-06b) the run fails its output contract
 # and writes no record, so its outcome is not asserted here and per-slice
@@ -172,7 +172,7 @@ def build_sources(flow, work):
         db = state / "native.sqlite"
         args = [verb, source, "--db", db]
         if verb == "materialize":
-            # An old-route materialization store, for the old-store reader.
+            # A PreviewStore materialization store, for the old-store reader.
             (state / "cas").mkdir(mode=0o700)
             written = subprocess.run(
                 old_materialization.command(flow, source, state / "cas", db=db),
@@ -219,7 +219,7 @@ def check_export(catalog, sources, runs, reply):
     assert data["format"]["version"] == "2.3" and data["captured_at"].endswith("Z")
     assert root["generation"] == reply["generation"] and data["cut"]["digest"] == reply["cut"]
     assert (catalog / "generations" / root["generation"] / "root.json").read_bytes() == ex.raw
-    # The web app is the whole frontend; the legacy reader is not shipped.
+    # The web app is the whole frontend; the older reader is not shipped.
     for name in browser_test.APP_FILES:
         assert (catalog / name).read_bytes() == (browser_test.DIST / name).read_bytes(), name
     for legacy in ("catalog.js", "source.js", "catalog.css", "app.html"):
@@ -242,7 +242,7 @@ def check_export(catalog, sources, runs, reply):
     # No invocation or attempt collections: both are reached through runs.
     assert "invocations" not in data["collections"] and "attempts" not in data["collections"]
     assert "invocations" not in data["derived"]["id_index"]
-    # Two old-route databases reuse one stock run ID; the deployment tells
+    # Two PreviewStore databases reuse one stock run ID; the deployment tells
     # them apart. The engine names its run.
     exported = ex.collection("runs")
     assert sorted((r["deployment"]["id"], r["id"]) for r in exported) == sorted([
@@ -347,7 +347,7 @@ def check_export(catalog, sources, runs, reply):
     assert all(e["layer"] == "execution" for e in inputs)
     # R32-G01: each engine task's code location, docstring, retry policy and
     # declared slots, and each accepted value's size and digest, never its
-    # bytes; the old-route sources do not record them.
+    # bytes; the PreviewStore sources do not record them.
     lines = ENGINE_DAG.splitlines()
     tasks = {(t["deployment"]["id"], t["id"]): t for t in ex.collection("tasks")}
     for name in DAG_TASKS:
@@ -508,7 +508,7 @@ def journey(catalog, root, inc, hops, runs, evidence):
             expect(page.get_by_test_id("task-description")).to_contain_text("Add the late row.")
             expect(page.get_by_test_id("task-retry")).to_have_text("none")
 
-            # One stock run ID in two old-route deployments: search lists
+            # One stock run ID in two PreviewStore deployments: search lists
             # each; the engine run is found by its own ID.
             page.keyboard.press("/")
             box = page.get_by_role("combobox", name="Search")
@@ -656,7 +656,7 @@ def main():
         work = Path(scratch) / "work"
         work.mkdir()
         browse(flow, work, evidence)
-    print("PASS installed SQLite: one rustflow.read/2 workspace export from three old-route databases and three "
+    print("PASS installed SQLite: one rustflow.read/2 workspace export from three PreviewStore databases and three "
           "execution-engine databases; refusals preserve the head; with sources offline, the GET-only web app "
           "read one old run from its index leaf and pack, showed the engine run's timeline, attempts and DATA "
           "inputs, found one stock run ID in two deployments and the engine run by its ID, showed two civil-day "

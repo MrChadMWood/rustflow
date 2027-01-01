@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -18,11 +18,11 @@ erase those source-global prerequisites. Complete retry values are compared, so
 missing members and explicit null are not equated by a lookup candidate. No new
 schema hash, migration, resealing or default activation is selected by the fixes.
 Parent contracts: LF-T056 / LF-DX018, D22–D23. Existing FILES_COMPAT v2,
-legacy receipts, default initialization and frozen baseline are unchanged.
+older receipts, default initialization and frozen baseline are unchanged.
 
 ## Consumer and authority
 
-An ordinary prepared Python producer publishes immutable bounded segments and
+A prepared Python producer publishes immutable bounded segments and
 predecessor-linked generation manifests, then updates its registered head. An
 explicit finite native command captures verified segments and commits physical
 occurrence evidence, a version-bound facet delta and a fair catalog continuation
@@ -75,7 +75,7 @@ generation. A closed source is not polled without a new registration/catalog.
 
 A head contains exact registration ID, producer ID, generation ID, publication
 sequence and manifest digest. The fixture policy is one trusted producer owner
-per head. The ordinary helper acquires an exclusive owner marker, compares the
+per head. The helper acquires an exclusive owner marker, compares the
 expected prior head, writes/syncs immutable segment, writes/syncs manifest, then
 durably replaces the head. Crashed owner markers are not automatically stolen.
 This is a qualified single-owner fixture, not a multi-writer object CAS adapter
@@ -182,7 +182,7 @@ normal cut/mutation-bound native authentication. Runtime producer access remains
 read/list-only, and producer manifest bytes/digests are unchanged.
 With an unchanged head, a later finite invocation may use that authenticated
 retained manifest content rather than rereading producer manifests. It still reads
-and rechecks the current head and selected segment, and a new head uses ordinary
+and rechecks the current head and selected segment, and a new head uses
 full chain validation. This is immutable capture reuse, not proof promotion across
 a write or authority to accept a new producer version without validation.
 
@@ -198,7 +198,7 @@ The physical key fact's entity, causal sequence and owner bind the exact native
 primary; complete independent primary/record/key/projection traversal still derives
 and checks every expected key and the reverse lanes. The projected key row must
 match the exact key/intent/sequence and body. This is not asserted-key authority or
-a header-only miss proof. Legacy FILES_COMPAT v2 key bodies keep all four original
+a header-only miss proof. Older FILES_COMPAT v2 key bodies keep all four original
 fields. Earlier indexed readers refuse the new required capability before mutation.
 
 ## Finite continuation and resource scope

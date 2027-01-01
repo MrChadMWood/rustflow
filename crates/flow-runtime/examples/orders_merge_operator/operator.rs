@@ -1,4 +1,4 @@
-//! Private Linux service-account entry points; not ordinary task authoring.
+//! Private Linux service-account entry points; not task authoring.
 use crate::private_operator_config::{read_private_config, validate_private_database};
 use flow_model::{
     Error,

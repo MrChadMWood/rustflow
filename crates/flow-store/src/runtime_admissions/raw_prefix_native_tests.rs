@@ -80,7 +80,7 @@ impl Fixture {
             params![id, compact, compact_digest],
         )
         .unwrap();
-        // Row assertions are outside any operation; all ordinary prefix rows
+        // Row assertions are outside any operation; all prefix rows
         // exist and agree. The native full-budget control below reaches mint,
         // then fails on binding, proving unrelated earlier loader gates pass.
         let rows: (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = c
@@ -208,7 +208,7 @@ fn observe(
     assert_eq!(take_command_encoding_mint_probe(), (mints, mints));
     if latched {
         assert_eq!(read_operation::step(c, 0), Err(Error("RESOURCE_LIMIT")));
-        // An ordinary successful caller result must not erase the meter latch.
+        // A successful caller result must not erase the meter latch.
         assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
     } else {
         // Zero remaining is not itself a failure/latch. Preserve the ORIGINAL

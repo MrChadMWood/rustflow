@@ -980,7 +980,7 @@ fn stale_definition_ids_cannot_authenticate_template_creation_or_composed_edge_c
             }
         }
     }
-    // This legacy shape/semantic validator does not authenticate content IDs.
+    // This older shape/semantic validator does not authenticate content IDs.
     flow_model::workflow::validate_definition(&stale, &p).unwrap();
     let before = stale.clone();
     assert_eq!(
@@ -1474,7 +1474,7 @@ fn managed_only_declarations_are_conservatively_counted_without_reinterpreting_l
     let graph = template.graph_envelope(2, &exact, &mut |_| Ok(())).unwrap();
     assert_eq!((graph.nodes, graph.edges), (7, 11));
     // Existing authored validation omits the logical extension when asset_graph
-    // is absent. Keep that legacy behavior, but do not undercount new expansion.
+    // is absent. Keep that older behavior, but do not undercount new expansion.
     let short = resized_profile(&base, &[("graph_nodes", 6), ("graph_edges", 11)]);
     flow_model::workflow::validate_definition(&definition, &short).unwrap();
     let template = KeyedTemplate::new(&definition, "work", &["chunk".into()], &short).unwrap();

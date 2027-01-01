@@ -276,7 +276,7 @@ def check_journey(journey):
 
 
 def check_bounds(journey):
-    """The old route's 2 KiB artifact limit is not an engine limit: a
+    """The PreviewStore route's 2 KiB artifact limit is not an engine limit: a
     2049-byte value is accepted inline, in the deployment, with no store
     object."""
     cwd = journey.root / "bounds"

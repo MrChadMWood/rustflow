@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -17,17 +17,17 @@ publish the pending SOURCE parent.
 
 `source-invocation-recovery:1` requires original-owner SOURCE invocation execution
 and closed SOURCE finalization. It is unshipped; no default activation, migration,
-profile change or new public CLI option is implied. Legacy resume-forbidden
+profile change or new public CLI option is implied. Older resume-forbidden
 histories are not retrofitted.
 
 ## One scheduler, one segment writer
 
 `Store::recover_source_workflow_execution` accepts the exact original SOURCE
 request and derives its reserved child from authenticated native history. It uses
-the existing invocation-segment acquisition transaction. Ordinary workflow recovery
+the existing invocation-segment acquisition transaction. Workflow recovery
 still refuses pending SOURCE. Only the explicitly scoped lane checks that its
 authenticated SOURCE is pending, is the latest authoritative SOURCE intent and has
-no unrelated pending SOURCE, while retaining ordinary launch/admission/file and
+no unrelated pending SOURCE, while retaining launch/admission/file and
 unrelated-workflow fences.
 
 The original SOURCE intent, both child-membership facts and original-owner
@@ -70,7 +70,7 @@ those explicitly declared by the invocation, not a product-wide one-handoff rule
 retains original construction ownership and verifies the actual completed child
 against its authenticated execution segment. The parent terminal records actual
 publication `owner_generation`, original `producer_owner_generation` and recovery
-reference SOURCE_WORKFLOW_SUCCESSOR:1. Ordinary parent finish stays same-owner.
+reference SOURCE_WORKFLOW_SUCCESSOR:1. Parent finish stays same-owner.
 
 If that controller dies after child completion, the existing metadata-only SOURCE
 finalizer authenticates `previous_source_execution` and acquires publication
@@ -78,7 +78,7 @@ ownership after the actual child segment owner, not original producer plus one.
 It consumes no execution segment and needs no live execution clock, including
 after overall expiry. The child execution owner, original construction producer
 and new metadata publisher remain distinct. Passive replay/native authorization
-derive the same proof; removing parent recovery provenance does not become legacy
+derive the same proof; removing parent recovery provenance does not become older
 grammar while execution lineage exists. No synthetic Result is introduced.
 
 The shared definitions in `source-finalization-recovery.schema.json` describe

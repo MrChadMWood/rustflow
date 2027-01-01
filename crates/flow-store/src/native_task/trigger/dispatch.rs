@@ -25,7 +25,7 @@ pub struct CatalogSensorRequestPage {
 }
 
 impl SqliteTaskStore {
-    /// Read accepted request identities and delivery state for one ordinary
+    /// Read accepted request identities and delivery state for one
     /// sensor. Key order uses the existing unique index. A page token is a
     /// browse position only; later inserts can sort before it.
     #[cfg(target_os = "linux")]
@@ -92,7 +92,7 @@ impl SqliteTaskStore {
         })
     }
 
-    /// Read one accepted ordinary sensor intent, including after delivery.
+    /// Read one accepted sensor intent, including after delivery.
     /// The result is a selector for native replay, not a new request.
     #[cfg(target_os = "linux")]
     pub fn lookup_catalog_sensor_request(
@@ -115,7 +115,7 @@ impl SqliteTaskStore {
         Ok(request)
     }
 
-    /// Read the oldest pending ordinary intents, including any whose run already exists.
+    /// Read the oldest pending intents, including any whose run already exists.
     /// Dedicated delivery routes, including scoped sensors, are excluded.
     /// This is not a claim. Poll again after processing; never persist a scan
     /// position as a delivery watermark.

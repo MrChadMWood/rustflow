@@ -296,7 +296,7 @@ pub(super) fn verify_backup(c: &Connection, p: &OperationalProfile, cut: i64) ->
 
 impl Store<'_> {
     /// Exact retained input for a new explicitly trusted compile invocation.
-    /// The ordinary SOURCE writer will independently capture/register/authorize it.
+    /// The SOURCE writer will independently capture/register/authorize it.
     pub fn saved_plan_validation_source(
         &self,
         workflow: &str,

@@ -372,7 +372,7 @@ fn validate_linked_named_graph(
     deployment: &Deployment,
 ) -> Result<Vec<ArtifactRef>> {
     // A decoder projection alone does not establish a supported passive cut.
-    // Read the complete linked named proof and check the ordinary target's
+    // Read the complete linked named proof and check the unlinked target's
     // single original, settled admission before collecting its selected DATA.
     let link = read_validated_link(conn)?
         .filter(|link| link.named_input.is_some())

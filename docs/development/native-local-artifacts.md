@@ -66,7 +66,7 @@ resume preflight. Each is bounded by its byte limit only; dispatch stages and
 verifies again under its own budget. The single-shot local commands that hold
 a native claim use the same unbounded local deadline
 (`native_artifacts::unbounded_deadline`) for their CAS steps: inbox capture
-and delivery (plain, grouped and ordered), the ordinary orders capture and its
+and delivery (plain, grouped and ordered), the orders capture and its
 landing report, linked capture rerun, catalog sensor acceptance, scheduled
 orders batches, the local text check and the daily backfill stage and apply.
 Their claim's native fence, not a local instant, decides whether a late

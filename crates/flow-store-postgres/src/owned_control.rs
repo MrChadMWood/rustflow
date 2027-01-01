@@ -160,7 +160,7 @@ fn within<T>(
 
 impl Control {
     /// The create-only materialization route uses the same native lease
-    /// decision, but deliberately does not attach as an ordinary preview.
+    /// decision, but deliberately does not attach as a preview.
     #[cfg(unix)]
     pub fn attach_materialization(
         path: &Path,
@@ -368,7 +368,7 @@ fn ordinary_claim<'a>(
     protected::ClaimRequest::new(id, worker, lease_ms, protected::ClaimRoute::Ordinary)
 }
 
-/// Fixture only. Uses a fresh connection for one ordinary claim, from attach
+/// Fixture only. Uses a fresh connection for one claim, from attach
 /// through final acknowledgment. The caller must reserve its task and SQL/FD
 /// capacity before calling. A decision ACK does not acknowledge backend exit;
 /// an unacknowledged exchange also leaves the task outcome unknown.
@@ -521,7 +521,7 @@ pub fn fixture_transaction<T, E: From<Error>>(
     Ok(value)
 }
 
-/// Deployment-owner provisioning only, after an acknowledged ordinary claim.
+/// Deployment-owner provisioning only, after an acknowledged claim.
 /// Run the role allocation and side-table bind under the native locks and in
 /// one commit, without renewing, claiming or accepting. Never pass admissions
 /// reconstructed from untrusted requests.

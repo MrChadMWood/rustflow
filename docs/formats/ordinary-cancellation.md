@@ -1,11 +1,11 @@
-# Ordinary preview cancellation authority
+# Preview cancellation authority
 
-The installed cancellation command selects one exact task in an existing ordinary
+The installed cancellation command selects one exact task in an existing
 preview store. The task name is not a global work identifier. Resolve it against
-the active deployment and the retained ordinary invocation; validate that scope
+the active deployment and the retained invocation; validate that scope
 and apply the native cancellation transition within one write transaction. Never
 create a cancellation record for a task that is not present. Refuse anything
-outside the ordinary preview, including protected admission and release paths.
+outside the preview, including protected admission and release paths.
 
 | Acknowledged disposition | Meaning |
 | --- | --- |

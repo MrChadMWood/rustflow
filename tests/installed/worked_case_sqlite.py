@@ -10,7 +10,7 @@ directory and native store:
    with no invented materialization, and a lost destination acknowledgement
    held and settled from the original receipt (`daily_backfill_campaign`,
    `noop_merge_consumption`);
-4. a once-only loader on a scheduled ordinary root: its worker is SIGKILLed
+4. a once-only loader on a scheduled root: its worker is SIGKILLed
    after the effect and the hold survives lease expiry, refuses its own
    relaunch and another schedule's backfill of that day while the backfill's
    other day proceeds, and is settled by one deliberate repeat, a

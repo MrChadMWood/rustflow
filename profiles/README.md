@@ -3,7 +3,7 @@
 Files in this directory configure the supplied development implementation and
 its existing fixtures. They are not the release support matrix. The current
 target uses capability-qualified SQLite locally, PostgreSQL for shared control,
-and ordinary environments; see `docs/architecture/initial-release.md`.
+and plain environments; see `docs/architecture/initial-release.md`.
 
 `target_identity` is an opaque label inside the profile's content identity.
 No admission reads it: storage is admitted by documented capabilities (see the

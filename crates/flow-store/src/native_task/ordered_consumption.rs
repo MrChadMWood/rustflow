@@ -49,7 +49,7 @@ impl OrderedCapturePass {
     }
 }
 
-/// Owner-pinned ordered load declaration, reused by ordinary and sensor admission.
+/// Owner-pinned ordered load declaration, reused by task and sensor admission.
 pub struct OrderedCaptureLoad<'a> {
     pub id: &'a InvocationId,
     pub definition: &'a str,
@@ -330,7 +330,7 @@ struct ScopeBinding {
 // byte-for-byte and domain-tag grouped ones at the same width. A request
 // still carries the canonical sha256 policy digest, never this storage tag.
 const GROUP_POLICY_PREFIX: &str = "group1:";
-// Dense-calendar scopes are tagged the same way, so an ordinary sparse
+// Dense-calendar scopes are tagged the same way, so a sparse
 // declaration with the calendar's policy digest cannot bypass the dense gate.
 const DENSE_POLICY_PREFIX: &str = "dense1:";
 
@@ -604,7 +604,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Provision an ordinary local scope with a distinct, immutable atomic
+    /// Provision a local scope with a distinct, immutable atomic
     /// group contract. The first external predecessor is source origin.
     pub fn bind_grouped_ordered_capture_scope(
         &mut self,

@@ -433,7 +433,7 @@ pub fn execute(operation: &str, args: &[OsString]) -> Result<Success, Error> {
                 }
             });
             // Native workers have shut down on both success and error. Release
-            // writer authority before ordinary external output/backpressure.
+            // writer authority before external output/backpressure.
             drop(store);
             if let Some(capture) = &retained {
                 let _ = capture.write_status(std::io::stderr().lock());

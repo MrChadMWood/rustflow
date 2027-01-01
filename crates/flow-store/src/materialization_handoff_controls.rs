@@ -432,7 +432,7 @@ fn api_controls(store: &mut Store<'_>, binding: &str, command: &str, record: &Va
     assert_eq!(take_materialization_derivation_probe(command), 0);
     assert_eq!(image(&store.connection), before);
 
-    // Existing immutable root uses the ordinary public registration path. New
+    // Existing immutable root uses the public registration path. New
     // intent writes one receipt/fact/sequence but must not add another record.
     let original_count = state(&store.connection).unwrap()["record_count"].clone();
     take_materialization_derivation_probe(command);

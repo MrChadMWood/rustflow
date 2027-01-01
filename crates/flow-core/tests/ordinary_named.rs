@@ -321,7 +321,7 @@ fn sdk_definitions_lower_to_exact_ordinary_named_inputs() {
     };
     // A fresh content ID over the same reviewed edge cannot make a mixed
     // descriptor authoritative. The workspace output-port validator is the
-    // first shared boundary missing this ordinary object contract.
+    // first shared boundary missing this object contract.
     let mut candidate = payload.clone();
     let right_output = candidate["tasks"][1]["outputs"]
         .as_array_mut()

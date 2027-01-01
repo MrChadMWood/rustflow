@@ -71,7 +71,7 @@ class AuthoredDeferral(unittest.TestCase):
                 _local_deferral_worker._declarations(source)
         # Any task may defer: a checkpoint default, a codec and a second
         # deferring task are declarations like any other (the wire rules
-        # still bound the old routes).
+        # still bound the PreviewStore routes).
         for source in (
             _SOURCE.replace("*, checkpoint", "*, checkpoint=None"),
             _SOURCE.replace("@task(", '@task(output_codec="json", '),

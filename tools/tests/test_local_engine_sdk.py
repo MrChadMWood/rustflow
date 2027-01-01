@@ -3,7 +3,7 @@
 Request building is checked without a native build. With
 a built ``flow-local`` (``RUSTFLOW_LOCAL_ENGINE`` or the current debug build), the engine verbs run
 for real on SQLite: submit (``slots=0``), many runs per deployment, list,
-inspect, explain, cancel, the optional-input rule, dispatch by legacy
+inspect, explain, cancel, the optional-input rule, dispatch by plan
 facet, and the refusal of execution while the worker loop is not linked.
 """
 

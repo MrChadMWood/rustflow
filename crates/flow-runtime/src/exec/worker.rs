@@ -334,7 +334,7 @@ fn run_job_traced(mut job: Job) -> Done {
     if !unavailable.is_empty() || unreadable {
         // Established before any task code. A proven fault of committed
         // bytes is returned and recorded; a store that did not answer
-        // proves nothing and is an ordinary failure that did not start.
+        // proves nothing and is a failure that did not start.
         return Done {
             attempt,
             outcome: Outcome::not_started(

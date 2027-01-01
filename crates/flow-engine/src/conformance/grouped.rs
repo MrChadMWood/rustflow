@@ -96,7 +96,7 @@ fn strict_or_group<B: Backend>(h: &mut Harness<B>) {
     );
     assert!(unit(h, "loads", "b001").is_none());
     assert!(members(h, "both").is_empty());
-    // A one-position list is an ordinary strict unit.
+    // A one-position list is a strict unit.
     let first = e.submit(&strict, &covering("first", &["b001"])).unwrap();
     let (_, decided) = admitted(h, &mut e, &worker, &id(&first, "load"));
     assert_eq!(decided["reason"], "start_boundary");

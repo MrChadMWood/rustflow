@@ -1,4 +1,4 @@
-//! Run ordinary and declared gated tasks through native per-invocation commands.
+//! Run tasks, gated or not, through native per-invocation commands.
 
 use crate::protected_consumption::{
     Dispatch, DispatchError, DispatchResult, ProtectedDestination, dispatch_gated,
@@ -118,7 +118,7 @@ impl GatedTaskPlan {
 
     /// Use the registered native worker and common gated dispatch path.
     /// Neither predecessor readiness nor this plan substitutes for a fresh,
-    /// acknowledged reservation and dispatch grant. No fallback to ordinary
+    /// acknowledged reservation and dispatch grant. No fallback to
     /// execution or a replacement route is allowed.
     pub fn run(
         &self,
@@ -180,11 +180,11 @@ impl<C, P> fmt::Debug for RunError<C, P> {
     }
 }
 
-/// Claim, run and accept one ordinary task. `Ok(None)` means no admission; neither
+/// Claim, run and accept one task. `Ok(None)` means no admission; neither
 /// callback ran. `worker_incarnation` must come from a committed worker registration.
 ///
 /// The command implementation must return the admission only after commit, and keep
-/// no open transaction across callbacks. Every ordinary return succeeds (`false`
+/// no open transaction across callbacks. Every return succeeds (`false`
 /// and `None` are values, not status signals). `prepare` encodes or persists the
 /// exact nonsecret outcome bytes for this contract, outside SQL. Only their digest
 /// and fenced control metadata go to the store. Do not use a hash as secret redaction.
@@ -214,7 +214,7 @@ pub fn run_ordinary<S: TaskCommands, T, P>(
 /// inputs. The availability callback must be read-only. Neither execution nor
 /// outcome preparation runs without fresh reservation and gate acknowledgments.
 /// `Ok(None)` does not establish that no attempt or grant exists. Do not retry
-/// dispatch after ambiguity, and never fall back to a replacement or ordinary route.
+/// dispatch after ambiguity, and never fall back to a replacement or ungated route.
 pub fn run_gated_once<S: GatedOnceCommands, T, P>(
     store: &mut S,
     plan: &GatedOncePlan,

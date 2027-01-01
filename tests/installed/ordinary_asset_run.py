@@ -1,6 +1,6 @@
-"""Exercise ordinary `rflow run` asset outputs beside object passing with an exact wheel.
+"""Exercise `rflow run` asset outputs beside object passing with an exact wheel.
 
-A fresh venv installs only the wheel. One ordinary DAG passes a managed JSON
+A fresh venv installs only the wheel. One DAG passes a managed JSON
 object between tasks and also runs two tasks that declare assets (declaring
 them is what records them on the execution engine; `record_assets` is not
 needed): a required two-key producer that consumes the object and reports

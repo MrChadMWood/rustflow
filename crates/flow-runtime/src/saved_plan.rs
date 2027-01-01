@@ -45,7 +45,7 @@ pub fn prepare(
 
 /// Apply authentic native saved bytes. This does not accept a caller-supplied
 /// plan body or turn diagnostics into permission. Child admission/permission,
-/// source and environment verification are the ordinary workflow path.
+/// source and environment verification are the workflow path.
 pub fn apply<'p>(
     store: &mut Store<'p>,
     profile: &'p OperationalProfile,

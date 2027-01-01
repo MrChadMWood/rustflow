@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Explicit scalar DATA inputs — LF-T008 candidate
+# Explicit scalar DATA inputs
 
 A selected native task run may include `arguments.input_results`, a closed map
 from declared input name to `{producer_command_id, output_name, result_id}`.
@@ -45,7 +45,7 @@ consumption/grant must perform the current checks. Control-edge eligibility and
 non-inline/custom/file DATA contracts are still unsupported and conservatively
 blocked; no Python scheduler or implicit repair/retry is introduced.
 
-This is an explicit selected-task API, not yet one ordinary native DAG invocation.
+This is an explicit selected-task API, not yet one native DAG invocation.
 The current two-command producer/consumer tests use fresh workers and commit both
 scalar Results but create separate native admission/run scopes. The native DAG
 coordinator/run aggregation, builtin file/context outputs and actual denied-egress

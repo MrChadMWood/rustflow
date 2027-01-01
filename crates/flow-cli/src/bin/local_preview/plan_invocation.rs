@@ -1,4 +1,4 @@
-//! Common lowering of an ordinary task's native invocation pins.
+//! Common lowering of a task's native invocation pins.
 
 use super::{
     Error, Result,

@@ -1,4 +1,4 @@
-//! Passive projection of the flat ordinary subset of AssetWorkflow.
+//! Passive projection of the flat subset of AssetWorkflow.
 use crate::{
     Failure, Limits, asset_authoring,
     document::{self, Entry, Error, Kind, Node},
@@ -9,7 +9,7 @@ use flow_model::ordinary_object::{CodecId, DEFAULT_OBJECT_BYTES, MAX_OBJECT_BYTE
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Keep the declaration compatible with the ordinary local plan bounds. The
+// Keep the declaration compatible with the local plan bounds. The
 // caller must still validate the actual Python functions and their signatures.
 const SOURCE_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_TASKS: usize = 64;
@@ -22,7 +22,7 @@ pub(crate) enum Projection<'a> {
     Named,
 }
 
-/// Validate admitted AssetWorkflow YAML and return a version-1 ordinary task
+/// Validate admitted AssetWorkflow YAML and return a version-1 task
 /// graph with raw source identity and task-key anchors. This is static authoring:
 /// it does not read any files, import callables or grant execution authority.
 ///
@@ -222,7 +222,7 @@ pub(crate) const MAX_RETRY_DELAY_MS: u64 = 30 * 24 * 3_600_000;
 /// Most retries after the first attempt: the execution engine's budget.
 pub(crate) const MAX_RETRIES: u64 = 10_000;
 
-/// Project only the literal retry fields in the ordinary task declaration,
+/// Project only the literal retry fields in the task declaration,
 /// in the execution engine's range; each out-of-range key has its own code.
 /// Omit defaults just as the Python declaration parser does.
 pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {

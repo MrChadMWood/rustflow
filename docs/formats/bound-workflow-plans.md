@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -29,7 +29,7 @@ dependency closure, action/reason/expected-result bytes remain normal Plan field
 Definition identity also binds captured authoring/configuration and declared
 execution contracts. Source provenance is not substituted for semantic identity.
 
-The ordinary `expiry_policy` remains separately current-owner-bound in each
+The `expiry_policy` remains separately current-owner-bound in each
 workflow execution bundle. It is still checked at native task permission.
 `readiness_policy` is an additional immutable bundle record; changing owner does
 not rewrite the saved Plan or turn its old owner stamp into current permission.
@@ -41,9 +41,9 @@ Completed application replays its original native outcome.
 Plan preparation uses the capability-gated SOURCE argument
 `plan_preparation = "BOUND_PLAN_V1"`. This permits binding grant metadata and
 the explicit result-reporting policy during compilation; private credential bytes
-remain apply-time inputs. Ordinary compilation retains its existing grammar.
+remain apply-time inputs. Compilation retains its existing grammar.
 
-Custom blueprint validation is repeated through the ordinary SOURCE pipeline
+Custom blueprint validation is repeated through the SOURCE pipeline
 over retained captured bytes under the applying owner. `SAVED_PLAN_VALIDATED`
 records the validation intent, workflow, original and fresh construction IDs,
 request digest, incarnation, profile, owner generation and committed sequence.
@@ -72,7 +72,7 @@ binding requires exactly one corresponding witness in each lane. The receipt's
 intent/operation/request/incarnation/sequence and the metadata projection's complete
 key/name/version/birth/open interval/body/digest/non-tombstone identity must match.
 A surviving orphan is corruption, not absence. Saved metadata has no repeated-version
-or tombstone grammar. Genuine absence remains `None` even on an ordinary workspace
+or tombstone grammar. Genuine absence remains `None` even on a workspace
 without the optional saved-plan capability. Historical accepted root A remains held
 after newer acceptance B makes that plan stale for new execution.
 
@@ -131,13 +131,13 @@ introduced here; those consumers must independently adopt the new required contr
 
 `rflow plan-inspect` uses the existing native `Snapshot` and needs neither Python
 nor writer ownership. `rflow serve` does not expose a saved-plan query: its `plan`
-page still selects an ordinary workflow archive's initial plan/construction.
+page still selects a workflow archive's initial plan/construction.
 An unselected saved-plan HTTP query returns `UNSUPPORTED_QUERY`; no listener is
 started by planning, applying or inspecting a saved plan.
 
 The default manifest does not require this capability; fresh explicit opt-in also
 requires retention/deletion. Prior readers refuse the unknown required capability
-before writer admission, while ordinary new/default stores remain readable. There
+before writer admission, while new/default stores remain readable. There
 is no in-place header upgrade. The separate saved-plan receipt schemas use the
 current authenticated central records schema for the common Plan without changing
 its JSON meaning. The new readiness-policy payload has its own exact grammar in
@@ -150,7 +150,7 @@ bounded SQL proof shares one native opening operation and returns no reusable
 permission token. The held native owner and closed public append grammars preserve
 this default-store invariant; creating a saved binding requires the capability.
 Opted-in namespaces still authenticate every saved fact/receipt/projection witness.
-This avoids rescanning all historical ordinary metadata for every task/launch
+This avoids rescanning all historical metadata for every task/launch
 reservation. Passive saved lookup and retention inventory retain their independent
 witness checks in both modes. It grants no exception for consuming a saved command
 on a capable store, nor protection against arbitrary raw SQL injected after opening.
@@ -160,7 +160,7 @@ selection composes saved plans with prepared module identity v1. Both selections
 remain off by default; neither upgrades an existing header. Prepared source still
 requires `semantic_code_binding=True`, and callable equality never removes exact
 captured source/environment/SDK/manifest or fresh-validator subject bindings.
-Legacy descriptor meanings remain unchanged, not frozen or reusable by default.
+Older descriptor meanings remain unchanged, not frozen or reusable by default.
 
 Native online backup authenticates saved fact/receipt/projection witnesses at the
 completed copied cut, including orphan-only inventories, original construction
@@ -168,7 +168,7 @@ and retained dependency closure. Historical validator receipts are checked under
 their original owner without running validators or renewing authority. Available
 payload inventory remains independent of saved/deletion-root selection.
 `rflow plan-inspect` works through the inactive Snapshot route after restore; old
-apply, ordinary Store opening and initialization still refuse the inactive layout,
+apply, plain Store opening and initialization still refuse the inactive layout,
 even if its wrapper is removed or replaced. Continuation is not implemented.
 Observation replay is a separate join. Historical metadata or a reviewed Plan
 is never execution permission. SOURCE

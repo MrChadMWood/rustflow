@@ -10,7 +10,7 @@ proves each one.
 
 Tasks execute; assets and partitions describe data. Keep one native transition
 implementation with concurrent per-task claims, SQLite locally and PostgreSQL
-across hosts. Ordinary function returns, including `False` and `None`, succeed
+across hosts. Function returns, including `False` and `None`, succeed
 unless the author selects another completion contract. Routine native acceptance
 is automatic. Checks, materialization, logical data change and consumption remain
 separate. Worker eligibility and task-group selection govern tasks, with no
@@ -38,13 +38,13 @@ New behavior goes on the execution-engine path:
   commands), `deployment.rs` and the other `engine_*` modules: the shipped commands;
 - `crates/flow-core`: pure planning, ticks and slices shared with the engine.
 
-The older route is frozen and pending deletion: `PreviewStore`
+The PreviewStore route is frozen and pending deletion: `PreviewStore`
 (`local_preview/store.rs`) and the commands built on it, routes that consume only
 `wire::Plan`, the `flow-store`/`flow-store-postgres` modules outside `v2`, and the
 route-based half of `flow-runtime`. Do not extend it. Only the old command
 forms still take it: `rflow mapped run-window` and `resume-window`, a run
-pinned with `--expect-incarnation`, and `run` or `resume` against a store the
-older route wrote. A plan would also take it when `engine::legacy_facets` named
+pinned with `--expect-incarnation`, and `run` or `resume` against a store that
+the PreviewStore route wrote. A plan would also take it when `engine::legacy_facets` named
 one of its facets; `python3 tools/public_docs.py generate` lists them from
 that function:
 <!-- generated: legacy-facets -->

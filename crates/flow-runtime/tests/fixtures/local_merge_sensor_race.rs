@@ -1,4 +1,4 @@
-//! Process races on the ordinary scheduled and ordered merge entry points.
+//! Process races on the scheduled and ordered merge entry points.
 use super::*;
 use rustix::process::{Pid, Signal, kill_process};
 use std::os::unix::process::ExitStatusExt;
@@ -233,7 +233,7 @@ pub(super) fn assert_single_request(
     assert_eq!(requests, [run.request]);
 }
 
-/// One owner-approved daily ordinary root, provisioned and admitted by its
+/// One owner-approved daily root, provisioned and admitted by its
 /// schedule's wake in the merge workspace.
 struct DailyRoot {
     profile: PathBuf,

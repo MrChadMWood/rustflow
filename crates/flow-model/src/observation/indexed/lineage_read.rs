@@ -151,7 +151,7 @@ pub(super) fn event_edges(
     for entry in array(&lineage["legacy_columns"])? {
         b.work(1)?;
         // False is explicit precedence; null is uninterpreted precedence.
-        // Neither is sufficient to claim an effective legacy edge.
+        // Neither is sufficient to claim an effective older edge.
         if entry["effective"] != true {
             continue;
         }

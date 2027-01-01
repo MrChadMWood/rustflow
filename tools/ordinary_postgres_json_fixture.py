@@ -1,4 +1,4 @@
-"""Run the ordinary PostgreSQL/local-CAS JSON consumer on a private PG 16.4.
+"""Run the PostgreSQL/local-CAS JSON consumer on a private PG 16.4.
 
 `public_journey` and `public_resume` exercise the installed CLI and SDK on the
 execution engine: plain JSON values above the inline limit live in the local
@@ -127,7 +127,7 @@ def pre_endpoint_controls(journey, source, cas):
         # Linked repair of values stays on the old object route until stage 5
         # (repair_source); that route's request scope refuses it.
         journey.command(
-            "old-route linked repair refusal",
+            "PreviewStore linked repair refusal",
             [journey.flow, "rerun", source, *storage, "--task", "consumer", "--dry-run",
              "--task", "producer", "--repair-task", "consumer", "--repair-task", "producer",
              "--repair-source", source],

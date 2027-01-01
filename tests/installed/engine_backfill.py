@@ -64,9 +64,9 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    a last ``failed`` campaign runs nothing (``not_run: {succeeded: 5}``).
    (R32-PT09-6, every judged asset) ``pair`` writes the daily ``left`` and
    ``right`` in two tasks; ``right`` fails for one day. After a campaign
-   failed that day, an ordinary ``rflow run --partition --asset
+   failed that day, a ``rflow run --partition --asset
    sales:left`` writes ``left`` only: a ``failed`` campaign runs the day
-   again (``right`` is not written since); once ordinary runs wrote both,
+   again (``right`` is not written since); once runs wrote both,
    a last ``failed`` campaign passes it (``not_run: {succeeded: 2}``).
 7. (a multi domain) ``captions:raw`` is partitioned by
    ``multi(source=dynamic("sources"), month=monthly())``. A campaign
@@ -914,7 +914,7 @@ def judged(case):
     shown = case.show("pair-first")
     require([(r["key"], r["outcome"]) for r in shown["requests"]]
             == [(days[0], "failed"), (days[1], "succeeded")], f"pair-first: {shown}")
-    # An ordinary run writes `left` of the failed day: `right` is not
+    # A run writes `left` of the failed day: `right` is not
     # written since, so the day runs again (and fails again).
     target(case, "run", "pair", "--run-id", "left-only", "--partition", days[0], "--asset",
            "sales:left")
@@ -931,7 +931,7 @@ def judged(case):
             and shown["slices"]["not_run"] == {"succeeded": 1}, f"pair-one: {shown}")
     require(sorted(lines(seen)[before:]) == [f"left:{days[0]}", f"right:{days[0]}"],
             f"pair-one ran: {lines(seen)[before:]}")
-    # Both assets written since, by two ordinary runs: passed over.
+    # Both assets written since, by two runs: passed over.
     broken.write_text("")
     target(case, "run", "pair", "--run-id", "left-since", "--partition", days[0], "--asset",
            "sales:left")

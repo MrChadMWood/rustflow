@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Ordinary Python authoring construction — LF-T008 candidate
+# Python authoring construction
 
 The thin `rflow` package now provides `@task`, `DAG` context-manager and `@dag`
 construction forms. Decorated calls bind arguments/defaults and return named
@@ -74,7 +74,7 @@ and matching subjects; rejection grants no definition/execution authority.
 The SDK is ergonomic declaration code, not a second scheduler or writer. Trusted
 project top-level code still requires explicit authorization and is not sandboxed.
 
-Real tests compile an ordinary two-task fixture, persist the normalized graph,
+Real tests compile a two-task fixture, persist the normalized graph,
 observe no bodies/admissions/Results and inspect natively after source removal
 with no Python PATH. Additional controls cover decorated DAG literals, unsupported
 closures/codecs, duplicate IDs, native cycles, unknown tasks/ports, duplicate edges
@@ -90,7 +90,7 @@ did not run the dependent DAG or materialize scalar/file Results. For the curren
 prepared Linux candidate route, the two-task quickstart (retired guide)
 shows a dependent scalar workflow and its trust and profile restrictions. It is
 not a general file, platform, or release qualification.
-## Optional scalar increment (LF-T011)
+## Optional scalar increment
 
 `@task(optional=True)` supports explicit `ABSENT` for the single builtin json/v1
 result port. Present `None` remains JSON null, required absence is refused, and
@@ -115,7 +115,7 @@ fields retain their native bindings. The optional `provider_operation` and
 
 For example, under an operator-selected profile with at least two worker slots,
 two CPU units, 67,108,864 memory bytes and 65,536 log bytes, these independent
-ordinary tasks can overlap:
+tasks can overlap:
 
 ```python
 from rflow import DAG, task

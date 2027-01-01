@@ -309,7 +309,7 @@ fn worker_route_and_regroup_changes_keep_protected_admission_and_holds() {
             .is_none()
     );
 
-    // Unrelated ordinary work continues for every worker while the holds
+    // Unrelated work continues for every worker while the holds
     // stay in place.
     let unrelated = ordinary("unrelated");
     store.submit(&unrelated).unwrap();

@@ -1,4 +1,4 @@
-//! No route from the ordinary sidecar command selector.
+//! No route from the sidecar command selector.
 use super::*;
 use flow_model::{artifact_ref::ArtifactRef, native_task::valid_key, result_bundle::CheckSlot};
 use std::io::{Read, Write};

@@ -22,7 +22,7 @@ review composed boundary changes before integrating.
 Update owning docs, interfaces and tests in the same behavior-changing increment.
 Use focused tests during development and affected integration before merging.
 Concurrency/transaction/recovery changes need races and failure boundaries;
-ordinary copy edits do not need a performance campaign. Negative tests must reach
+copy edits do not need a performance campaign. Negative tests must reach
 the intended boundary and pair with required positive user behavior.
 
 An acceptance binding records the `route` its commands exercise (`engine`, `old`

@@ -166,7 +166,7 @@ fn seals<B: Backend>(h: &mut Harness<B>) {
         Rejection::Conflict,
     );
 
-    // A child is an ordinary invocation of the template: it reads the
+    // A child is an invocation of the template: it reads the
     // producer's accepted value and is copied from the template.
     let first = admit(&mut e, &worker, &id(&run, &plain));
     assert_eq!(first.inputs.len(), 1);

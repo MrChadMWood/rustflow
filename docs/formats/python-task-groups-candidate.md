@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Visible Python task groups — LF-T011 candidate increment
+# Visible Python task groups
 
 The installed package and verified builder/worker SDK export the same `TaskGroup`
 context-manager factory:
@@ -55,7 +55,7 @@ before mutation. This includes parent→child and task→containing-group wiring
 All expanded edges must fit the existing edge cap before any are appended.
 Group truthiness rejects like task truthiness. Graph-asset rollback invalidates
 escaped handles through concrete member identity tokens, even after path reuse.
-Ordinary context exceptions still retain successful declarations and restore the
+Context exceptions still retain successful declarations and restore the
 parent scope; they do not introduce an implicit rollback.
 
 The synchronous context requires an active DAG and one valid ASCII group segment.
@@ -82,7 +82,7 @@ hashes change and are verified at existing builder/worker boundaries.
 
 The delivered grouped_tasks.py fixture is natively compiled into four visible nodes.
 The companion group_control.py fixture exercises nested group-handle composition
-through ordinary public initialization/run and source-free inspection.
+through public initialization/run and source-free inspection.
 The following earlier execution evidence is historical:
 Actual four-task execution/replay uses an explicitly recorded locked/offline release
 binary under the same original candidate profile. Earlier debug executions hit the
@@ -91,7 +91,7 @@ native admission/marker observations remain retained. They are not relabeled as
 passes or used to increase deadlines. Release success is functional evidence, not
 an approved performance comparison or a promise that every graph fits that profile.
 
-## Remaining LF-T011 work
+## Remaining work
 
 Task/group and finite list/tuple wiring are implemented; this contribution does
 not close the broader LF-T011 acceptance or independent review gates. Earlier

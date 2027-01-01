@@ -154,7 +154,7 @@ _LIMITS = {
 _SOURCE_LIMIT = _LIMITS["source_bytes"]
 _PLAN_SOURCE_LIMIT = _LIMITS["plan_source_bytes"]
 _FRAME_LIMIT = _LIMITS["request_bytes"]
-# Tasks per ordinary plan: RUSTFLOW_MAX_PLAN_TASKS or the native default.
+# Tasks per plan: RUSTFLOW_MAX_PLAN_TASKS or the native default.
 _PLAN_TASKS_ENV = "RUSTFLOW_MAX_PLAN_TASKS"
 _PLAN_TASK_DEFAULT = _LIMITS["plan_tasks_default"]
 _PLAN_TASK_CEILING = _LIMITS["plan_tasks_ceiling"]
@@ -162,7 +162,7 @@ _TASK_LIMIT = _LIMITS["route_tasks"]
 _ASSETS_PER_TASK_LIMIT = _LIMITS["assets_per_task"]
 _ASSET_LIMIT = _LIMITS["plan_assets"]
 _INPUT_LIMIT = _LIMITS["task_inputs"]
-# Data inputs on the older routes (object staging, YAML DAGs, bound columns).
+# Data inputs on the PreviewStore routes (object staging, YAML DAGs, bound columns).
 _ROUTE_INPUT_LIMIT = _LIMITS["route_task_inputs"]
 _PREDECESSOR_LIMIT = _LIMITS["task_predecessors"]
 _RESOURCE_LIMIT = _LIMITS["task_resources"]
@@ -190,7 +190,7 @@ _DEADLINE_OMITTED = object()
 _HOOK_RULES = ("on_success", "on_failure")
 _TERMINAL_RULES = ("all_done", *_HOOK_RULES)
 # Trigger rules only the execution engine runs (`rflow run --slots`); a plan
-# that an old route keeps is refused with ENGINE_TRIGGER_RULE_ON_OLD_ROUTE.
+# that the PreviewStore route keeps is refused with ENGINE_TRIGGER_RULE_ON_OLD_ROUTE.
 _ENGINE_RULES = ("all_success", "one_success", "none_failed", "none_failed_min_one_success")
 _TRIGGER_RULES = (*_TERMINAL_RULES, *_ENGINE_RULES)
 _DEADLINE_VALUE_ERROR = "deadline_at_ms must be a positive signed i64 Unix millisecond timestamp"
@@ -2281,7 +2281,7 @@ def _task_options(
         )
     # Inputs and retry on a join are route rows of the native admission
     # table: the execution engine admits them (an input from a predecessor
-    # that may fail must be optional); the old routes refuse them.
+    # that may fail must be optional); the PreviewStore routes refuse them.
     # Follow-up hooks (on_success, on_failure) keep their old shape.
     if options.get("trigger_rule") in ("on_success", "on_failure") and (
         not options.get("after") or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
@@ -3889,8 +3889,8 @@ def _plan(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
         raise ValueError("output_codec plans support only the all_done trigger rule")
-    # On the execution engine a hook is an ordinary follow-up task beside
-    # asset tasks (HOOK_WITH_ASSETS bounds only the old routes).
+    # On the execution engine a hook is a follow-up task beside
+    # asset tasks (HOOK_WITH_ASSETS bounds only the PreviewStore routes).
     if has_asset_declaration and not engine and any(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
@@ -4646,7 +4646,7 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
     selected = {}
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue  # The ordinary planner checks all other module statements.
+            continue  # The planner checks all other module statements.
         if node.decorator_list:
             raise ValueError(f"Python line {node.lineno}: YAML requires unadorned functions")
         if node.name in callables.values():
@@ -5416,10 +5416,10 @@ def _execution_request(
 ):
     # Argument values only: every feature-combination rule is a native
     # admission-table row, checked before launch (`flow-local plan check`).
-    # Without ``code`` the source is read as the old routes read it (a
+    # Without ``code`` the source is read as the PreviewStore routes read it (a
     # mapped window run, which the monthly_window facet keeps there).
     # `slots` or `run_id` ask for the execution engine; `flow-local` refuses
-    # them for a plan that a legacy facet keeps on an old route.
+    # them for a plan that a legacy facet keeps on the PreviewStore route.
     engine = _engine_requested(slots, run_id)
     if engine:
         engine_args = [
@@ -5429,7 +5429,7 @@ def _execution_request(
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
             raise ValueError("max_attempts must be a positive integer")
     elif command in _LINKED_COMMANDS:
-        # Linked runs stay on the old route.
+        # Linked runs stay on the PreviewStore route.
         if type(workers) is not int or workers not in (1, 2):
             raise ValueError("workers must be 1 or 2")
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
@@ -5497,7 +5497,7 @@ def _execution_request(
 # The execution engine. `flow-local` dispatches a run or
 # resume to it when the request names the engine (`--slots`, `--run`) and the
 # plan has no legacy facet (`flow-local plan route --json`); every other plan
-# keeps its old route unchanged.
+# keeps its PreviewStore route unchanged.
 _ENGINE_SLOTS = 64
 _ENGINE_RUN_STATES = frozenset(
     {"active", "cancelling", "blocked", "cancelled", "failed", "succeeded"}
@@ -8157,7 +8157,7 @@ def recovery_deactivate(expected_incarnation, db=None, *, postgres=False):
     On an execution-engine deployment every later write is refused: a worker
     still running a task stops the body at its next lease renewal or control
     step, completes nothing and exits. A body's effects up to then remain, and
-    a process this deployment no longer reaches (an old-route runner, a body
+    a process this deployment no longer reaches (a PreviewStore runner, a body
     whose worker is gone) is not stopped. An unusable acknowledgement does not
     establish non-commit. Never retry blindly.
     """
@@ -8517,7 +8517,7 @@ def rerun(
     )
 
 
-# Operator-approved ordinary runs in one local PostgreSQL database.
+# Operator-approved runs in one local PostgreSQL database.
 _APPROVED_RUN = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 _APPROVED_PLAN_LIMIT = 8
 _APPROVED_SCOPE_ERROR = (

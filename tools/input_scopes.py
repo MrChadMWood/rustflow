@@ -71,7 +71,7 @@ def retained_source_data(files, paths):
     Apart from the exact reviewed raw-copy selections above, an archival role
     AND bytes matching a recorded Rust input are required. Unrecognized copies
     remain conservative code roots. All bytes, including the provenance, retain
-    their ordinary scope memberships. Explicit code references override data.
+    their scope memberships. Explicit code references override data.
     """
     boundary = 'ownlogs/management-20261111/'
     recorded_rust_bytes = set()
@@ -317,7 +317,7 @@ def capture(root, names=None):
                       for match in INCLUDE.finditer(text)]
         references += [(match, PATH_LITERAL, True) for match in PATH_MODULE.finditer(text)]
         # A #[path = "dir"] inline module: nested #[path] attributes resolve
-        # inside that directory; its own `mod` children are ordinary Cargo code.
+        # inside that directory; its own `mod` children are Cargo code.
         module_dirs = []
         for match, syntax, code in sorted(references, key=lambda item: item[0].start()):
             literal = syntax.match(text, match.end())

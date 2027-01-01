@@ -110,7 +110,7 @@ impl PostgresTasks {
         )
     }
 
-    /// Reserve native admission explicitly. Ordinary workers cannot discover
+    /// Reserve native admission explicitly. Workers cannot discover
     /// or claim this task. This command does not dispatch an external operation.
     /// A trusted consumption runner uses `ProtectedConsumptionCommands` instead
     /// to require an exact match against the persisted consumption intent.

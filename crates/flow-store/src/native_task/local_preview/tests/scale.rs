@@ -1,4 +1,4 @@
-//! Ordinary plans far beyond the specialized-route size: submission, paged
+//! Plans far beyond the specialized-route size: submission, paged
 //! readiness, dispatch, inspection and resume verification stay bounded per
 //! operation. Readiness polls hold at most one page of candidates.
 

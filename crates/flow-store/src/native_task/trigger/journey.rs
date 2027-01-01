@@ -98,7 +98,7 @@ fn evaluate(
             outcome: blob_digest(&next_cursor),
         })
         .unwrap();
-    // An ordinary task receipt is not trigger (or source) acceptance.
+    // A task receipt is not trigger (or source) acceptance.
     assert_eq!(store.trigger_cursor(ORDERS).unwrap(), cursor);
     TriggerEvaluation {
         trigger: ORDERS.into(),
@@ -360,8 +360,8 @@ fn evaluator_invocation(origin: &SensorEvaluationOrigin<'_>) -> Invocation {
 
 #[cfg(target_os = "linux")]
 fn evaluator_result() -> Vec<u8> {
-    // The one ordinary fixture body emits the structured next cursor and exact
-    // ordered requests, as would a bounded JSON-returning ordinary task.
+    // The one fixture body emits the structured next cursor and exact
+    // ordered requests, as would a bounded JSON-returning task.
     serde_json::to_vec(&serde_json::json!({
         "format": "sensor-evaluation-v1",
         "next_cursor": [2],

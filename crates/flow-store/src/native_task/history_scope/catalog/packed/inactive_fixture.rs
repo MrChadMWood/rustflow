@@ -6,7 +6,7 @@ use crate::native_task::{history_scope::restore_handoff as scoped_restore, resto
 
 /// `guard` supplies trusted, read-only access to the original completed facts.
 /// The candidate is an isolated, quiescent copy, not a second enrollment.
-/// This example supports exactly one ordinary predecessor and one packed
+/// This example supports exactly one predecessor and one packed
 /// successor, plus one visible pre-ACK export.
 pub(in crate::native_task::history_scope) fn check_copy(
     guard: &ScopeGuard,

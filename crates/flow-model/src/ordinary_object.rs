@@ -1,4 +1,4 @@
-//! Retained decoder contracts for ordinary managed Python returns.
+//! Retained decoder contracts for managed Python returns.
 
 use std::collections::BTreeMap;
 
@@ -152,7 +152,7 @@ impl ResourceFailure {
     }
 }
 
-/// The narrow, redacted stage of a definitive ordinary-attempt failure.
+/// The narrow, redacted stage of a definitive attempt failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AttemptFailure {

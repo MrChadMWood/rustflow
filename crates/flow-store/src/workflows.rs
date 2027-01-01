@@ -1129,7 +1129,7 @@ fn read_initial_candidate(
     }
     // All independent record-row comparisons are complete. Release both the
     // reconstructed records and their canonical payloads before verify_initial
-    // can enter a foreign workflow/prefix, including its ordinary error paths.
+    // can enter a foreign workflow/prefix, including its error paths.
     drop(records);
     drop(expiry_payload_bytes);
     drop(plan_payload_bytes);
@@ -1406,7 +1406,7 @@ pub(super) fn task_views(
     task_views_inner(c, p, value, None)
 }
 
-/// Retention visits only named native result fields after the ordinary initial,
+/// Retention visits only named native result fields after the initial,
 /// completion and branch/effect proofs. No arbitrary JSON reference scanning.
 pub(super) fn visit_retained_blobs(
     roots: &mut retention::ResultRoots<'_>,
@@ -1484,7 +1484,7 @@ pub(super) fn visit_retained_blobs(
 }
 
 /// Historical prerequisite receipts only. Metadata may exclude an unambiguously
-/// later outcome, but every included receipt still passes its ordinary reader.
+/// later outcome, but every included receipt still passes its reader.
 pub(super) fn task_views_before(
     c: &Connection,
     p: &OperationalProfile,
@@ -2095,7 +2095,7 @@ pub(super) fn scope_for_task_with_deadline(
 }
 
 /// The same readiness refusal for native task scope and expansion preflight.
-/// Incomplete ordinary parents are pending, not corrupt reference projections.
+/// Incomplete parents are pending, not corrupt reference projections.
 pub(super) fn require_task_ready<'a>(
     c: &Connection,
     p: &'a OperationalProfile,
@@ -2322,7 +2322,7 @@ fn completion_for_commit(
     completion_from_quiescent_tasks(c, p, value, sequence, completed, tasks_bytes)
 }
 
-// Ordinary completion and verified historical reads present the same receipts.
+// Completion and verified historical reads present the same receipts.
 // Logical reuse has no new physical attempt to hydrate. Recovery has its own
 // independently joined receipts and deliberately does not enter this path.
 fn present_terminal_tasks(
@@ -2352,7 +2352,7 @@ fn present_terminal_tasks(
 }
 
 /// The one-shot recovery writer has already authenticated and joined every
-/// reservation and expected family. Assemble through ordinary completion
+/// reservation and expected family. Assemble through completion
 /// semantics without persisting provisional family rows to make them visible.
 pub(super) fn prepare_recovery_completion(
     c: &Connection,
@@ -2840,7 +2840,7 @@ pub(super) fn outcome_shared(
         )))
     };
     // A recovered terminal depends on the complete current authority/owner
-    // joins, not merely a matching lane and digest pair. Ordinary immutable V1
+    // joins, not merely a matching lane and digest pair. Immutable V1
     // outcomes retain their existing operation-local memo behavior.
     if recovered {
         load()

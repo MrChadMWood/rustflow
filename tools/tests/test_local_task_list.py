@@ -1,4 +1,4 @@
-"""Source CLI and SDK checks for ordinary task discovery."""
+"""Source CLI and SDK checks for task discovery."""
 
 import json
 import os

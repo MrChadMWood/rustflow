@@ -267,7 +267,7 @@ fn validate_map_bytes_inner<T: std::borrow::Borrow<CapturedSource>>(
     Ok(())
 }
 
-/// Stronger geometry for newly compiled Python maps. Legacy map coordinates
+/// Stronger geometry for newly compiled Python maps. Older map coordinates
 /// remain hints; this boundary additionally binds 1-based Unicode-scalar columns
 /// and universal CR/LF/CRLF line numbers to the exact retained byte start.
 pub fn validate_precise_map_bytes(

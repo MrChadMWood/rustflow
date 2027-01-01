@@ -74,7 +74,7 @@ impl SqliteTaskStore {
                     Err(Rejection::Conflict.into())
                 };
             }
-            // The ordinary once route submits its derived replacement here.
+            // The once route submits its derived replacement here.
             #[cfg(target_os = "linux")]
             super::preview_once::prepare_replacement(tx, request)?;
             let live = hold::read_details(tx, id, &authority.namespace, false)?;
@@ -273,7 +273,7 @@ pub(super) fn can_release_without_repeat(conn: &Connection, hold: &HoldDetails) 
         return Ok(targets.targets() == owned_guards(conn, &summary.attempt)?);
     }
     // Dedicated destination-confirmation recipes have their own operator
-    // lifecycle. Only the ordinary ungated operation-binding route joins once.
+    // lifecycle. Only the ungated operation-binding route joins once.
     if !matches!(dispatch, OnceDispatch::Ungated) {
         return Ok(false);
     }

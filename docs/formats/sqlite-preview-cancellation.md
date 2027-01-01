@@ -1,9 +1,9 @@
-# SQLite ordinary preview: named cancellation
+# SQLite preview: named cancellation
 
 `SqliteTaskStore::cancel_local_preview_task` takes an exact task name in an
-existing ordinary preview database. It does not initialize storage. The native
+existing preview database. It does not initialize storage. The native
 SQLite immediate write transaction checks active deployment authority and the
-bounded preview rows, including the reserved run, one revision, and ordinary
+bounded preview rows, including the reserved run, one revision, and plain
 invocation pins. A different namespace, incompatible rows, or a protected or
 write-scoped route is refused rather than passed to general native cancellation.
 A missing name in a valid preview returns `NotFound` without changing state.

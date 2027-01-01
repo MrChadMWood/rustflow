@@ -1,4 +1,4 @@
-//! Declared outputs of one ordinary asset task: explicit completeness and
+//! Declared outputs of one asset task: explicit completeness and
 //! the check results that accompany its accepted materializations.
 //!
 //! A required contract accepts exactly one materialization per declared slot.

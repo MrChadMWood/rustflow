@@ -150,7 +150,7 @@ fn completed_empty_day_gates_strict_delivery_by_configured_predicate() {
         &success,
     ));
     let empty = accept_empty(&mut store, anchor.commit, &wednesday);
-    // A successful ordinary receipt carrying the same outcome digest is not
+    // A successful receipt carrying the same outcome digest is not
     // source acceptance at the required coordinate.
     let ordinary = invocation("no-capture-evidence", blob_digest(b"ordinary"));
     store.submit(&ordinary).unwrap();
@@ -298,7 +298,7 @@ fn completed_empty_day_gates_strict_delivery_by_configured_predicate() {
         (&output_scope, &output_thursday),
         (&wrong_day_scope, &wrong_thursday),
     ] {
-        // Neither an ordinary origin nor an `After` edge naming the empty
+        // Neither an origin nor an `After` edge naming the empty
         // acceptance as a prior nonempty batch can bypass the boundary.
         for boundary in [
             OrderedCaptureBoundary::Initial,

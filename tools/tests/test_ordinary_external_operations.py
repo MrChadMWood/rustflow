@@ -1,4 +1,4 @@
-"""RF-A10: distinct ordinary HTTP and SQL clients through the generic engine."""
+"""RF-A10: distinct HTTP and SQL clients through the generic engine."""
 
 import hashlib
 import json

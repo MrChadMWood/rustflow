@@ -90,7 +90,7 @@ class LocalRepair(unittest.TestCase):
 
     def test_static_request_may_exceed_the_ordinary_wire_limit(self):
         # A run's declaration check carries the whole plan, which may be far
-        # larger than an ordinary 512 KiB exchange frame.
+        # larger than a 512 KiB exchange frame.
         padding = "# " + "x" * 1022 + "\n"
         source = "from rflow.local import task\n" + padding * 1024 + dedent("""\
             @task

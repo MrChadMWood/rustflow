@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Shared output-set admission candidate — LF-DX004
+# Shared output-set admission candidate
 
 `flow-model::task_output` now owns `DeclaredOutputSet`, `OutputSlotSet` and
 `OutputSlot`. Existing scalar and managed-file proposal adapters route through
@@ -125,7 +125,7 @@ with DAG("outputs") as workflow:
     consume(values["rows"])
 ```
 
-Default single-output returns keep their previous meaning, including ordinary
+Default single-output returns keep their previous meaning, including
 scalar dictionaries as data. Explicit `outputs={...}` requires a return map with
 exactly those keys; optional omission must use ABSENT explicitly. Omitting a key
 fails the computation/report rather than accepting a prefix. One-port references

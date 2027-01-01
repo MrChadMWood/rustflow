@@ -1,4 +1,4 @@
-"""A frozen old-route materialization store for the old route's readers' tests.
+"""A frozen PreviewStore materialization store for the PreviewStore route's readers' tests.
 
 `rflow materialize` runs on the execution engine. The catalog readers of
 old local materialization stores (`rflow catalog export-sqlite ...
@@ -13,7 +13,7 @@ from pathlib import Path
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FIXTURE = FIXTURES / "old_materialization_store.py"
 
-# A scalar chain into one asset producer (the old route's dependent shape).
+# A scalar chain into one asset producer (the PreviewStore route's dependent shape).
 ASSET = "sales:totals"
 SOURCE = (Path(__file__).resolve().parents[1] / "fixtures/store/dependent_scalar_materialization.py").read_text(
     encoding="utf-8"

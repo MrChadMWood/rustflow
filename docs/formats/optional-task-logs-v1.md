@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -7,7 +7,7 @@
 
 # Optional task diagnostics, artifact version 1
 
-This remains the grammar of immutable legacy end-of-invocation reports. Current
+This remains the grammar of immutable older end-of-invocation reports. Current
 `run --retain-task-logs` writes the independently versioned
 [completed-task v2 segments](optional-task-logs-v2.md); existing v1 bytes are never
 updated, appended, migrated or resealed. Passive readers still accept v1 exactly
@@ -36,7 +36,7 @@ The first UTF-8 JSON line has exactly `format: rustflow-task-logs/1`,
 `incarnation`, integer `native_cut`, string `source_birth`, and `payload_digest`.
 Remaining bytes are newline-terminated closed `TASK_LOG` NDJSON followed by one
 `TASK_LOG_SUMMARY`, as documented in scoped-secret-worker-candidate.md. The digest
-is the ordinary blob digest of those complete payload bytes, never credentials or
+is the blob digest of those complete payload bytes, never credentials or
 credential patterns. Summary counts/whole-entry loss and retained encoded bytes
 are checked. There are no arbitrary worker diagnostic fields. Only the native
 SOURCE observer can supply runtime capture; the public Store API explicitly
@@ -59,7 +59,7 @@ Builder profile remains unchanged: log memory/spool/query caps are 65536. Durabl
 capture reserves 2048 bytes for association/response framing and 512 for its fixed
 summary **inside** min(log_spool_bytes, log_memory_bytes, query_bytes); entries are
 admitted whole into the remaining capacity. Tiny budgets reject optional retention
-if a complete summary will not fit. Legacy transient capture is unchanged, including
+if a complete summary will not fit. Older transient capture is unchanged, including
 its separately streamed summary. Native per-task raw caps remain independent.
 The file's actual header + newline + payload size is admitted before file creation.
 Workspace aggregate admission across **both v1 and v2** charges max(actual file bytes, 512) per directory

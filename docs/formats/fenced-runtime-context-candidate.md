@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Fenced runtime context references — LF-T009 candidate
+# Fenced runtime context references
 
 ```python
 from rflow import DAG, TaskContext, context_ref, task
@@ -58,8 +58,8 @@ Unknown field access raises instead of fabricating values.
 
 Context-reference keyword values agree with the typed context and native admission.
 Shared-Run tasks share the real Run ID and retain distinct attempts/segments.
-Legacy plain workers retain their existing dictionary context and no extra snapshot
-IPC, keeping the strict legacy header controls executable. Fixed frame/partial/
+Older plain workers retain their existing dictionary context and no extra snapshot
+IPC, keeping the strict older header controls executable. Fixed frame/partial/
 aggregate/profile/product/per-case limits are unchanged. Python object read-only
 mechanics do not establish a hostile-code sandbox.
 

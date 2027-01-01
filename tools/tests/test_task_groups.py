@@ -64,7 +64,7 @@ with DAG('grouped') as workflow:
         explicit = self.compiled(text.replace('start >> extract >> transform >> finish',
                                               'start >> extracted >> transformed >> finish'))
         self.assertEqual(grouped['definition']['payload']['edges'], explicit['definition']['payload']['edges'])
-        # Source capture identities differ; native task paths and ordinary contracts do not.
+        # Source capture identities differ; native task paths and contracts do not.
         for first, second in zip(grouped['definition']['payload']['tasks'], explicit['definition']['payload']['tasks']):
             self.assertEqual(first['path'], second['path'])
             self.assertEqual(first['bindings'], second['bindings'])

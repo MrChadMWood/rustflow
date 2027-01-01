@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Trusted ordinary Python results — recovery candidate
+# Trusted Python results — recovery candidate
 
 RF-SDK-FIRST-002 / LF-DX005; implementation is under recovery review. This is
 not a G1 READY receipt, full prepared-project support or release qualification.
@@ -20,7 +20,7 @@ checks independently rederive it. Changing it under an existing intent collides.
 The thin SDK client accepts the equivalent boolean `trusted_python_results` in
 its `run` request and forwards a literal argv flag; it adds no scheduler.
 
-The ordinary worker may return declared scalar and managed-file output sets.
+The worker may return declared scalar and managed-file output sets.
 Private values are resolved only after the process-bound native permit, sent on
 the existing private frame, omitted from provenance, and best-effort cleared.
 Secret-bearing stdout/stderr remain dropped before negotiation. Normal native
@@ -37,7 +37,7 @@ that owned managed stage and syncs it; failed cleanup is explicit. This is logic
 clearing, not physical erasure. An unresolved admission/reservation is not a
 successful output, retry permission or automatic resource release.
 
-For ordinary trusted screening, reserve 512 bytes and half of the remaining
+For trusted screening, reserve 512 bytes and half of the remaining
 `redaction_state_bytes` for resolved UTF-8 credentials; the other half bounds the
 file-matching ring. Existing IPC/memory/deadline/file-size limits also apply.
 The file scan checks raw literals, not arbitrary encoded transformations. Known

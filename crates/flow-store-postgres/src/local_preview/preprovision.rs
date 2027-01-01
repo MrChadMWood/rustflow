@@ -4,7 +4,7 @@ use super::*;
 use flow_model::ordinary_object::ObjectPlan;
 
 impl PostgresTasks {
-    /// Initialize the ordinary native schema and a single-use first-run pin
+    /// Initialize the native schema and a single-use first-run pin
     /// together. The database must already exist and have no project schema.
     pub fn provision_local_json_preview(mut client: Client) -> Result<Deployment, Error> {
         let mut tx = transaction(&mut client)?;
@@ -44,7 +44,7 @@ impl PostgresTasks {
         Ok(deployment)
     }
 
-    /// Consume the exact first-run pin only if the ordinary native graph and
+    /// Consume the exact first-run pin only if the native graph and
     /// all of its input pins commit. Never initialize, activate, or repair.
     pub fn launch_preprovisioned_local_json(
         mut client: Client,
@@ -152,7 +152,7 @@ fn has_pin_table(tx: &mut Transaction<'_>) -> Result<bool, Error> {
         .try_get(0)?)
 }
 
-/// Resolve the selected identity even after ordinary local JSON admission.
+/// Resolve the selected identity even after local JSON admission.
 /// This passive read does not check eligibility or broaden restore authority.
 pub(super) fn status(tx: &mut Transaction<'_>) -> Result<Option<(Deployment, bool)>, Error> {
     if !has_pin_table(tx)? {

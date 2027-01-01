@@ -1,4 +1,4 @@
-//! Private literal masking for the already-authorized ordinary task log pipe.
+//! Private literal masking for the already-authorized task log pipe.
 use crate::secrets::ResolvedSecrets;
 use std::collections::VecDeque;
 

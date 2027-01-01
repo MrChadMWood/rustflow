@@ -38,7 +38,7 @@ pub struct OnceCompletionState<'a> {
     pub original_invocation: &'a Invocation,
     pub original_fence: &'a Fence,
     pub dispatch_gate: DispatchGate,
-    /// Positive proof of ordinary gated write-once routing for the original
+    /// Positive proof of gated write-once routing for the original
     /// attempt; a combined or recovery replacement attempt is not eligible.
     pub original_gated_once: bool,
     pub owned_guards: &'a [OnceTarget],

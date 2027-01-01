@@ -341,7 +341,7 @@ fn materialize_context(
     Ok(result)
 }
 
-/// Selected ordinary inputs, not resolved DATA authority. Native callers can
+/// Selected inputs, not resolved DATA authority. Native callers can
 /// admit a complete borrowed input shape before owning any payload copies.
 pub enum SelectedBinding<'a> {
     Borrowed(&'a Value),

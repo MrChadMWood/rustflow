@@ -18,7 +18,7 @@ fn static_frontier_borrow_many_admitted_cohorts_and_complete_fresh_states() {
     ))
     .unwrap();
     let mut definition = base.clone();
-    // Connect six copies through ordinary CONTROL edges. Every copy has a
+    // Connect six copies through CONTROL edges. Every copy has a
     // two-member cohort followed by another rank; no raw cohort admission.
     for field in ["tasks", "edges"] {
         definition["payload"][field] = json!([]);
@@ -84,7 +84,7 @@ fn static_frontier_borrow_many_admitted_cohorts_and_complete_fresh_states() {
         .iter()
         .map(|task| task["path"].as_str().unwrap())
         .collect();
-    // The ordinary constructor's duplicate identity encode reaches its retained
+    // The constructor's duplicate identity encode reaches its retained
     // 100k limit on this exact fixture. Preserve that refusal; the actual native
     // typed-identity entry already supports this admitted owner at the SAME cap.
     assert_eq!(
@@ -394,7 +394,7 @@ fn preserved_generation_plan_cost_breakdown() {
         .collect();
     let limit = profile.limit("parser_work").unwrap();
 
-    // First run the real portable constructor with its ordinary callback. There
+    // First run the real portable constructor with its callback. There
     // is no Store operation/clock/writer here and no live allowance to renew.
     let complete = Cell::new(0usize);
     let mut meter = |amount| {

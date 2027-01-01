@@ -4,7 +4,7 @@
 //! The plan declares the template ([`ExpandSpec`]); the producer's success
 //! envelope names the keys ([`Expanded`]); the completion transaction
 //! writes one immutable `expansion` row, one invocation per key and their
-//! edges ([`Sealing`]). A child is an ordinary invocation from then on. Its
+//! edges ([`Sealing`]). A child is an invocation from then on. Its
 //! task key is a function of the template and the key alone
 //! ([`child_task`]), so a producer that discovers the same keys in another
 //! order names the same children.

@@ -1,4 +1,4 @@
-//! Declared once-only scopes on schedule-admitted ordinary roots: binding,
+//! Declared once-only scopes on schedule-admitted roots: binding,
 //! guard retention across schedules, recovery holds and their resolution.
 #![cfg(target_os = "linux")]
 use flow_core::schedule::{DailyCivilSchedule, DailyCivilSpec, ScheduleAdmission, ScheduleWake};
@@ -311,7 +311,7 @@ fn binding_is_exact_before_claim_and_occurrence_scopes_admit_independently() {
         retained(&store, &writes(3, true)),
         (day2.id, RetainedOnceState::Accepted)
     );
-    // An unbound root of a once plan stays on the ordinary claim route; the
+    // An unbound root of a once plan stays on the claim route; the
     // trusted owner binds before claiming. Restore validates the guards.
     store.deactivate().unwrap();
     SqliteTaskStore::restore_inactive(&path, &scratch.0.join("restored")).unwrap();

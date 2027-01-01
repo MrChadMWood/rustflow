@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Python construction call provenance — LF-T011 candidate
+# Python construction call provenance
 
 The supervised builder now retains a SourceSpan for each directly observed SDK
 task construction call in the captured source. The verified bootstrap wraps the
@@ -47,7 +47,7 @@ then recomputes each entry's start line and Unicode-scalar column from retained
 bytes. A resealed wrong line or byte-column substitute returns
 `SOURCE_LOCATION_MISMATCH`. Existing definition pointer checks still follow.
 
-Legacy `validate_map_bytes` and passive stored-map hint semantics remain
+Older `validate_map_bytes` and passive stored-map hint semantics remain
 compatible. Validated coordinates do not prove arbitrary trusted project code's
 semantic correspondence, expansion chains or source-policy approval. No
 expansion-site identities are invented. Exact source/blob/environment/bootstrap
@@ -59,7 +59,7 @@ identities change normally, invalidating incompatible old builder selections.
 sorting, nested/multiline/decorated calls, Unicode/CRLF/CR, dynamic fallback,
 source-free map replay and comment-only semantic identity stability. Rust source
 tests reject false coordinates even after content resealing, while preserving
-legacy hint validation. The initial missing-call-map failures are retained under
+older hint validation. The initial missing-call-map failures are retained under
 `qualification/progress/LF-T011/call-map-reproduction/`.
 
 This increment supplies successful construction provenance. Authoring rejection

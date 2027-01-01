@@ -1,6 +1,6 @@
-"""Variable-duration, object and graph-size lifecycle for the ordinary environment.
+"""Variable-duration, object and graph-size lifecycle for the environment.
 
-Every graph runs through the ordinary installed `rflow run`/`rflow resume` on
+Every graph runs through the installed `rflow run`/`rflow resume` on
 local SQLite, first from one venv and then, after that venv is retired, from a
 separately installed venv at another path. Plain value plans run on the
 execution engine. Tasks have deliberately different durations. One useful

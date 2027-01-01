@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -32,16 +32,16 @@ presence are selected at that cut **before** native terminal/history traversal.
 Native initial/task/terminal proofs remain independent; this lane does not open
 a Store, acquire an owner, change scheduler/writer behavior or copy SQLite bytes.
 
-The initial supported subset is ordinary static Python workflows, including a
+The initial supported subset is static Python workflows, including a
 pending/running workflow and successful/failed terminal outcomes. All tasks must
-use `all_success`, ordinary PURE/OPAQUE effect contracts and literal/output/
+use `all_success`, PURE/OPAQUE effect contracts and literal/output/
 parameter bindings. Reuse requests, keyed expansion, branch/partition/asset
 declarations, provider/managed effects, continuation/recovery/cancellation and
 extended controls are explicitly refused. OPAQUE effects remain the original
 `NOT_RECONCILED` testimony; capture does not prove that Python caused no effects.
 Unsupported required reference domains refuse rather than disappear.
 
-Blueprint provenance (including mixed ordinary/blueprint workflows), component
+Blueprint provenance (including mixed plain/blueprint workflows), component
 locks, construction observations and required custom validators are outside this
 closed archive scope. Native export returns `UNSUPPORTED_ARCHIVE_SCOPE` without
 publishing a destination after authenticating the native initial history. It does
@@ -49,7 +49,7 @@ not strip proof or flatten the Definition. The portable single-source contract
 does not establish captured registry/module/configuration/validator proof closure;
 generic JSON/reference traversal cannot supply it. The composed model path refuses
 blueprint proof before calling its native validator, retaining the archive's one
-shared work budget. Ordinary empty-reference Definitions remain supported.
+shared work budget. Empty-reference Definitions remain supported.
 Source-free `inspect --blueprint-provenance` remains available on native stores.
 Enrolled external effects likewise require explicit unsupported-scope refusal;
 missing or inconsistent native facts/projections are not evidence of absence.
@@ -126,12 +126,12 @@ comparison; content hashes alone do not admit required semantics. Tagged D03
 application values remain data, including strings that look like record IDs.
 
 The known native failure diagnostic is separate from opaque application maps:
-USER_EXCEPTION's captured_source_id must match the exact already-validated ordinary
+USER_EXCEPTION's captured_source_id must match the exact already-validated
 task source through the shared native failure-context validator. A well-formed
 foreign source ID is not sufficient, even if its record is present. Missing required
 source metadata still refuses closure; this is consistency, not authentication.
 
-This portable contract currently admits ordinary `PYTHON_AST_V1` construction and
+This portable contract currently admits `PYTHON_AST_V1` construction and
 the empty genesis baseline. Prepared multi-source construction protocols,
 configuration-proof extensions, non-genesis publication baselines and additional
 receipt/record fields require an explicit portable contract extension; they are
@@ -147,7 +147,7 @@ prove readiness. The validated static selection is reused for these projections.
 Composition remains on HOLD. The archive path now forwards its shared work and
 deadline gate into nested canonical/hash, compiled schema/D03, proposal/output,
 Definition/graph, Plan and task-record validation. Equality is traversed under that
-gate. Ordinary graph reconstruction has a crate-private composed entry; native
+gate. Graph reconstruction has a crate-private composed entry; native
 callers retain their existing charging policy. Immutable constructor equality and
 the already-validated Definition replace repeated record validation and task lookup
 revalidation. No source profile or allowance is enlarged.
@@ -172,8 +172,8 @@ Unqualified/cross-device publication returns `UNSUPPORTED_FILESYSTEM`.
 
 Unique invocation staging directories and fixed EXCL/NOFOLLOW file handles stay
 inside that protected namespace until the complete directory is synced and renamed
-NOREPLACE. There is no public incomplete-file rename or public rollback. Ordinary
-pre-publication errors remove only known private names, nonrecursively. Protection
+NOREPLACE. There is no public incomplete-file rename or public rollback.
+Pre-publication errors remove only known private names, nonrecursively. Protection
 loss preserves residue with `ARCHIVE_CLEANUP_INCOMPLETE`. Publication is recorded
 before fallible follow-up; parent sync or final diagnostic failure returns
 `ARCHIVE_PUBLICATION_UNCERTAIN` and retains the complete output and any replacement.

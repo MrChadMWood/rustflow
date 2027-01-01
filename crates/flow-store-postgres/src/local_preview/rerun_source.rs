@@ -1,4 +1,4 @@
-//! Read-only selection planning from an ordinary PostgreSQL preview.
+//! Read-only selection planning from a PostgreSQL preview.
 
 use super::*;
 use flow_model::{
@@ -134,7 +134,7 @@ impl PostgresTasks {
                 }
                 None
             };
-            // A linked rerun cannot carry ordinary asset tasks.
+            // A linked rerun cannot carry asset tasks.
             if ordinary_assets::present(tx)? {
                 return Err(Rejection::Conflict.into());
             }
@@ -210,7 +210,7 @@ fn pin_success(
     bundle: &ResultBundle,
     objects: bool,
 ) -> Result<PreviewRetained, Error> {
-    // read_tasks verified the bundle and ordinary acceptance in this same
+    // read_tasks verified the bundle and acceptance in this same
     // repeatable-read snapshot. Resolve the receipt for that exact current epoch.
     let row = tx
         .query_opt(

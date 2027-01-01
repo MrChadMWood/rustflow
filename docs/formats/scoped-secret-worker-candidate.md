@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -74,9 +74,9 @@ inspection require no live credential and never reread it.
 
 ## Output, logs and lifetime
 
-### Opt-in ordinary CLI reporting
+### Opt-in CLI reporting
 
-Add `--task-logs` to an ordinary `rflow run SOURCE ...` invocation to receive
+Add `--task-logs` to a `rflow run SOURCE ...` invocation to receive
 bounded transient task-log NDJSON on stderr **after native execution and Store
 teardown**. It is run-only, may appear once, and does not change command identity,
 stdout JSON, native outcomes or stored records. Omit it for the original behavior.
@@ -95,7 +95,7 @@ merged stdout/stderr, not a timestamped or channel-preserving stream.
 literals, not transformed/undeclared secrets. `SECRET_TASK_LOGS_DROPPED` retains
 the native suppression/fallback policy. `RAW_BOUNDED_NO_CREDENTIAL_PATTERNS` means
 no credential literal patterns were applied; it is not a promise of secret-free
-ordinary output. Builder/startup/provider suppression is unchanged. Only completed
+output. Builder/startup/provider suppression is unchanged. Only completed
 native process results are reported, including semantic failed tasks; incomplete
 protocol/timeout/resource-error raw tails are never guessed or exposed. Earlier
 completed task logs remain available if a later task causes execution to error.
@@ -113,7 +113,7 @@ new native completions, including source-free/credential-free terminal replay.
 Silent newly completed tasks still have empty payload entries.
 
 No stderr IO runs in the capture loop or holds the native writer/workers. Final
-delivery has ordinary CLI external-output/backpressure behavior after execution;
+delivery has CLI external-output/backpressure behavior after execution;
 delivery failure is best effort and cannot reclassify committed outcomes. This
 is a transient consumer contribution, not LF-T035/Q28 durable spool, full-disk,
 live delivery, backpressure or release qualification.
@@ -142,7 +142,7 @@ rflow inspect --workspace DIR --intent command:r128:HEX --profile PROFILE \
   --candidate-profile --task-logs --json
 ```
 
-This uses the ordinary passive Snapshot, never Store/writer acquisition. JSON
+This uses the passive Snapshot, never Store/writer acquisition. JSON
 contains optional association metadata and bounded `TASK_LOG` entry/summary pairs
 in native completion order. Coverage is `RETAINED_COMPLETED_TASK_SEGMENTS_ONLY`,
 never live, exhaustive or whole-invocation-complete. Payloads remain hex, never terminal-decoded. A missing report
@@ -151,7 +151,7 @@ says `TASK_LOGS_NOT_RETAINED`; malformed/torn/digest-mismatched content refuses 
 files and capacity failures are explicit errors, never reconstructed logs.
 
 The optional artifact grammar and limits are in
-[optional-task-logs-v2.md](optional-task-logs-v2.md), with unchanged readable legacy
+[optional-task-logs-v2.md](optional-task-logs-v2.md), with unchanged readable older
 [v1 reports](optional-task-logs-v1.md). Both versions share one workspace byte/file
 allowance. Native commit and optional publication are not atomic: a crash between
 them can lose that task's diagnostics, but not its native completion. Existing lf/1 record and lf/2
@@ -175,7 +175,7 @@ without a task completion. This is a restricted supported output shape, not
 general detection of arbitrary secret transformations.
 
 Managed stdout/stderr starts suppressed before negotiation. After actual native
-permission and ordinary-task credential resolution, bounded literal masking can
+permission and task credential resolution, bounded literal masking can
 retain harmless diagnostic context in the existing native execution API's
 `process_result.log_hex` (for example `LocalTaskCompletion::commit_outputs`). Decode
 that hex as binary: each byte belonging to any known literal is replaced by NUL,

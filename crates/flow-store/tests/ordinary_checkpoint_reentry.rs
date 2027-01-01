@@ -200,7 +200,7 @@ fn reenters() {
         .unwrap();
     assert_eq!((lost.fence.epoch, bytes.as_slice()), (2, CHECKPOINT));
     wait_until(&raw, lost.lease_until_ms);
-    // No cold start through the ordinary claim route, before or after expiry.
+    // No cold start through the claim route, before or after expiry.
     assert!(
         store
             .claim(&root.id, &worker, MAX_LEASE_MS)
@@ -394,7 +394,7 @@ fn bounded() {
 
 #[test]
 fn unconfigured_roots_cannot_checkpoint_and_reentry_scope_is_exact() {
-    // An unconfigured RetrySafe task is an ordinary loss-recovery task and
+    // An unconfigured RetrySafe task is a loss-recovery task and
     // cannot commit a checkpoint at all.
     let scratch = Scratch::new("unconfigured");
     let db = scratch.db();

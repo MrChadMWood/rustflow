@@ -1,4 +1,4 @@
-//! Process selection for ordinary, locally configured Python environments.
+//! Process selection for locally configured Python environments.
 //! This module does not admit work, supervise processes, or attest an environment.
 
 use std::{
@@ -28,7 +28,7 @@ print(json.dumps({
 }))
 "#;
 
-/// An ordinary interpreter path, supplied by trusted local worker configuration.
+/// An interpreter path, supplied by trusted local worker configuration.
 /// This records a selection, not a pinned executable or a compatibility decision.
 #[derive(Debug, Clone)]
 pub struct PythonEnvironment {
@@ -56,7 +56,7 @@ impl PythonEnvironment {
         &self.executable
     }
 
-    /// Build a command without spawning it. The interpreter is an ordinary
+    /// Build a command without spawning it. The interpreter is a
     /// one: it inherits the caller's environment and honours it, including
     /// `PYTHONPATH`, other `PYTHON*` settings and the user site. The caller
     /// owns dispatch, working directory, stdio, process supervision and

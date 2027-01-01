@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -107,7 +107,7 @@ root-relative entry path.
 
 `python-fixed-runtime.json` pins the SHA-256 of the exact canonical executable
 path bytes (no newline) separately from the interpreter image digest. Only an
-exact fixed-path match permits the legacy aliases and the reconstruction of
+exact fixed-path match permits the older aliases and the reconstruction of
 the two prefixes and ordered search paths from that canonical root. The
 original `python-bootstrap-location.json` observation stays in private
 historical custody and is not a current runtime input. The relocated lane

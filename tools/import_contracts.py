@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Maintain legacy implementation schema provenance, not current scope or release acceptance.
+"""Maintain older implementation schema provenance, not current scope or release acceptance.
 
 This tool regenerates the existing candidate's schema artifacts and provenance.
 It does not generate or write the current work-items/acceptance catalogs. Its
-sealed seeds and historical adaptation documents do not define the r3.2 target.
+sealed seeds and historical adaptation documents do not define the current target.
 """
 import hashlib
 import json
@@ -370,7 +370,7 @@ def approved_record_target(raw,current):
         return True
     try:
         # Only formatting of explicitly adopted successor shapes may be canonicalized;
-        # unknown changes and duplicate-key files remain ordinary user work.
+        # unknown changes and duplicate-key files remain user work.
         parsed = json.loads(current,object_pairs_hook=unique_pairs)
         return any(parsed == json.loads(version) for version in approved)
     except (ValueError,UnicodeError):
@@ -551,8 +551,8 @@ def main():
                 temporary.unlink(missing_ok=True)
     if changed:
         pending_path.unlink()
-    print('Maintained ' + str(len(provenance)) + ' legacy implementation schema provenance records; '
-          'these do not define current r3.2 scope or release acceptance.')
+    print('Maintained ' + str(len(provenance)) + ' older implementation schema provenance records; '
+          'these do not define current scope or release acceptance.')
 
 
 if __name__ == '__main__':

@@ -95,10 +95,10 @@ fn installed_history_restarts_the_original_bound_batch() {
     };
     let source = work.join("history-dag.py");
     // Old-route-only fixture: the PostgreSQL history operator, its archive
-    // and the archive-backed catalog read the old route's outbox. Every
-    // ordinary plan now runs on the execution engine (whose outbox `rflow
+    // and the archive-backed catalog read the PreviewStore route's outbox. Every
+    // plan now runs on the execution engine (whose outbox `rflow
     // history export-engine` exports), so the fixture uses the old command
-    // form that only the old route admits: a first run pinned to a
+    // form that only the PreviewStore route admits: a first run pinned to a
     // `provision-postgres` deployment (`--expect-incarnation`), which needs
     // the artifact root and a managed JSON object (`output_codec`) on one
     // task. These readers still read the native task store.

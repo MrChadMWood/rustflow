@@ -20,14 +20,14 @@ The engine checkpoint is per task, so the deferral wire rules
 (`DEFERRAL_*`, `CHECKPOINT_REENTRY_REQUEST_SCOPE`,
 `POSTGRES_DEFERRAL_WITH_RETRY`) are `Removal::Lifted`: `check` skips them for
 an engine plan, `refusals.tsv` and the diagnostics page omit them, and they
-guard only the old routes that an old command form (a monthly window,
-`--expect-incarnation`) still takes; no plan facet selects an old route. The
+guard only the PreviewStore routes that an old command form (a monthly window,
+`--expect-incarnation`) still takes; no plan facet selects the PreviewStore route. The
 SDK accepts `deferral` on any task whose keyword-only `checkpoint` is not an
 input, and the YAML frontend on any producer. The one combination the
 engine refuses is a once-only task that defers (`CHECKPOINT_WITH_ONCE` in
 the engine's plan validation and in the SDK): once-only work is dispatched
 once, and a deferral would dispatch it again. A linked rerun or code repair
-(`rflow rerun --parent`) of a checkpoint run is an ordinary linked engine
+(`rflow rerun --parent`) of a checkpoint run is a linked engine
 run: a selected deferring task starts again from no checkpoint.
 
 ## Execution

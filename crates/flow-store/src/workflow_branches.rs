@@ -341,7 +341,7 @@ pub(super) fn decisions(
             }
         }
     }
-    // Orphan skips cannot disappear into an ordinary pending task. Scan selected
+    // Orphan skips cannot disappear into a pending task. Scan selected
     // commands through existing indexes even if a decision copy was deleted.
     for (path, command) in initial["task_commands"]
         .as_object()
@@ -413,7 +413,7 @@ pub(super) fn classifications(
             let command = initial["task_commands"][path]
                 .as_str()
                 .ok_or(Error("CORRUPT_STORE"))?;
-            // Definitive failure/cancellation retains existing ordinary trigger
+            // Definitive failure/cancellation retains existing trigger
             // semantics. A successful selector still waits for its decision.
             if task_completions::read(c, p, command)?.is_some_and(|r| r["execution"] != "SUCCEEDED")
             {

@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -61,7 +61,7 @@ Required validators remain NOT_RUN and apply remains unauthorized.
 Thirteen separately labeled prepared-Python reference probes exercise the **same**
 detector with network initiation, canary reads/writes/FIFO, fork, secondary exec,
 hardlink/symlink/symlink-dotdot aliases, protected rename destination, unlink and
-ordinary-file access in strict parser phase. A reference-only stdout marker
+plain file access in strict parser phase. A reference-only stdout marker
 tightens that probe's role to REFERENCE_PARSER; it grants nothing, is not recognized
 by product code and is never native parser evidence. HTTP/DNS probes stop at their
 first forbidden network/IPC entry, not a completed protocol exchange. Parent-side

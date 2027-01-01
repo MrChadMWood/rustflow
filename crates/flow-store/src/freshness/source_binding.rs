@@ -85,7 +85,7 @@ impl SourcePrefix {
                     .find(|m| m["member_index"] == request["member_index"])
             })
             .ok_or(bad)?;
-        // The fixture produces this bounded projection as ordinary result
+        // The fixture produces this bounded projection as result
         // bytes. It is not a self-authenticating token or a new record kind.
         // No read cut, status, age, or workspace policy horizon is copied.
         let value = object!({

@@ -360,7 +360,7 @@ pub(super) fn protected(
     protected_inner(operation, c, p, cut, digest, true)
 }
 
-/// Backup's ordinary native phase only. This does not establish root absence:
+/// Backup's native phase only. This does not establish root absence:
 /// the collector must still authenticate the entire observation journal and
 /// refuse every erased capture before it can seal the final copied cut.
 pub(super) fn backup_native_protected(

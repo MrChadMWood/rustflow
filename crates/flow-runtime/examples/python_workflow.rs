@@ -96,7 +96,7 @@ fn probe_admissions(
                 "task_path":path,"workflow_id":id,"input_results":{}},
             "profile_id":profile.profile_id,"trust_grants":[],"expected_incarnation":owner.incarnation});
         if mode == "admission-retained-after-first-task" {
-            // Use the ordinary dispatcher reference projection for this native
+            // Use the dispatcher reference projection for this native
             // control too. Store still verifies every exact producer/input.
             let task = initial["construction"]["definition"]["payload"]["tasks"]
                 .as_array()

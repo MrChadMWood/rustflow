@@ -1,4 +1,4 @@
-//! Bounded, source-free diagnostics for the original ordinary preview launch.
+//! Bounded, source-free diagnostics for the original preview launch.
 
 use super::{super::preview_recovery::read_unconfigured_graph, *};
 use serde::{Deserialize, Serialize};

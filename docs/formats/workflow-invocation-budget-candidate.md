@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -9,7 +9,7 @@
 
 This implements durable initial intent and
 separately capability-fenced execution. A version-two opt-in adds bounded
-quiescent recovery. Ordinary and mapped recovery have bounded integrated
+quiescent recovery. Unmapped and mapped recovery have bounded integrated
 development evidence. **That evidence does not qualify admitted-work reconciliation,
 task continuation, general cancellation or supported platforms.**
 
@@ -32,7 +32,7 @@ one before any task admission.
 
 Native writing requires `workflow-invocation-budget:1` and
 `workflow-invocation-clock-domain:1` in required workspace contracts. The latter
-depends on the former. The shipped initialization manifest enables neither. Ordinary
+depends on the former. The shipped initialization manifest enables neither.
 SOURCE and standalone-run grammars do not accept this attachment. First native
 intent refuses reuse and partition combinations rather than ignoring them.
 
@@ -124,7 +124,7 @@ proposal or fresh process replenishes either allowance. Task retry/continuation
 counters remain independent. Expiry does not invalidate completed-history
 inspection/replay or terminal finalization.
 
-Original run/plan/expiry records and legacy owner-change resume prohibition
+Original run/plan/expiry records and older owner-change resume prohibition
 remain unchanged for version-one policies. Version two instead creates
 `WORKFLOW_INVOCATION_SEGMENTS_V1` expiry with
 `resume: EXPLICIT_QUIESCENT_SEGMENT_AUTHORITY:1` and the exact invocation policy.
@@ -132,7 +132,7 @@ Its required `workflow-invocation-recovery:1` capability depends on execution:1,
 is unshipped, and must be present before initial intent. Version-one/legacy
 histories cannot be attached to this recovery authority retroactively.
 
-## Successor acquisition — bounded ordinary execution
+## Successor acquisition — bounded execution
 
 `Store::recover_workflow_execution` acquires the existing OS owner/content locks,
 authenticates workspace/command/original intent and the bounded segment chain,
@@ -157,10 +157,10 @@ index and deadline without consulting a live clock. New task scopes carry exact
 Original receipts retain their original owner and proof; terminal publication
 binds the successor authority used to finish. The shared Python scheduler resumes
 the original run/plan/commands and skips completed tasks rather than beginning a
-replacement invocation. The returned ordinary Store remains the sole writer.
+replacement invocation. The returned Store remains the sole writer.
 
 The integrated development boundary supports completed-or-never-admitted
-ordinary work and separately gated mapped work. The latter's required
+work and separately gated mapped work. The latter's required
 `workflow-invocation-mapped-recovery:1` depends on recovery:1 and native families.
 Without it successor mapped publication/selection refuses
 `INVOCATION_EXPANSION_AUTHORITY_REQUIRED`. New authority joins keep original seal
@@ -185,7 +185,7 @@ historical verification remain unchanged. A separate unshipped
 `workflow-invocation-cancel-recovery:1` now joins exact historical successor
 authority to selected authored-task unstarted cancellation; it does not authorize
 generated-child cancellation, attempt stop/retry or remote reconciliation. Neither
-ordinary Store opening nor parsing an intent is implicit recovery.
+Store opening nor parsing an intent is implicit recovery.
 
 Still required: broader cancellation and admitted-work
 recovery preserving deadlines, attempts and uncertainty accounting; incomplete
@@ -194,7 +194,7 @@ journeys and source-bound qualification. The Linux clock
 lane is development work, not platform/clock support qualification.
 
 Closed terminal evidence now has a separate unshipped
-`workflow-closed-finalization-recovery:1` publication lane. It can close ordinary
+`workflow-closed-finalization-recovery:1` publication lane. It can close plain
 or sealed successor history after overall expiry without consuming an execution
 segment or returning an execution-capable Store. Its predecessor reference is
 historical evidence only; see the [finalization contract](workflow-finalization-recovery-candidate.md).

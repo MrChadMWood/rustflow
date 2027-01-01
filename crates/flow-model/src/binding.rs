@@ -130,7 +130,7 @@ pub(crate) fn validate_read_with_meter(
     }
     charge(16)?;
     // The fixed grammar has at most two identifier normalization passes (mapped
-    // bindings validate both the mapping and ordinary references). Same 12-byte
+    // bindings validate both the mapping and plain references). Same 12-byte
     // normalization bound as the existing Targets admission, before allocation.
     for key in [
         "task_path",

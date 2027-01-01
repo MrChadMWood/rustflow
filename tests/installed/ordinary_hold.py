@@ -1,4 +1,4 @@
-"""Verify ambiguous ordinary body loss across installed CLI processes."""
+"""Verify ambiguous body loss across installed CLI processes."""
 
 import argparse
 import json

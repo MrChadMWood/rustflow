@@ -200,7 +200,7 @@ def install(root, wheel, env):
         root,
         env,
     )
-    # Ordinary DAGs admit no arbitrary module-level expressions. Observe their
+    # DAGs admit no arbitrary module-level expressions. Observe their
     # actual module execution, not compilation, even in env-cleared workers.
     site = Path(
         command(

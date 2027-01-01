@@ -510,7 +510,7 @@ def contract_source(root, source, context, cache):
 def legacy_facets(root: Path) -> frozenset[str]:
     """The facet names `engine::legacy_facets` checks, read from its source.
 
-    The function may name none: then no plan facet is an old-route use."""
+    The function may name none: then no plan facet is a PreviewStore use."""
     text = local_path(root, LEGACY_FACETS_SOURCE).read_text(encoding='utf-8')
     start = text.find('pub fn legacy_facets(')
     end = text.find('\n}\n', start)
@@ -520,24 +520,24 @@ def legacy_facets(root: Path) -> frozenset[str]:
 
 
 def validate_binding_route(root: Path, binding: dict, context: str, facets: dict) -> None:
-    """A binding names its route; an old or mixed one names what it uses of the old route."""
+    """A binding names its route; an old or mixed one names what it uses of the PreviewStore route."""
     if binding['route'] not in BINDING_ROUTES:
         raise ValueError('Invalid binding route: ' + context + ': ' + repr(binding['route']))
     uses = binding.get('old_route')
     if binding['route'] == 'engine':
         if uses is not None:
-            raise ValueError('An engine binding names no old-route use: ' + context)
+            raise ValueError('An engine binding names no PreviewStore use: ' + context)
         return
     contract_text_list(uses, context + ' old_route')
     if len(set(uses)) != len(uses):
-        raise ValueError('Duplicate old-route use: ' + context)
+        raise ValueError('Duplicate PreviewStore use: ' + context)
     unknown = [use for use in uses if use not in OLD_ROUTE_JOURNEYS]
     if unknown:
         if 'names' not in facets:
             facets['names'] = legacy_facets(root)
         unknown = [use for use in unknown if use not in facets['names']]
     if unknown:
-        raise ValueError('Unknown old-route use (not a legacy facet or old journey): ' + context
+        raise ValueError('Unknown PreviewStore use (not a legacy facet or old journey): ' + context
                          + ': ' + ', '.join(unknown))
 
 
@@ -611,7 +611,7 @@ def validate_case_result(case: dict) -> None:
 
 
 def pass_route(row: dict) -> str:
-    """The count key of a PASS case: engine PASS is counted apart from old-route PASS."""
+    """The count key of a PASS case: engine PASS is counted apart from PreviewStore PASS."""
     route = row['current_binding']['route']
     return {'engine': 'PASS_ENGINE', 'old': 'PASS_OLD_ROUTE', 'mixed': 'PASS_MIXED_ROUTE'}[route]
 
@@ -619,7 +619,7 @@ def pass_route(row: dict) -> str:
 def acceptance_status_counts(rows: list[dict]) -> dict[str, int]:
     """Count whole-case statuses and, separately, recorded subset passes.
 
-    A PASS is counted by the route its binding exercises, so an old-route or
+    A PASS is counted by the route its binding exercises, so a PreviewStore or
     mixed PASS is never part of the engine PASS count."""
     counts: dict[str, int] = {}
     for row in rows:
@@ -633,7 +633,7 @@ def acceptance_status_counts(rows: list[dict]) -> dict[str, int]:
 
 
 def route_report(rows: list[dict]) -> dict:
-    """Strict PASS by route, and what each old or mixed binding uses of the old route."""
+    """Strict PASS by route, and what each old or mixed binding uses of the PreviewStore route."""
     by_route = {'PASS_ENGINE': 0, 'PASS_OLD_ROUTE': 0, 'PASS_MIXED_ROUTE': 0}
     bindings = {route: 0 for route in BINDING_ROUTES}
     cases, uses = [], {}
@@ -774,7 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('check-contracts', help='validate the current task and acceptance catalogs')
     commands.add_parser('route-report',
-                        help='strict PASS by binding route, and the old-route uses of each '
+                        help='strict PASS by binding route, and the PreviewStore uses of each '
                              'old or mixed case')
     task = commands.add_parser('task', help='show the current initial-release contract for one task')
     task.add_argument('task_id')

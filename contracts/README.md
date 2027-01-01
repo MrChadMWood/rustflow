@@ -1,6 +1,6 @@
 # Contracts by role
 
-`work-items.json` and `acceptance.json` are the current r3.2 development contracts.
+`work-items.json` and `acceptance.json` are the current development contracts.
 Read `work-items-and-acceptance.md` and the adopted scope in
 `docs/architecture/initial-release.md` before selecting work.
 `acceptance-ids.txt` freezes the acceptance case set; each binding's `route`

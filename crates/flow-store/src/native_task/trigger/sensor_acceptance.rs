@@ -286,7 +286,7 @@ impl Evidence<'_> {
 }
 
 /// A bound success cannot use another completion route, even before a
-/// receipt exists. Unrelated tasks and definitive ordinary failures keep
+/// receipt exists. Unrelated tasks and definitive failures keep
 /// their existing behavior.
 pub(in crate::native_task) fn require_attachment(
     tx: &Connection,
@@ -318,7 +318,7 @@ pub(super) fn require_unbound(tx: &Connection, evaluation: &TriggerEvaluation) -
     Ok(())
 }
 
-// Registration must not redirect existing ordinary intents to the
+// Registration must not redirect existing intents to the
 // schedule-only consumer, even before the first logical run is created.
 #[cfg(test)]
 pub(super) fn require_not_sensor_trigger(tx: &Connection, trigger: &str) -> Result<()> {

@@ -544,7 +544,7 @@ mod resolution {
                 .is_none()
         );
         verify(&graph);
-        // Downstream reads the reconciled result through ordinary readiness.
+        // Downstream reads the reconciled result through readiness.
         let ready = graph.store.ready(None, READY_PAGE).unwrap().ready;
         assert_eq!(ready, vec![graph.child.id.clone()]);
         let child = graph
@@ -596,7 +596,7 @@ mod resolution {
         let mut graph = held_graph("once-repeat");
         let held = graph.held.id.clone();
         let mut request = repeat(&graph);
-        // Any other replacement identity is refused on the ordinary route.
+        // Any other replacement identity is refused on the route.
         for other in [
             InvocationId {
                 task: "downstream".into(),

@@ -821,7 +821,7 @@ fn plan_command(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
             if args.next().as_deref() != Some(std::ffi::OsStr::new("--tsv")) {
                 return Err(Error::Usage);
             }
-            // `--all` adds the rows that now guard only the frozen old routes.
+            // `--all` adds the rows that now guard only the frozen PreviewStore routes.
             let all = match args.next() {
                 None => false,
                 Some(flag) if flag == "--all" && args.next().is_none() => true,
@@ -877,8 +877,8 @@ pub(crate) fn plan_check(
     request.yaml = yaml;
     request.config = config;
     // Every run/resume of a plan without legacy facets goes to the engine;
-    // `--expect-incarnation` is read only by an old route (the engine refuses
-    // it as usage), so such a request keeps the old routes' rows.
+    // `--expect-incarnation` is read only by the PreviewStore route (the engine refuses
+    // it as usage), so such a request keeps the PreviewStore routes' rows.
     let routes =
         matches!(request.command, Command::Run | Command::Resume) && !request.expected_incarnation;
     let postgres = request.postgres;
@@ -985,7 +985,7 @@ fn check_request(mut args: impl Iterator<Item = OsString>) -> Result<wire::rules
     Ok(request)
 }
 
-/// The table request of an ordinary run or resume command.
+/// The table request of a run or resume command.
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn execute_request(
     mode: Mode,
@@ -1624,7 +1624,7 @@ fn command() -> Result<u8> {
         match engine::command(all.clone(), io::stdin().lock())? {
             engine::Outcome::Exit(code) | engine::Outcome::Reply(_, code) => return Ok(code),
             engine::Outcome::Legacy(raw) => {
-                // The trust option is the engine's: the frozen old routes keep
+                // The trust option is the engine's: the frozen PreviewStore routes keep
                 // their own codec policy (pinned origins), so a run that sets
                 // it for its values still reaches the route its other facets
                 // select.
@@ -2930,7 +2930,7 @@ where
         workers.members(),
         |worker, stop| {
             let store = open_worker(deployment)?;
-            // Ordinary SQLite reserves one control connection before any claim.
+            // SQLite reserves one control connection before any claim.
             // Its renewal exchanges wait at most the plan's exchange budget.
             let control = renewable.then(|| open_worker(deployment)).transpose()?;
             if let Some(control) = &control {
@@ -3216,7 +3216,7 @@ struct Graph<'a> {
     named: Option<named::Graph>,
     keyed: Option<keyed::Work>,
     mapped_sink: Option<mapped::ordinary_window::PublicationPin>,
-    /// Ordinary `rflow run` tasks recording declared assets, by task name.
+    /// `rflow run` tasks recording declared assets, by task name.
     assets: flow_store::native_task::OrdinaryAssetTasks,
     stop_after_attempt: bool,
     /// The plan's task, exchange and staging budgets (pinned by its revision).
@@ -4193,7 +4193,7 @@ where
                                     .map(|_| ())
                             }
                             Err(error) if renewable => Err(error),
-                            // Legacy callers also must not cancel an unconfirmed
+                            // Older callers also must not cancel an unconfirmed
                             // retry record by invocation.
                             Err(error) => return Err(error),
                         }
@@ -4293,7 +4293,7 @@ where
     }
 }
 
-/// Run each recorded, unused deliberate repeat of an ordinary once task
+/// Run each recorded, unused deliberate repeat of a once task
 /// exactly through its native fence: reserve the recorded replacement, take
 /// a fresh gate grant, run the original's body on the original's pinned
 /// inputs and accept the result on the replacement fence. Native acceptance
@@ -4380,7 +4380,7 @@ where
     Ok(())
 }
 
-/// The native reads that a deliberate ordinary once replacement run needs
+/// The native reads that a deliberate once replacement run needs
 /// besides its fenced reservation, gate grant and acceptance.
 trait OnceReplacementStore: PreviewStore + flow_model::once_recovery::OnceReplacementCommands {
     fn pending_once_repeats(&self) -> Result<Vec<flow_model::once_recovery::OnceRecoveryRequest>>;
@@ -4445,7 +4445,7 @@ fn object_reference(bundle: &ResultBundle) -> Result<&flow_model::artifact_ref::
 
 enum AttemptResult {
     Finished(ReturnValue, Option<u64>),
-    /// An ordinary asset task's durable outputs and check verdicts.
+    /// An asset task's durable outputs and check verdicts.
     Recorded(ResultBundle),
     Failed(Option<AttemptFailure>),
     Retryable,
@@ -4578,7 +4578,7 @@ fn execute(
     }
 }
 
-/// Run an ordinary asset task: its reply names the produced declared keys
+/// Run an asset task: its reply names the produced declared keys
 /// and any check verdicts. All bytes are durable in the local artifact root
 /// before the one proposal naming them is built; a declared check without a
 /// reported result is recorded as not run.
@@ -5095,7 +5095,7 @@ where
     }
 }
 
-/// Accept an ordinary asset task's proposal against its pinned contract.
+/// Accept an asset task's proposal against its pinned contract.
 fn finish_recorded<S: PreviewStore>(
     store: &mut WorkerDb<S>,
     claim: &Admission,
@@ -5434,7 +5434,7 @@ enum ReportReturn {
     },
 }
 
-/// One recorded asset of an accepted ordinary asset task.
+/// One recorded asset of an accepted asset task.
 #[derive(Serialize)]
 struct ReportAsset {
     materialization: String,
@@ -5548,7 +5548,7 @@ fn report_inspection(
                 worker,
                 stage: Some(AttemptFailure::Object(stage)),
             },
-            // The ordinary report has no representation for a private named return.
+            // The report has no representation for a private named return.
             TaskState::NamedSucceeded { .. } => return Err(Error::Contract),
             TaskState::StockNamedSucceeded {
                 worker,

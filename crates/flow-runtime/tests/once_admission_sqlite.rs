@@ -242,7 +242,7 @@ fn once_route_and_retained_overlap_apply_across_policy_changes_in_both_orders() 
         assert_eq!(admitted.fence.epoch, 1);
         let receipt = succeed(&mut store, admitted);
 
-        // Use fresh invocations, definitions and worker authority. The ordinary
+        // Use fresh invocations, definitions and worker authority. The
         // route still declares the same actual write scope as the protected routes.
         let overlap = writes(&[orders(overlapping)]);
         let repeat = invocation("once-repeat");

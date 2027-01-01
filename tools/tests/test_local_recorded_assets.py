@@ -121,7 +121,7 @@ class RecordedAssetDeclarations(unittest.TestCase):
         self.assertTrue(callable(local.task(assets=["s:a"], checks={"c": "s:a"})(lambda: 1)))
 
     def test_a_mapped_window_run_reads_its_graph_as_bind_window_does(self):
-        # monthly_window keeps `rflow mapped run-window` on its old route:
+        # monthly_window keeps `rflow mapped run-window` on its PreviewStore route:
         # its frame is the bind-window reading (the consumer's declared
         # assets are the window's publication), so the bound pins match.
         import json

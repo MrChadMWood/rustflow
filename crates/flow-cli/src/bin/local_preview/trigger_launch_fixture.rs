@@ -227,7 +227,7 @@ def work(value):
             .resolve(&store, &deployment, &wrong_schedule, &command, &expected.id)
             .is_err()
     );
-    // Same callable and pins on an unrelated ordinary invocation are not a
+    // Same callable and pins on an unrelated invocation are not a
     // trigger root. Leave it queued throughout the test.
     let mut unrelated = expected.clone();
     unrelated.id.run = "independent-ordinary".into();

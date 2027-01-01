@@ -368,7 +368,7 @@ pub(super) fn read(
 
 /// Only workflow initial loading uses this finite same-call continuation. All
 /// native INTENDED checks and the original post-load operation check complete
-/// before its header/state refusal. Other pending consumers retain the ordinary
+/// before its header/state refusal. Other pending consumers retain the
 /// owned read, and COMMITTED results still require full graph/native validation.
 #[cfg(test)]
 pub(super) fn read_for_workflow_initial(
@@ -584,7 +584,7 @@ fn read_uncached(
     OWNED_BODY_PARSES.with(|count| count.set(count.get() + 1));
     let body = json::parse(&bytes, profile.limits).map_err(|_| Error("CORRUPT_STORE"))?;
     drop(bytes);
-    // The same final Arc allocation as the ordinary read, now before output
+    // The same final Arc allocation as the read, now before output
     // verification so a positive can bind its exact immutable member.
     let body = std::sync::Arc::new(body);
     if committed {

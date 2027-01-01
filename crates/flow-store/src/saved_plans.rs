@@ -105,7 +105,7 @@ pub(super) fn command_reserved(
     // physical default-witness absence before exposing a writer or acquiring a
     // generation. The held native owner excludes other writers; public append
     // APIs have closed native grammars and saving requires the capability. Thus
-    // ordinary writes preserve that absence, without an authority cache/token.
+    // writes preserve that absence, without an authority cache/token.
     // Raw test connections or fault injection after admission are not this
     // precondition. Explicit lookup and root inventory never skip witnesses.
     if !expansion_families::capability(c, p, crate::storage_format::SAVED_WORKFLOW_PLANS)? {
@@ -232,7 +232,7 @@ pub(super) fn read(
     Ok(Some(body))
 }
 
-/// Called inside ordinary intention preparation, before any workflow writes.
+/// Called inside intention preparation, before any workflow writes.
 /// Re-derivation is validation: a mismatch is refused, never substituted.
 pub(super) fn match_prepared(
     c: &Connection,

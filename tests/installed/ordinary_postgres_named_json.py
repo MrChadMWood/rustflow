@@ -1,6 +1,6 @@
 """Named JSON pairs and fanout on the execution engine over socket-only PostgreSQL.
 
-Named outputs are ordinary engine values on PostgreSQL as on SQLite: each
+Named outputs are engine values on PostgreSQL as on SQLite: each
 slot is one output row with its own codec contract, small slots are inline
 and slots above the inline limit are local store objects. A consumer reads
 only the slot it selects; any number of consumers may select a slot.

@@ -503,7 +503,7 @@ fn owned_exchange_round_trips_and_format_reverification() {
     // Regression ceilings for one steady-state exchange (cached statements and
     // a format already verified on this connection).
     const POLL: u64 = 14;
-    // The final ordinary page also reads the declared once-only candidates.
+    // The final page also reads the declared once-only candidates.
     const READY: u64 = 5;
     const CLAIM: u64 = 16;
     const RENEW: u64 = 6;
@@ -586,7 +586,7 @@ fn owned_exchange_round_trips_and_format_reverification() {
     assert!(call(work));
     let (poll, work) = measure(&mut commands, |c| c.preview_has_work(until()));
     assert!(call(work));
-    // A poll that finds ordinary work skips the once-only candidates; prepare
+    // A poll that finds work skips the once-only candidates; prepare
     // that statement first so the page below is measured in steady state.
     call(commands.preview_ready(None, until()));
     let (ready, page) = measure(&mut commands, |c| c.preview_ready(None, until()));
@@ -1003,7 +1003,7 @@ fn cooperative_deferral_closed_cut_and_competing_continuations() {
 
     // Simulate an unsupported torn cut in either direction. Deliberately
     // remove the schedule and opt-in from the invocation so only the one
-    // surviving half can keep it off the otherwise ordinary ready path.
+    // surviving half can keep it off the otherwise ready path.
     let patch = |admin: &mut Client, statement: &str| {
         admin
             .batch_execute(&format!(
@@ -2245,7 +2245,7 @@ fn local_preview_named_cancellation_arbitrates_and_reopens() {
         TaskState::Queued
     ));
 
-    // A protected invocation cannot be cancelled through the ordinary preview,
+    // A protected invocation cannot be cancelled through the preview,
     // even with the exact name, deployment marker and otherwise valid pins.
     let protected = task("protected");
     let mut operator = call(PostgresTasks::open_local_preview(connect(url)));
@@ -3372,7 +3372,7 @@ fn checkpoint_root_reenters_after_lost_continuation() {
             (epoch, CHECKPOINT)
         );
         thread::sleep(Duration::from_millis(10));
-        // Never a cold start through the ordinary route.
+        // Never a cold start through the route.
         assert!(call(store.claim(&root.id, &worker, 60_000)).is_none());
         assert_eq!(call(store.recover_expired(&root.id)), Recovery::Ready);
         assert!(matches!(
@@ -3510,7 +3510,7 @@ fn checkpoint_reentry_holds_first_segment_and_last_epoch() {
     ));
 }
 
-/// A 1,000-task plan on PostgreSQL's old route, which spreads across at
+/// A 1,000-task plan on the PostgreSQL PreviewStore route, which spreads across at
 /// least four readiness pages: one whole-plan submission, paged readiness
 /// with at most one page per poll, a linear number of polls for a
 /// reverse-named chain, exact verification and source-free inspection, and

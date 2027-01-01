@@ -978,7 +978,7 @@ impl TaskExecutionPermit<'_, '_> {
             // Final native authorization already read this launch in the same
             // operation. Check its origin/ID here, at the original lookup point;
             // it is not permission and does not replace stage/physical proofs.
-            // Connect/start and non-native preparation keep their ordinary read.
+            // Connect/start and non-native preparation keep their read.
             #[cfg(test)]
             let current_launch =
                 if author_permission_controls::authority_bounds_controls::file_lookup_probe(

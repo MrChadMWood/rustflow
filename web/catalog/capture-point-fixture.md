@@ -49,8 +49,8 @@ the trusted owner of the exact selectors:
 ```
 
 This mode replaces, rather than combines with, asset, invocation, check,
-consumption, archive or observation selections. The ordinary wheel console
-does not implement this command. Serve the snapshot as before with ordinary
+consumption, archive or observation selections. The wheel console
+does not implement this command. Serve the snapshot as before with
 static HTTP; neither the source database nor the selector belongs under that
 HTTP root.
 
@@ -92,7 +92,7 @@ unavailable. Gap annotations are obtained from that read, not from the input
 file or the pending digest. Malformed or non-private inputs
 (`INVALID_CATALOG_CAPTURE_WINDOW_PINS`), deployment mismatches and unavailable
 commitments (`CATALOG_CAPTURE_WINDOW_UNAVAILABLE`) fail before publication staging. If
-exact pins are unavailable, no adapter guesses a replacement; ordinary export
+exact pins are unavailable, no adapter guesses a replacement; export
 without the point still displays **Unknown**.
 
 ### Verify with stopped sources

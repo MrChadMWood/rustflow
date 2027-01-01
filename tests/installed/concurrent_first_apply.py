@@ -4,7 +4,7 @@
 
 A fresh venv installs only the wheel. A scheduler starts one job on several
 hosts at once against a PostgreSQL target nobody has initialised: the
-target's profile sets ``create-schema: true`` for an ordinary login,
+target's profile sets ``create-schema: true`` for a login,
 ``rf_job``, and every command is ``rflow run --target shared --apply job
 --run-id first``, each released at the same moment from its own FIFO once
 all of them wait on it.

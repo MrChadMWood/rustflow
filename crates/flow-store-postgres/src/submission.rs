@@ -87,7 +87,7 @@ pub(super) fn submit_bound_in(
     output_contract: Option<&str>,
     pin: Option<CompletionPin<'_>>,
 ) -> Result<bool, Error> {
-    // Only a recorded deliberate repeat submits an ordinary once replacement.
+    // Only a recorded deliberate repeat submits a once replacement.
     validate(invocation.id.run != preview_once::REPEAT_RUN)?;
     submit_bound_any(tx, invocation, predecessors, writes, output_contract, pin)
 }

@@ -258,7 +258,7 @@ class PredecessorAuthoring(unittest.TestCase):
         self.assertNotIn("partition_predecessors", omitted.definition(self.context()))
 
     def test_emitted_bindings_edges_and_parameters_do_not_alias_retained_state(self):
-        # This value-boundary guarantee also holds for ordinary unannotated DAGs.
+        # This value-boundary guarantee also holds for unannotated DAGs.
         for groups in (sdk.ABSENT, {"balance": PredecessorGroup(**request())}):
             with self.subTest(groups=groups):
                 graph = DAG(

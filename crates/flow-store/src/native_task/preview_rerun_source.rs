@@ -1,4 +1,4 @@
-//! Read-only selection planning from an ordinary preview run.
+//! Read-only selection planning from a preview run.
 
 use super::{
     local_preview::{
@@ -78,7 +78,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Plan a rerun from an ordinary graph with declared once-only scopes. A
+    /// Plan a rerun from a graph with declared once-only scopes. A
     /// selection, including any expansion, that would execute a once-only task
     /// again is refused before a target exists: its admission is retained in
     /// the source and a fresh target cannot bypass it. Other tasks may rerun

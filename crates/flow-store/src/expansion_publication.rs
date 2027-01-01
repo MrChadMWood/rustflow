@@ -1072,7 +1072,7 @@ fn receipt(
 }
 
 /// Fail closed even if mutable reservation projection or its fact was removed.
-/// This protects ordinary admission/cancellation; it is not a child permit.
+/// This protects admission/cancellation; it is not a child permit.
 pub(super) fn reject_reserved(
     c: &Connection,
     p: &OperationalProfile,
@@ -1107,7 +1107,7 @@ pub(super) fn reject_cancellation_reserved(
     let result = (|| {
         // Only an authenticated TEMPLATE role permits the existing cancellation
         // writer. Discovery/seal metadata roles remain reserved, and published
-        // template slots below remain fenced exactly as in ordinary admission.
+        // template slots below remain fenced exactly as in admission.
         declared_expansions::authorize_receipt(c, p, id, "cancel_unstarted_workflow_task")?;
         reject_sealed_template(c, p, id)
     })();
@@ -1127,7 +1127,7 @@ fn reject_sealed_template(c: &Connection, p: &OperationalProfile, id: &str) -> R
     let initial = workflows::initial(c, p, &workflow)?.ok_or(Error("CORRUPT_STORE"))?;
     if initial["declared_expansions"]["format_version"] == 2 {
         // Reconstruct the intended lane; missing slot facts/projections cannot
-        // turn a bound original template back into an ordinary task.
+        // turn a bound original template back into a task.
         if cohorts::template_is_bound(c, p, &initial, id)? {
             return Err(Error("WORKFLOW_TEMPLATE_SEALED"));
         }

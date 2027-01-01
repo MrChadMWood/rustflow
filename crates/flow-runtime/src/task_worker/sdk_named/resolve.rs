@@ -97,7 +97,7 @@ impl Release<'_> {
 }
 
 /// Finite faults for the private consuming fixture. None can select a
-/// different executable or authorize the ordinary worker path.
+/// different executable or authorize the worker path.
 #[doc(hidden)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResolveProbe {

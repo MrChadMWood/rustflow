@@ -2,7 +2,7 @@
 
 The published corpus is an explicit allowlist of user guides, tutorials, the
 generated references and contributor pages. The initial-release scope
-(`docs/architecture/initial-release.md`), the r3.2 design specification under
+(`docs/architecture/initial-release.md`), the design specification under
 `docs/architecture/r3.2/` and the implementation status page are internal
 sources: they stay in the repository and are not published. Earlier candidate
 guides, decision trees, historical archives and private state are excluded.

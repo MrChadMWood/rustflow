@@ -45,7 +45,7 @@ pub trait RepeatRecording: TaskCommands {
     ) -> Result<bool, Self::Error>;
 }
 
-/// Explicit one-shot reservation, never an ordinary claim or a dispatch grant.
+/// Explicit one-shot reservation, never a claim or a dispatch grant.
 /// Under native locks, revalidate the selected decision, live hold, full pins,
 /// ready candidate, worker eligibility, predecessors, pending inputs, and all
 /// write exclusions except the exact reservation being replaced. Commit the

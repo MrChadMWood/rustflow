@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -32,7 +32,7 @@ authenticated SOURCE-scoped child successor may instead be the predecessor.
 advances from that execution owner, while original producer/construction ownership
 stays immutable. This metadata lane still consumes no execution segment or live
 clock. See [SOURCE successors](source-invocation-recovery-candidate.md); the
-original-producer-only grammar and ordinary finish guards are not relaxed.
+original-producer-only grammar and finish guards are not relaxed.
 
 One bounded transaction writes OWNER_ACQUIRED, authority and SOURCE_COMMAND_COMPLETED,
 advances the header/projections and terminalizes the parent reservation. Existing

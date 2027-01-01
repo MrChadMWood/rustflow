@@ -17,7 +17,7 @@ database of a disposable socket-only PostgreSQL 16 server, one worker slot:
   source is another plan revision and is refused unchanged, whether the edit
   changes ``task_ms`` (every task's spec) or only ``exchange_ms``;
 - ``storage``: budgets beside an artifact root, named outputs and a JSON codec,
-  which the old route refused (``BUDGETS_UNSUPPORTED``), run on the engine;
+  which the PreviewStore route refused (``BUDGETS_UNSUPPORTED``), run on the engine;
 - ``invalid``: budgets outside their bounds are refused with
   ``BUDGETS_INVALID`` before any state is written.
 

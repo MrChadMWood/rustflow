@@ -1,7 +1,7 @@
 """Keyboard-only inspection against a real, source-free native workspace.
 
 Run with the prepared loopback harness environment. Only successful UI reads
-and ordinary invalid/expired selection are exercised; no request is forged.
+and plain invalid/expired selection are exercised; no request is forged.
 """
 import hashlib
 import json
@@ -57,7 +57,7 @@ def fixture(directory):
     workflow = terminal["command"]["command_id"]
     source.rename(directory / "workflow.py.disabled")
     assert not source.exists()
-    # Cross-check the ordinary run receipt against the exact intended fact in
+    # Cross-check the run receipt against the exact intended fact in
     # this owned, quiescent fixture. No browser response supplies the oracle.
     with sqlite3.connect(f"file:{workspace / 'metadata.sqlite'}?immutable=1", uri=True) as db:
         initial = json.loads(db.execute("SELECT canonical_body FROM facts WHERE kind=? AND entity_id=?",
@@ -241,7 +241,7 @@ def journey(directory, workspace, oracle):
             seek("#first", "Shift+Tab")
             open_page("Page 1 results")
             seek("#section", "Shift+Tab")
-            keyboard.press("ArrowDown")  # Legacy completion view.
+            keyboard.press("ArrowDown")  # Older completion view.
             expect(page.locator("#section")).to_have_value("tasks")
             expect(page.locator("#page-info")).to_have_text("Selection changed. Read the first page.")
             expect(page.locator("#rows tr")).to_have_count(0)

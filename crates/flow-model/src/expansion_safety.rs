@@ -18,9 +18,9 @@ struct TaskRequirements {
     resources: ResourceUsage,
 }
 
-/// Includes ordinary authored tasks as well as templates. A future native
+/// Includes authored tasks as well as templates. A future native
 /// dispatcher must supply every unresolved active instance from durable facts,
-/// including ordinary work; absence from a caller's iterator is not quiescence.
+/// including work; absence from a caller's iterator is not quiescence.
 pub struct ExpansionSafety {
     profile_id: String,
     tasks: BTreeMap<String, TaskRequirements>,

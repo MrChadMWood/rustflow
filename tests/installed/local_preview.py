@@ -169,7 +169,7 @@ def command(label, args, cwd, env, *, code=0, error=None):
     return stdout
 
 
-# Old route `status` words and the execution engine `state` each one names.
+# The PreviewStore route `status` words and the execution engine `state` each one names.
 # `blocked` is an upstream failure, or (behind a hold, which settles nothing)
 # a task still waiting in a blocked run; `pending` is any unsettled state.
 ENGINE_STATES = {
@@ -194,7 +194,7 @@ ENGINE_OUTPUT = {"codec_contract", "digest", "representation", "size", "store"}
 
 
 def check_engine_report(report, expected):
-    """Check an execution engine run report against old-route expectations."""
+    """Check an execution engine run report against PreviewStore expectations."""
     require(
         set(report) == ENGINE_REPORT and report["version"] == 1
         and report["route"] == "engine" and report["sealed"] is True

@@ -191,7 +191,7 @@ impl WorkflowExpansionContract {
         limits: Limits,
         encoded: identity::CanonicalValue,
     ) -> Result<Self, Error> {
-        // Keep legacy wrong-version/kind refusal ordering for V1-shaped inputs.
+        // Keep older wrong-version/kind refusal ordering for V1-shaped inputs.
         // Only the explicit new version AND kind select the new closed fields.
         let is_cohort = payload.get("format_version").and_then(Value::as_u64) == Some(2)
             && payload.get("kind").and_then(Value::as_str) == Some(COHORT_KIND);

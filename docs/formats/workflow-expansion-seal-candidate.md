@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -25,7 +25,7 @@ ownership before atomically persisting authenticated state.
 `schemas/workflow-expansion-seal.schema.json` describes this workspace envelope;
 the standalone lf/1 record schema is unchanged. Required workspace capability
 `workflow-keyed-expansion-seal:1` depends on `keyed-discovery:1`. Old readers
-refuse it; reading a legacy store does not activate the new writer or migrate it.
+refuse it; reading an older store does not activate the new writer or migrate it.
 
 One complete flat payload is allowed per workflow. Equal-content publications
 may add intents, not a new birth or slots. The fenced transaction writes the

@@ -62,7 +62,7 @@ pub enum ReturnValue {
     Null,
     Bool(bool),
     Integer(i64),
-    /// Other ordinary values may be encoded in a managed artifact. The output
+    /// Other values may be encoded in a managed artifact. The output
     /// contract, not the bundle, specifies the decoder and expected schema.
     Artifact(ArtifactRef),
 }

@@ -152,7 +152,7 @@ pub enum DispatchResult {
 }
 
 /// Run one declared protected writer. The trusted planner authorizes the
-/// operation, consumer/generation and full scope set before calling; ordinary
+/// operation, consumer/generation and full scope set before calling;
 /// task APIs are not a dispatch path for this adapter. `inputs_available`
 /// verifies the exact accepted artifacts and must not act on the destination.
 /// Ambiguity triggers at most one original-operation lookup, never re-apply.

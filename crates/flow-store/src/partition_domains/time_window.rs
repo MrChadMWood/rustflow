@@ -13,7 +13,7 @@ pub(in crate::workspace) fn require_months(
 }
 
 /// Fence both construction installation and retained construction readers. A
-/// definition with new grammar must not enter a legacy workspace's history.
+/// definition with new grammar must not enter an older workspace's history.
 pub(in crate::workspace) fn check_definition(
     c: &Connection,
     p: &OperationalProfile,
@@ -117,7 +117,7 @@ impl ResolvedWindow {
     }
 }
 
-/// Retain native resolved boundaries with the ordinary immutable workflow birth.
+/// Retain native resolved boundaries with the immutable workflow birth.
 /// The same derivation authenticates them on every owning native history read.
 pub(in crate::workspace) fn monthly_pins(
     c: &Connection,

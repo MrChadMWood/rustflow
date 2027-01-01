@@ -1,4 +1,4 @@
-//! Bounded logical-fixture read model. Store-backed as-of reads remain LF-T026.
+//! Bounded logical-fixture read model. It has no store-backed as-of reads.
 use crate::header::read_bounded;
 use flow_model::profile::OperationalProfile;
 use flow_model::{Error, command, identity, json, value::exact_fields};

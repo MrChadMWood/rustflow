@@ -2,7 +2,7 @@
 
 Usage: python3.14 -E -s -B tests/installed/dependency_defaults.py /abs/path/to/preview.whl
 
-1. A marker-wired JSON object producer and consumer on the old ordinary
+1. A marker-wired JSON object producer and consumer on the old
    SQLite route: the consumer, whose parameter default is
    ``captured.output``, receives the decoded rows.
 2. The execution engine (``--slots``): a marker-wired chain and an
@@ -66,7 +66,7 @@ def journey(root, wheel, env):
     artifacts = root / "cas"
     artifacts.mkdir(mode=0o700)
     report = json.loads(command(
-        "rflow run (objects, old route)",
+        "rflow run (objects, PreviewStore route)",
         [flow, "run", "objects.py", "--db", root / "objects.sqlite", "--artifact-root", artifacts],
         root, env,
     ))

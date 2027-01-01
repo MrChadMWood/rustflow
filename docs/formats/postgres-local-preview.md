@@ -1,6 +1,6 @@
 # PostgreSQL local preview store
 
-The PostgreSQL adapter for the ordinary local preview stores one static DAG in
+The PostgreSQL adapter for the local preview stores one static DAG in
 a **dedicated, precreated PostgreSQL 16 or newer database**. It uses the same
 native invocation, per-task claim, acceptance, and outbox commands as the rest
 of the [PostgreSQL native store](../development/native-task-postgres.md); there
@@ -14,7 +14,7 @@ tables, the reserved preview deployment, and `flow_native_v1.local_preview_v1`
 in one synchronous transaction. PostgreSQL's `pg_catalog.gen_random_uuid()`
 allocates a fresh deployment incarnation. The marker binds this format to
 that exact incarnation. An existing `flow_native_v1` schema is refused,
-including an empty schema, an ordinary native store, or an earlier preview.
+including an empty schema, a native store, or an earlier preview.
 The adapter never creates or drops a database or converts existing data.
 
 Use a separate session per worker. `open_local_preview` checks the marker,
@@ -49,7 +49,7 @@ cargo test --locked -p flow-store-postgres --test local_preview_postgres -- --ig
 ```
 
 The fixtures leave both databases populated. They cover concurrent fresh
-initializers, refusal to adopt an ordinary native database, independent worker
+initializers, refusal to adopt a native database, independent worker
 sessions, exact predecessor evidence and scalar results, hold-on-loss,
 read-only reopen under writer row locks, and refusal of malformed retained
 evidence. They do not replace the installed public-runner journey.

@@ -261,7 +261,7 @@ fn registered_worker_rejects_other_selectors_stale_deployment_and_stale_plan_pin
         .unwrap();
     let mut body = RegisteredBody::default();
 
-    // The ready ordinary predecessor still belongs to the ordinary route.
+    // The ready predecessor still belongs to the route.
     let ordinary = GatedOnceBinding {
         invocation: &f.predecessor,
         predecessors: &[],

@@ -3,7 +3,7 @@
 The acceptance catalog is `contracts/acceptance.json`; each case names the
 command that proves it. Existing test/fixture files describe current
 implementation behavior.
-They include useful invariants and legacy restrictions scheduled for replacement.
+They include useful invariants and older restrictions scheduled for replacement.
 
 Keep atomicity, stale-claim rejection, immutability, malformed-input, secret,
 deadline, reachability and honest-uncertainty oracles. Update tests that demand a

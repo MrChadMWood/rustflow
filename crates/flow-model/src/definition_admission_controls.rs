@@ -527,7 +527,7 @@ fn captured_bindings_length_uses_real_encoder_ranges_and_small_fallbacks() {
             assert_eq!(result.is_ok(), budget >= debit);
         }
     }
-    // Absent and null remain different; fallback preserves ordinary indexing
+    // Absent and null remain different; fallback preserves indexing
     // and the real canonical error point, not a fabricated metadata error.
     for task in [
         json!({"path":"work"}),
@@ -889,7 +889,7 @@ fn construction_identity_small_positive_retains_no_owner_or_token() {
             assert!(token.matches(&owner["definition"], p.limits));
             assert_eq!(ConstructionDefinitionIdentity::HANDOFF_WORK, bytes);
         }
-        // A below-threshold positive has no typed handoff: its ordinary gate
+        // A below-threshold positive has no typed handoff: its gate
         // still executes the real encoder/hash and charges the full body once.
         let mut debits = Vec::new();
         require_definition_identity(&owner["definition"], &p, &mut |n| {

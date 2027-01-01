@@ -355,7 +355,7 @@ pub(crate) fn repeat_once(args: &[OsString]) -> Result<Value, Error> {
     Ok(once_recovery_record(&request))
 }
 
-/// Reconcile a held ordinary once-only invocation (original or its
+/// Reconcile a held once-only invocation (original or its
 /// deliberate replacement) to an operator-confirmed result without executing
 /// it again. Same owner-private SQLite path or PostgreSQL socket boundary as
 /// the exclusion release.

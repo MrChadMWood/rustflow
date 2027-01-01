@@ -146,7 +146,7 @@ fn linked_json_pins_one_contract_and_closes_the_native_graph() {
     assert_empty(&store);
 
     // Pickle requires the original DATA bindings and admission fence; the
-    // legacy receipt-only form accepted for JSON cannot launch this decoder.
+    // older receipt-only form accepted for JSON cannot launch this decoder.
     let mut unsealed = link.clone();
     unsealed
         .objects

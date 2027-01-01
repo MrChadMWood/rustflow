@@ -1,4 +1,4 @@
-//! Ordinary `rflow run` asset tasks in one fresh, unconfigured local graph.
+//! `rflow run` asset tasks in one fresh, unconfigured local graph.
 //!
 //! Each asset task pins its own [`AssetOutputContract`] (required or subset
 //! outputs and named checks) with write reservations for every declared slot.
@@ -17,12 +17,12 @@ use flow_model::{
 };
 use std::collections::BTreeMap;
 
-/// Declared outputs of each asset task in an ordinary plan, by task name.
+/// Declared outputs of each asset task in a plan, by task name.
 pub type OrdinaryAssetTasks = BTreeMap<String, AssetOutputContract>;
 
 pub(super) const PIN_PREFIX: &str = r#"{"format":"asset-output-contract-v1","#;
 
-/// Whether `id` is an ordinary asset task: a local-preview invocation with
+/// Whether `id` is an asset task: a local-preview invocation with
 /// its declared writes and asset pin, and no other route's pins.
 pub(super) fn route(conn: &Connection, id: &InvocationId) -> Result<bool> {
     if id.run != RUN {
@@ -58,7 +58,7 @@ pub(super) fn matches_failure(conn: &Connection, digest: &str) -> Result<bool> {
         || (ordinary_object::read(conn)?.is_some() && ordinary_object::matches_failure(digest)))
 }
 
-/// Whether the local graph has any ordinary asset task.
+/// Whether the local graph has any asset task.
 pub(super) fn present(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM invocation WHERE run = ?1
@@ -68,7 +68,7 @@ pub(super) fn present(conn: &Connection) -> Result<bool> {
     )?)
 }
 
-/// Read the retained contract of an ordinary asset task, if it is one.
+/// Read the retained contract of an asset task, if it is one.
 pub(super) fn read(conn: &Connection, id: &InvocationId) -> Result<Option<AssetOutputContract>> {
     if !route(conn, id)? {
         return Ok(None);
@@ -135,7 +135,7 @@ fn validate(
 }
 
 impl SqliteTaskStore {
-    /// Install one fresh ordinary graph with its asset contracts, declared
+    /// Install one fresh graph with its asset contracts, declared
     /// write scopes and (optionally) object descriptor map atomically. No
     /// task can dispatch before the whole plan is committed. Retries on
     /// asset tasks, joins and cutoffs are not part of this route.
@@ -243,7 +243,7 @@ impl SqliteTaskStore {
         Ok(())
     }
 
-    /// The retained contract of an ordinary asset task, if `task` is one.
+    /// The retained contract of an asset task, if `task` is one.
     pub fn local_asset_contract(&self, task: &str) -> Result<Option<AssetOutputContract>> {
         let tx = self.conn.unchecked_transaction()?;
         let revision: Option<String> = tx

@@ -170,7 +170,7 @@ mod legacy {
                             || task.retry.is_some()
                             || !task.assets.is_empty()
                             || task.subsettable))
-                    // The old routes' bounds: the policy a frozen reader decoded.
+                    // The PreviewStore routes' bounds: the policy a frozen reader decoded.
                     || task.retry.as_ref().is_some_and(|retry| retry.legacy().is_none())
                     || task
                         .inputs
@@ -293,7 +293,7 @@ mod legacy {
             if !budgets.is_valid() {
                 return Err(Error::BudgetsInvalid);
             }
-            // Budgets apply where the renewable ordinary supervisor runs.
+            // Budgets apply where the renewable supervisor runs.
             if plan.specialized_route(materialization) || (plan.artifacts && !plan.has_objects()) {
                 return Err(Error::BudgetsUnsupported);
             }
@@ -498,7 +498,7 @@ fn random_plan(rng: &mut Rng) -> Value {
                 json!({"delay_ms": 10, "max_retries": 2}),
                 json!({"delay_ms": 10, "backoff": "exponential"}),
                 json!({"delay_ms": 0}),
-                // The engine's range, which an old route refuses.
+                // The engine's range, which the PreviewStore route refuses.
                 json!({"delay_ms": 7_200_000, "max_retries": 10_000, "max_delay_ms": 10_800_000, "jitter": 0.25}),
                 json!({"delay_ms": 10, "max_retries": 10_001}),
                 json!({"delay_ms": 2_592_000_001_u64}),
@@ -734,7 +734,7 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // (`large_plans_keep_their_size_refusals` compares those), mapping
     // envelopes (covered by the mapped-window tests) or an
     // invalid configured limit (the configured-limit tests). It reads only
-    // old-route frames, so the rows added with the engine dispatcher and
+    // PreviewStore frames, so the rows added with the engine dispatcher and
     // the engine's code references are covered by `engine::tests` instead.
     // Ordered tasks are covered by `order_and_gate_are_admitted_only_on_the_engine`,
     // and predecessors past 64 by `predecessor_bounds_follow_the_route`.
@@ -1234,8 +1234,8 @@ const OLD_SITES: &[(&str, &[&str])] = &[
 ];
 
 /// Rows the engine dispatcher and the engine's code references added; no
-/// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks on an
-/// old route) and `RETRY_ON_NAME` (a retry's `on` list, new with the
+/// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks on the
+/// PreviewStore route) and `RETRY_ON_NAME` (a retry's `on` list, new with the
 /// engine) have none either.
 const DISPATCHER_ROWS: &[&str] = &[
     "ORDER_NOT_ADMITTED",
@@ -1261,7 +1261,7 @@ fn every_old_refusal_site_maps_to_a_ledger_row_and_every_row_to_a_site() {
                 "{site}: {code} is not a table row"
             );
             // A row lifted on the engine leaves the ledger; it still
-            // guards the old routes of plans the dispatcher keeps there.
+            // guards the PreviewStore routes of plans the dispatcher keeps there.
             assert_eq!(
                 ledger
                     .lines()
@@ -1315,7 +1315,7 @@ fn plan_check_reports_code_task_and_path_for_one_request() {
 }
 
 /// Roles run only where the engine delivers them: a structured plan that a
-/// legacy facet keeps on an old route is refused by the dispatcher row.
+/// legacy facet keeps on the PreviewStore route is refused by the dispatcher row.
 #[test]
 fn structure_on_an_old_route_is_refused() {
     let frame = br#"{"version":1,"source":"...","artifacts":true,
@@ -1332,7 +1332,7 @@ fn structure_on_an_old_route_is_refused() {
 }
 
 /// Budgets beside an artifact root without objects, or beside a specialized
-/// route, are refused only on the old route: the engine lowers them.
+/// route, are refused only on the PreviewStore route: the engine lowers them.
 #[test]
 fn budgets_are_route_limited_only_off_the_engine() {
     let codes = |extra: &str, engine: bool| -> Vec<&str> {
@@ -1353,8 +1353,8 @@ fn budgets_are_route_limited_only_off_the_engine() {
     assert!(codes(named, true).is_empty());
 }
 
-/// A hook beside an asset task is refused only on the old route: on the
-/// engine a hook is an ordinary follow-up task.
+/// A hook beside an asset task is refused only on the PreviewStore route: on the
+/// engine a hook is a follow-up task.
 #[test]
 fn hooks_beside_assets_are_refused_only_off_the_engine() {
     let codes = |engine: bool| -> Vec<&str> {
@@ -1375,7 +1375,7 @@ fn hooks_beside_assets_are_refused_only_off_the_engine() {
 /// Checkpoint deferral on any task: a deferring task with a data input, a
 /// control predecessor, a trigger rule, an asset, classified retry, a loss
 /// policy and a second deferring task is admitted for the engine on both
-/// backends, and still refused on an old route.
+/// backends, and still refused on the PreviewStore route.
 #[test]
 fn deferral_anywhere_is_refused_only_off_the_engine() {
     let frame = r#"{"version":1,"source":"...","tasks":[
@@ -1431,7 +1431,7 @@ fn order_and_gate_are_admitted_only_on_the_engine() {
 }
 
 /// `after` and data inputs reach the engine's edge bound on an engine plan
-/// and keep the old bound on an old route. Each refusal names
+/// and keep the old bound on the PreviewStore route. Each refusal names
 /// the task, its count and the bound, and the decoder no longer refuses a
 /// long list first.
 #[test]
@@ -1495,9 +1495,9 @@ fn predecessor_bounds_follow_the_route() {
     assert!(refused(&frame(64, 0), false).is_empty());
     assert_eq!(
         refused(&frame(65, 0), false),
-        ["task finish declares 65 predecessors; at most 64 on the older route"]
+        ["task finish declares 65 predecessors; at most 64 outside the execution engine"]
     );
-    // Data inputs: the engine's edge bound (each data input is also a predecessor edge), 64 on an older route.
+    // Data inputs: the engine's edge bound (each data input is also a predecessor edge), 64 on the PreviewStore route.
     for inputs in [64, 65, 1000, edges] {
         assert!(refused(&frame(0, inputs), true).is_empty(), "{inputs}");
     }
@@ -1511,7 +1511,7 @@ fn predecessor_bounds_follow_the_route() {
     assert!(refused(&frame(0, 64), false).is_empty());
     assert_eq!(
         refused(&frame(0, 65), false),
-        ["task finish declares 65 data inputs; at most 64 on the older route"]
+        ["task finish declares 65 data inputs; at most 64 outside the execution engine"]
     );
     // The command refuses with the same line.
     let error = Plan::read_ordinary_sqlite(&frame(edges + 1, 0)[..])
@@ -1520,7 +1520,7 @@ fn predecessor_bounds_follow_the_route() {
     assert_eq!(
         error.message(),
         format!(
-            "TASK_PREDECESSORS_LIMIT: task finish declares {} predecessors; at most 64 on the older route (task finish)",
+            "TASK_PREDECESSORS_LIMIT: task finish declares {} predecessors; at most 64 outside the execution engine (task finish)",
             edges + 1
         )
     );
@@ -1575,9 +1575,9 @@ fn malformed_frames_say_what_and_where() {
 /// The SDK request corpus (`tools/tests/fixtures/plan_request_corpus.json`,
 /// generated and kept current by `test_local_plan_request_rules`): each entry
 /// is a request the current SDK builds, with the verdict of the frozen
-/// base-commit Python request rules. The table refuses exactly what the legacy
-/// SDK or the old engine refused: a legacy refusal is still refused, and a
-/// request row fires only where the legacy SDK refused or a wire or admission
+/// base-commit Python request rules. The table refuses exactly what the older
+/// SDK or the old engine refused: an older refusal is still refused, and a
+/// request row fires only where the older SDK refused or a wire or admission
 /// row (the old engine's own refusal) fires too.
 #[test]
 fn sdk_request_corpus_keeps_every_admission_decision() {

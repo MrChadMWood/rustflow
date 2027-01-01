@@ -539,7 +539,7 @@ impl SqliteTaskStore {
 }
 
 impl SqliteTaskStore {
-    /// Scan gated write-once candidates separately from ordinary work and
+    /// Scan gated write-once candidates separately from work and
     /// capture recipes. Filtered candidates count toward the cursor. This is
     /// only a hint: recover exact planner pins and arbitrate reservation
     /// separately, then obtain a fresh gate grant before possible dispatch.
@@ -885,7 +885,7 @@ impl TaskCommands for SqliteTaskStore {
     fn ready(&self, after: Option<&InvocationId>, limit: u32) -> Result<ReadyPage> {
         #[allow(unused_mut)]
         let mut page = ready_page(&self.conn, ORDINARY_READY_SQL, after, limit)?;
-        // The ordinary index excludes once routes. A local once graph has at
+        // The index excludes once routes. A local once graph has at
         // most ROUTE_TASKS invocations, so its first-admission candidates are
         // added to the first sweep instead of changing the stored index.
         #[cfg(target_os = "linux")]

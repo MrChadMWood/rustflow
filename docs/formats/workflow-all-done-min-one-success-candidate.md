@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -16,7 +16,7 @@ one failed parent permit the report, but the workflow's failed production remain
 failed. With no successful parent, the report does not execute; the engine does
 not invent completion or skip receipts. Waiting, blocked and uncertain states
 remain barriers. Authenticated cancellation is distinct from success, failure,
-missing evidence and UNKNOWN. Global native uncertainty and all ordinary fresh
+missing evidence and UNKNOWN. Global native uncertainty and all fresh
 admission, cancellation, DATA, resource and permission checks still apply.
 
 Python declarations select `trigger_rule='all_done_min_one_success'`. YAML uses

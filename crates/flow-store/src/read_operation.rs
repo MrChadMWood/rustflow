@@ -890,7 +890,7 @@ impl ReadValue {
     }
 
     /// Transfer a final result after its store proofs are complete. Release only
-    /// this exact retained allocation; other readers force the ordinary charged
+    /// this exact retained allocation; other readers force the charged
     /// clone and keep the bounded cache entry. A unique transfer evicts the
     /// entry, so later proof lookup must load and authenticate again.
     pub(super) fn into_owned_releasing(self, c: &Connection, name: &str) -> Result<Value, Error> {
@@ -2348,7 +2348,7 @@ pub(super) fn observation_memo(
 }
 
 /// Same observation memo and invalidation rules, with an optional encoded-size
-/// bound established by the complete loader. None preserves the ordinary walker.
+/// bound established by the complete loader. None preserves the walker.
 /// This carries no prefix authority across a write and reserves no new pool.
 pub(super) fn observation_memo_sized(
     connection: &Connection,
@@ -2409,7 +2409,7 @@ fn prepared_frame(state: &Arc<State>, name: &str) -> Result<CompletionFrame, Err
 
 /// The existing cohort route never caches immutable rows as current authority.
 /// Permit a raw DATA return through that same route without forcing ReadValue
-/// hydration merely to pass through the ordinary owned memo interface.
+/// hydration merely to pass through the owned memo interface.
 pub(super) fn cohort_prepared<T>(
     connection: &Connection,
     name: &str,
@@ -2500,7 +2500,7 @@ fn memo_prepared_inner(
             || value["state"] == "PERMITTED"
             || value["state"] == "REGISTERED";
         // Generation dependencies bind cohort mode before returning; never
-        // place their origin or a data-only substitute in the ordinary memo.
+        // place their origin or a data-only substitute in the memo.
         if !pending
             && value.generation_readiness.is_none()
             && (observation || !state.cohort_bound.load(Ordering::Relaxed))
@@ -2565,7 +2565,7 @@ fn memo_prepared_inner(
         // live during a later observation phase. Measure their actual bounded
         // borrowed tree with the existing work-metered walker; charging an
         // independent full document ceiling for each result categorically
-        // excluded ordinary keyed-history retention even with ample capacity.
+        // excluded keyed-history retention even with ample capacity.
         let size = measured.unwrap_or_else(|| {
             value
                 .data

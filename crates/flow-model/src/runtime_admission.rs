@@ -90,7 +90,7 @@ pub fn task_records(
     task_records_with_key(binding, profile, partition_key)
 }
 
-/// Closed ordinary archive path: partitions have already been refused by its
+/// Closed archive path: partitions have already been refused by its
 /// command grammar. Retains the original constructors and schema predicates.
 pub(crate) fn archive_task_records(
     command: &Value,

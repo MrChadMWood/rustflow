@@ -408,7 +408,7 @@ fn independent_registration_rows_cannot_borrow_another_birth_or_receipt() {
                     .unwrap();
                 }
                 "context-projection-alias" => {
-                    // A native source row at an ordinary policy registration's
+                    // A native source row at a policy registration's
                     // birth must not borrow that registration's valid projection.
                     let seq: i64 = c
                         .query_row(

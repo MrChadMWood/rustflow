@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -25,7 +25,7 @@ notes and root campaign harnesses are excluded rather than installed as current
 guidance. `composition-source.json` classifies every V28-versus-main delta and
 records actual old destination hashes, including main-unmapped user files.
 
-Fresh ordinary affected verification is recorded separately under `evidence/`.
+Fresh affected verification is recorded separately under `evidence/`.
 Fixture-dependent native controls remain explicitly separate from self-contained
 tests. No archived business source or captured worker histories are executed.
 

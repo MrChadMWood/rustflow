@@ -1,15 +1,15 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# One local source-prefix grant (LF-DX021 candidate)
+# One local source-prefix grant
 
 This is an opt-in local candidate, not task or release qualification. It adds
 neither a required check nor a persistent health value. Default initialization,
-`asset completeness`, ordinary Results and the observation projection retain
+`asset completeness`, Results and the observation projection retain
 their existing meanings.
 
 The workspace format is standalone: the exact default contract set plus the
@@ -51,7 +51,7 @@ does not understand this manifest. The freshness assessment joins the grant's
 source intent to the authenticated source-intention fact and matches the actual
 completion's workflow and construction commands. It authenticates the selected
 task admission and exact retained Python capture, validates the prepared package
-from those bytes, and requires the ordinary Python executor rather than a provider
+from those bytes, and requires the Python executor rather than a provider
 driver. A loose Python source can still run and be accepted but does not qualify
 for freshness, even when it supplies a matching marker. The read also checks the
 exact accepted coordinate, producer binding, slot and attempt. Equal Result bytes from another
@@ -59,7 +59,7 @@ invocation do not transport the grant. The native application owner is trusted;
 this does not protect against an operator running a different native binary or
 code already trusted to alter the workspace outside the supported commands.
 
-In the named output, the approved Python producer returns ordinary JSON. For
+In the named output, the approved Python producer returns JSON. For
 example, after verifying the immutable local source snapshot and parsing its
 affirmative completeness declaration:
 
@@ -111,7 +111,7 @@ age of that observation, not event-time lag or an independently verified source
 delay. Unknown testimony has no reported lag; in particular, an observation
 after the evaluation time is not treated as a zero-lag observation.
 This additive candidate response extension precedes the command grammar's
-public freeze; it does not claim that existing clients accept it. A legacy reader
+public freeze; it does not claim that existing clients accept it. An older reader
 that enforces a closed freshness object may reject the additional field even
 though the version-1 command envelope leaves `data` unconstrained. No exact
 prior freshness-response client has been qualified for this extension.
@@ -134,9 +134,9 @@ evaluation second, with only `read_cut` advanced. An equal-Result successor
 at its own acceptance is still `UNKNOWN` because its invocation was not
 granted. Selecting genesis yields missing coverage and `UNKNOWN`.
 
-## R32-M4-02: ordinary SQLite point-read fixture
+## SQLite point-read fixture
 
-The workspace candidate above and the ordinary native SQLite task store have
+The workspace candidate above and the native SQLite task store have
 different evidence contracts. `catalog check-sqlite` takes an exact subject
 commit and materialization ID plus an explicit evaluation commit. It reads
 immutable accepted bundle metadata and filters retained checks by the full
@@ -167,7 +167,7 @@ the CAS; this does not attest to current artifact availability.
 
 ### Checked workspace-to-native source binding (private)
 
-No ordinary native capture record found on this path attests an explicit
+No native capture record found on this path attests an explicit
 complete-before bound. Cursor revisions, capture commits and trigger progress
 cannot be turned into one. The checked seam instead uses the existing
 prepared-Python producer above: its accepted workspace Result has an explicit
@@ -234,7 +234,7 @@ cargo test --offline --locked -j1 -p flow-store --lib \
 
 `native_source_reference_retained_closure_reopens_exact_operands` uses the same
 prepared-Python producer and exact coverage reader. Unlike the earlier binding
-fixture, its native output is ordinary bytes and its invocation has an ordinary
+fixture, its native output is bytes and its invocation has a
 revision. Neither carries evidence authority. The test prepares the attachment
 against the live claim and candidate bundle, obtains both holds below, and
 performs real fenced acceptance, exact replay and history publish/ACK. The
@@ -243,7 +243,7 @@ real native receipt is unchanged.
 
 - `rustflow.native-source-evidence.v1` carries the full original `Completion`
   (deployment, invocation, worker, attempt, epoch, commit, terminal status and
-  ordinary outcome digest), output coordinate/binding and the exact
+  outcome digest), output coordinate/binding and the exact
   materialization/Result pair. The source locator carries workspace/incarnation,
   explicit acceptance and coverage selector, member index, publication root,
   asset/producer bindings, source command/attempt and source materialization/Result
@@ -270,12 +270,12 @@ spelling):
 | Field | Value |
 | --- | --- |
 | `format` | `rustflow.native-freshness-accepted-closure.v1` |
-| `completion` | Full original checked `Completion`, with the ordinary outcome digest unchanged |
+| `completion` | Full original checked `Completion`, with the outcome digest unchanged |
 | `source_reference_digest` | SHA-256 digest of the exact canonical `rustflow.native-source-evidence.v1` bytes, or explicit JSON `null` for no attachment |
 
 The commitment is defined in both cases; a missing field is not `null`. The
 reference binds the exact policy digest. Neither the policy, reference, nor
-ordinary `Completion` contains the accepted-closure commitment, so there is no
+`Completion` contains the accepted-closure commitment, so there is no
 digest cycle. The result is a byte-identity check, not authorization or a verdict.
 The producer derives it after checking the attachment against the live claim
 and bundle and verifies that the actual receipt has that exact Completion. The
@@ -283,7 +283,7 @@ detached consumer reopens the exact point, checks the canonical reference,
 policy and authenticated source, and reproduces the commitment against the
 expected value carried across acceptance by the trusted harness. Even a
 different policy and reference that check successfully against the same
-ordinary outcome cannot replace the attached pair. Adding or omitting the
+outcome cannot replace the attached pair. Adding or omitting the
 attachment, or changing only the original fence while keeping the outcome
 digest and reference digest, also fails the identity comparison.
 
@@ -323,7 +323,7 @@ credentials. SQLite read-side working files are not held evidence.
 
 The sender gets no completion response. A fresh recovery reader uses the
 original commit and its pending reference; it does not resubmit. A not-found
-lookup retains both operands, as does a real ordinary receipt with no attached
+lookup retains both operands, as does a real receipt with no attached
 commitment. The test reopens both exact held operands under uncertainty and
 verifies that a real history ACK changes nothing. To model the future receipt,
 the trusted fixture receiver publishes a detached commitment after checking
@@ -342,8 +342,8 @@ neither archive reference proves the attachment or releases an operand.
 `native_freshness_attachment_survives_uncertain_reply` selects a fresh WAL
 database with native marker **76** using a private `cfg(test)` initializer.
 It is incompatible with formats 71–75 and cannot be selected when the
-configured format is not 70. The ordinary SQL schema and marker 70 are
-unchanged; the ordinary initializer, writer/read-only open, and restore do
+configured format is not 70. The SQL schema and marker 70 are
+unchanged; the initializer, writer/read-only open, and restore do
 not select 76. The private reader checks the exact marker and DDL. Activation
 of a fixture file is refused. There is no feature flag or installed selector.
 
@@ -357,27 +357,27 @@ digest nor the pending reference alone can create a receipt.
 `SqliteTaskStore::complete_with` rechecks the original live fence, full
 Completion and the exact projected output under the existing active writer
 transaction. The accepted row stores the bounded canonical reference and the
-version-one closure commitment together with the ordinary bundle. The
+version-one closure commitment together with the bundle. The
 existing outbox insertion, reservation release and lifecycle changes commit
 with that row, not through a second registry. The fixture reply returns the
-ordinary receipt and the commitment. When that reply is withheld, the
+receipt and the commitment. When that reply is withheld, the
 private reader joins the original commit to the original attempt and accepted
 bundle in one read transaction, verifies the stored commitment and reference
 against that point, and reopens both exact owner-held operands. Only this
 readback transfers the retention obligation; neither hold is released.
 
-Replay compares the original fenced command, ordinary bundle and exact
+Replay compares the original fenced command, bundle and exact
 attachment bytes/commitment (or SQL absence). It reads no CAS or operand
 roots and cannot first-accept. A different authorized policy, an omitted
-attachment, and an attachment added to a previously ordinary receipt all
+attachment, and an attachment added to a previously receipt all
 conflict. The test injects failure after the accepted insert and before the
 attempt transition, then reopens: no receipt, attachment or outbox event
 survives, and the original reservation still blocks an overlapping invocation.
 Both holds stay in custody. Missing held operands later prevent custody
 transfer but do not turn replay into a fresh write.
 
-The ordinary bundle/Result, revision, check, capture and named input have no
-freshness meaning. The unchanged outbox and archive identify the ordinary
+The bundle/Result, revision, check, capture and named input have no
+freshness meaning. The unchanged outbox and archive identify the
 event only. A history ACK and exact Parquet references can index the original
 commit; they cannot prove the attachment or release custody.
 
@@ -405,7 +405,7 @@ independent policy hold service is established by this fixture.
 
 The native unit test seals the acceptance transaction and verifies
 original-commit readback; it does not establish production custody for either
-owner. In the older detached model, a crash between ordinary SQL acceptance
+owner. In the older detached model, a crash between SQL acceptance
 and receiver publication leaves both holds retained, without authority to
 manufacture the missing receipt. Release requires authoritative final
 non-acceptance and proof that neither hold is still referenced; a
@@ -428,7 +428,7 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   freshness_fixture_schema_isolated_from_configured_native_formats
 ```
 
-### R32-M4-02: historical input for the observed order sample
+### Historical input for the observed order sample
 
 The private Linux test
 [`observed_sample_freshness_reopens_exact_historical_input_without_issuing_hold`](../../crates/flow-store/src/freshness/observed_sample.rs)
@@ -468,7 +468,7 @@ cargo test --offline --locked -j1 -p flow-store --lib \
   -- --exact --test-threads=1
 ```
 
-### R32-M4-02: owner-issued event-time attestation for a fresh capture
+### Owner-issued event-time attestation for a fresh capture
 
 The [timestamped capture fixture](../../crates/flow-store/src/freshness/capture_attestation.rs)
 uses a new bounded stream, `timestamped-sample-orders-v1`. Its first event

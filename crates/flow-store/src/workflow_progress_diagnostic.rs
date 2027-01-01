@@ -89,7 +89,7 @@ fn preserved_stopping_state_cold_progress() {
     );
 }
 
-/// Follow the read portion of commit_task_completion_bounded, not the ordinary
+/// Follow the read portion of commit_task_completion_bounded, not the
 /// progress loader. This deliberately does not mint a Store owner or fabricate
 /// the lost in-memory proposal/process capabilities from a failed invocation.
 #[test]

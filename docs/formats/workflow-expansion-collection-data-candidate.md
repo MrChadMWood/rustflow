@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -13,18 +13,18 @@ activation.
 ## Complete behavior and simplest computation
 
 A real producer commits a keyed file. Existing complete discovery and sealing
-precede ordinary generated workers. A successful quiescent family supplies an
-authenticated ordered collection to an ordinary Python collector task. Its
-ordinary JSON Result can feed an unchanged fixed DATA consumer. Python performs
+precede generated workers. A successful quiescent family supplies an
+authenticated ordered collection to a Python collector task. Its
+JSON Result can feed an unchanged fixed DATA consumer. Python performs
 the reduction; native code owns input meaning/provenance and scheduling, not a
 new reduce executor. Literal Result IDs or worker workspace reads are not an
 equivalent declared dependency on dynamic sealed membership.
 
-## Ordinary collection operators
+## Collection operators
 
-Map workers remain ordinary keyed tasks. A subsequent task can consume two
+Map workers remain keyed tasks. A subsequent task can consume two
 explicit collections and use Python `filter`, `zip`, `itertools.product` and
-`functools.reduce`; its ordinary JSON Result can feed a fixed DATA consumer.
+`functools.reduce`; its JSON Result can feed a fixed DATA consumer.
 There is no second native operator executor or scheduler.
 
 Collection order follows sealed producer order, not sorting by business key.
@@ -32,7 +32,7 @@ Task code must choose a zip length policy explicitly: `zip(..., strict=True)`
 raises on unequal lengths, and that definitive task failure blocks an
 all-success DATA consumer. Native code does not silently truncate the inputs or
 turn this failure into SKIP. Cartesian product order and an empty reduction's
-seed likewise belong to the declared ordinary Python computation.
+seed likewise belong to the declared Python computation.
 
 Filter-to-empty is a PRESENT `[]` Result from a successful task, not an empty
 expansion, ABSENT output or native SKIP. Presence filtering should inspect
@@ -52,7 +52,7 @@ at their own source/profile cuts.
 ## Explicit declarations, not scalar coercion
 
 `template.output('result').collect()` (or `template.collect()` when already an
-OutputRef) declares `{kind:'collection',task_path,output_name}`. Ordinary output
+OutputRef) declares `{kind:'collection',task_path,output_name}`. Output
 bindings retain singleton meaning. Collection selection cannot combine with a
 partition mapping or recursively collect another collection. A bare multi-output
 TaskRef must first select a named output. Invalid/stale/foreign/late declarations
@@ -65,9 +65,9 @@ false, strings, containers and mapping combinations refuse. Python and YAML
 lower to the same native binding and DATA edge. Passive parsing alone does not
 establish discovery/sealing or execution. The unshipped
 [Definition-declared keyed expansion lane](workflow-declared-keyed-expansions-candidate.md)
-connects ordinary Python/YAML SOURCE execution to native activation in matched
+connects Python/YAML SOURCE execution to native activation in matched
 development workspaces. It does not ship a general public dynamic-CLI capability;
-the existing explicit discovery/seal APIs and ordinary scheduler remain shared.
+the existing explicit discovery/seal APIs and scheduler remain shared.
 
 ## Capability and authoritative preflight
 
@@ -80,7 +80,7 @@ rather than reinterpret collection input as a singleton.
 The Store allocator and family publication both inspect the complete outgoing
 edge set. Only explicitly declared supported collection DATA can relax the old
 DATA refusal. A valid early collection edge does not excuse an invalid later
-scalar edge. Initial support is ordinary JSON outputs, not file collections.
+scalar edge. Initial support is JSON outputs, not file collections.
 Zero-member family publication must still reject unsupported outgoing codecs or
 joins. Nested collection-consuming generated templates remain refused. The
 runtime does not provide a weaker parallel authorization gate.
@@ -113,7 +113,7 @@ work, response, row and reader-lifetime limits still apply. Neither inspection
 route executes workers, accepts a candidate, runs checks or publishes an asset.
 
 Collection-asset writer/reader syntax is being joined in the isolated successor.
-The ordinary collection-DATA capability alone grants no collection-asset support;
+The collection-DATA capability alone grants no collection-asset support;
 the separate required `asset-materialization-collection-consumption: 1` capability
 depends on collection DATA. Default initialization is unchanged by this contract.
 Syntax and an internal projection do not establish enablement or qualification of
@@ -152,7 +152,7 @@ proof comparison retains its existing closed meaning.
 
 ## Python values and absence
 
-The worker receives a source-ordinal-ordered list of ordinary maps:
+The worker receives a source-ordinal-ordered list of maps:
 
 - PRESENT: `{'key': original_key, 'presence': 'PRESENT', 'value': produced_value}`.
 - Optional ABSENT: `{'key': original_key, 'presence': 'ABSENT'}`; no value field.

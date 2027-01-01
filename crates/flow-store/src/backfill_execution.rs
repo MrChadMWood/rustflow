@@ -1,4 +1,4 @@
-//! Test-only broker at the real ordinary Python executor seam. The broker is
+//! Test-only broker at the real Python executor seam. The broker is
 //! not a production dispatch authority or a bridge into workspace coverage.
 use super::*;
 use flow_model::{
@@ -180,7 +180,7 @@ fn worker_offer(
     assert_eq!(admission.fence.invocation, slice.invocation.id);
     assert_eq!(admission.fence.epoch, 1);
     let origin = slice.worker.as_ref().unwrap();
-    // Project the admitted native fence to the worker's ordinary context
+    // Project the admitted native fence to the worker's context
     // shape; "up" is the authored callable path, not a new native task ID.
     let binding = object!({
         "channel_id":crate::workspace::event_id("channel").unwrap(),
@@ -348,7 +348,7 @@ pub(super) fn check(
     };
     // Reach the real native command with the exact live fence and verified
     // bytes. The original fixture's private namespace cannot own this bundle;
-    // do not re-home the invocation or manufacture an ordinary receipt.
+    // do not re-home the invocation or manufacture a receipt.
     assert!(matches!(
         native.complete_local_materializations(&completion, &bundle, &cas, 32, deadline()),
         Err(CommandError::Rejected(Rejection::Invalid))

@@ -60,7 +60,7 @@ fn projects_stock_named_slots_with_distinct_limits_and_selected_input() {
         custom_report["tasks"][1]["named_outputs"]["right"],
         json!({"id":"custom","version":1,"max_bytes":48,"module":"example_codec.runtime"})
     );
-    // A manifest with named outputs takes every ordinary producer field and
+    // A manifest with named outputs takes every producer field and
     // any number of producers and codecs, as the Python form does.
     let several = format!(
         "{source}  third: {{callable: tasks.third, after: [next], retry: {{delay_ms: 10}}}}\n  fourth:\n    callable: tasks.fourth\n    output_codec: json\n    inputs: {{value: {{task: seed, output: left}}}}\n  fifth: {{callable: tasks.fifth, trigger_rule: all_done, after: [fourth, next]}}\n"
@@ -799,7 +799,7 @@ fn refuses_richer_clauses_before_normalization_can_erase_them() {
             field,
         );
     }
-    // An ordinary asset input is an input port of one asset key text.
+    // An asset input is an input port of one asset key text.
     assert_rejected(
         &format!(
             "{HEADER}{SEED}  next: {{callable: tasks.next, inputs: {{value: {{asset: {{namespace: sample, path: [raw]}}}}}}}}\n"

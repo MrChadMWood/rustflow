@@ -1017,7 +1017,7 @@ fn historical_and_source_lookup_phase_expiry_prevents_full_body_return() {
         [&id], |row| row.get(0)).unwrap();
     for phase in 4..=9 {
         // Latest digest/inspection/body are1–3; history is4–6; the uncached
-        // genuine SOURCE-capability genesis lookup is7–9, even in legacy mode.
+        // genuine SOURCE-capability genesis lookup is7–9, even in older mode.
         let operation =
             read_operation::Operation::begin(&reader.connection, &p, Instant::now()).unwrap();
         read_operation::expire_after_native_phase(&reader.connection, phase);

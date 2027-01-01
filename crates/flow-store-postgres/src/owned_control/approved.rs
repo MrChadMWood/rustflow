@@ -1,4 +1,4 @@
-//! Owned SQL for the installed worker of operator-approved ordinary runs.
+//! Owned SQL for the installed worker of operator-approved runs.
 
 use super::*;
 use crate::plan_approval::{self, ApprovalRecord, ApprovedTask};

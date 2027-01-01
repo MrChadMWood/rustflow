@@ -1,4 +1,4 @@
-//! Opt-in composition of the mapped ordinary task fixture and native fencing.
+//! Opt-in composition of the mapped task fixture and native fencing.
 
 use super::{S3VersionRead, S3VersionReadError, S3VersionReader};
 use crate::runner::{
@@ -630,7 +630,7 @@ pub(super) fn lose_claim_commit(
         let (closed, wait_closed) = mpsc::sync_channel(1);
         let observed_worker = &worker;
         let relay = scope.spawn(move || {
-            // The attach snapshot is first, the ordinary claim is second.
+            // The attach snapshot is first, the claim is second.
             relay::at_commit(listener, &upstream, 2, closed, |_, _| {
                 // Observe the committed attempt independently while the reply
                 // is still withheld and before injecting a client disconnect.
@@ -656,7 +656,7 @@ pub(super) fn lose_claim_commit(
         if deadline_owned {
             let budget = Duration::from_millis(900);
             let start = Instant::now();
-            // Connect, attach, and decide only after the independent ordinary
+            // Connect, attach, and decide only after the independent
             // attempt reservation, using one absolute cutoff across all three.
             let result = provider_attempt::claim_with(pool, entry, objects, |id| {
                 claim_ordinary_once(
@@ -882,7 +882,7 @@ def missing(value):
     let mut store = PostgresTasks::open_local_preview(connect()).unwrap();
     let native_cutoff = if index == 0 {
         let mut sql = connect();
-        // The native caller owns its ordinary task decisions, not roles or
+        // The native caller owns its task decisions, not roles or
         // either inventory table. These are actual PostgreSQL ACL checks.
         for statement in [
             "CREATE ROLE rf_should_not_exist",

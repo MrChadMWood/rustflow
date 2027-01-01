@@ -97,7 +97,7 @@ def receipt_journey(flow, work):
     before = db.read_bytes()
     head = directory / HEAD
 
-    # The old single-run export reads old-route stores only; it names the
+    # The old single-run export reads PreviewStore stores only; it names the
     # engine's surface and writes nothing.
     call("catalog", "export-sqlite", db, directory, RUN, "--receipt-lineage", incarnation, revision,
          error=b"CATALOG_ENGINE_SOURCE")

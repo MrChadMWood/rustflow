@@ -826,7 +826,7 @@ fn reprocess_failed<B: Backend>(h: &mut Harness<B>) {
     pass(h, &mut e);
     assert_eq!(row_of(&mut e, "second").state, AutomationState::Completed);
 
-    // A day in progress elsewhere is passed over: d2 runs in an ordinary
+    // A day in progress elsewhere is passed over: d2 runs in a
     // run while `busy` evaluates.
     let ordinary = RunRequest::with_context(
         Some("ordinary".into()),
@@ -865,9 +865,9 @@ fn reprocess_failed<B: Backend>(h: &mut Harness<B>) {
 
 /// `--reprocess failed` passes a partition whose newest earlier member
 /// failed when an output record of it was accepted after that member's
-/// run ended, as `rflow partitions status` reads it. An ordinary run
+/// run ended, as `rflow partitions status` reads it. A run
 /// writes d2, then `first` runs d0..d2 and d1 and d2 fail; a later
-/// ordinary run writes d1. `again` (`failed`) runs only d2, whose record
+/// run writes d1. `again` (`failed`) runs only d2, whose record
 /// predates the failure, and counts d0 and d1 as `succeeded`.
 fn reprocess_failed_written_since<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();

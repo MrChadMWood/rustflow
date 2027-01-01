@@ -1,4 +1,4 @@
-//! Owner-issued source work executed under an ordinary native task claim.
+//! Owner-issued source work executed under a native task claim.
 use super::super::{read_private_json, validate_file};
 use super::{Error, Result, SqliteTaskStore, orders_snapshot, store, write_response};
 use crate::capture_batch::CaptureBatch;

@@ -1,6 +1,6 @@
-"""Verify ordinary bytes values on the engine against an installed SQLite preview wheel.
+"""Verify bytes values on the engine against an installed SQLite preview wheel.
 
-Bytes are ordinary values: the default codec carries them, inline up to the
+Bytes are values: the default codec carries them, inline up to the
 engine's inline limit and as one local content-addressed store object above
 it. A rerun binds the producer's exact retained bytes only when they verify
 against the store; missing, corrupt or unreachable bytes refuse the rerun

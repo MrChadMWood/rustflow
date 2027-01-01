@@ -1,7 +1,7 @@
-# Installed ordinary-object workload (local SQLite)
+# Installed object workload (local SQLite)
 
 `tools/ordinary_object_workload.py` records raw observations for a bounded
-ordinary-object workload. It uses `rflow.local.task`, `run`, and `inspect` from the installed
+object workload. It uses `rflow.local.task`, `run`, and `inspect` from the installed
 preview wheel. It does not replace the maintained gate or the installed object,
 retry, recovery, and scientific-package verification journeys.
 
@@ -123,7 +123,7 @@ shared append log or fsync is used. At most 64 files, each at most 128 bytes of
 record data, are needed per sample. No attempt is retried if tracing or
 verification fails; an incomplete or invalid trace yields no sample.
 
-After successful engine exit and the ordinary outcome checks, the driver
+After successful engine exit and the outcome checks, the driver
 joins each span by task name to its unique accepted first attempt in the fresh
 run. A read-only native query checks the attempt's run/revision/task/epoch and
 worker against the verified receipt and the SDK report. `task_body_trace`

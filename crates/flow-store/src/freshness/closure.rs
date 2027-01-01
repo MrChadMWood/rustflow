@@ -445,7 +445,7 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
     assert_eq!(recovering.reconcile(), Ok(custody::Disposition::Retain));
     assert_eq!(recovering.reopen(&output), Ok(expected.clone()));
 
-    // The ordinary SQL commit happens, but no completion response reaches
+    // The SQL commit happens, but no completion response reaches
     // the sender. Reconstruct custody and acceptance from disk, not the reply.
     let receipt = complete(&mut writer, &cmd);
     assert_eq!(receipt.completion, cmd);
@@ -667,7 +667,7 @@ fn native_source_reference_retained_closure_reopens_exact_operands() {
         Ok(object!({"status":"EXPIRED","reaches_horizon":true}))
     );
     // Both substituted pins resolve and authenticate for the exact same
-    // ordinary Completion, but they cannot replace the accepted attachment.
+    // Completion, but they cannot replace the accepted attachment.
     assert_eq!(
         replay(&retained, &changed_reference_digest, &changed_digest),
         Err(NOT_BOUND)

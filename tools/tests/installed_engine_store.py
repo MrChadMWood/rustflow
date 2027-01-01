@@ -27,7 +27,7 @@ from rflow import local
 _WHEEL = os.environ.get("RF_ENGINE_STORE_WHEEL")
 _SITE = Path(local.__file__).absolute().parents[1]
 _ENGINE = _SITE / "rflow/_bin/flow-local"
-# The old route's ordinary store format and an older one: neither route
+# The PreviewStore route's store format and an older one: neither route
 # continues an engine deployment restamped with them.
 _OLD_FORMATS = (70, 106)
 

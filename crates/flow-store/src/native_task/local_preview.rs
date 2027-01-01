@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 // Reserved per-file namespace; each fresh database has its own incarnation.
 pub const NAMESPACE: &str = "workspace:r128:71d70f8ac2ce4b4fb6d5943e26407912";
 pub const RUN: &str = "local-preview-v1";
-/// Hard ceiling on the tasks of one retained ordinary plan. It bounds the
+/// Hard ceiling on the tasks of one retained plan. It bounds the
 /// whole-plan reads (inspection, resume verification and run cancellation);
 /// readiness and dispatch page through [`READY_PAGE`] candidates instead.
 pub const MAX_PLAN_TASKS: u32 = flow_model::preview_submission::MAX_PLAN_TASKS as u32;
@@ -35,12 +35,12 @@ pub const READY_PAGE: u32 = flow_model::native_task::MAX_DISCOVERY_PAGE;
 /// windows and linked rerun selections). These routes read, stage or verify
 /// their whole graph per attempt and are not measured beyond this size.
 pub const ROUTE_TASKS: u32 = 64;
-/// One canonical keyword-to-producer map per invocation in an ordinary plan.
+/// One canonical keyword-to-producer map per invocation in a plan.
 pub type OrdinaryInputBindings = BTreeMap<String, BTreeMap<String, String>>;
 /// Maximum size of a returned byte value (not its encoded reference).
 pub const MAX_ARTIFACT_BYTES: u64 = 2048;
 /// The authored transport encodes its checkpoint as hex in a bounded reply.
-/// Larger native-only checkpoints cannot enter the ordinary authored route.
+/// Larger native-only checkpoints cannot enter the authored route.
 #[doc(hidden)]
 pub const MAX_AUTHORED_CHECKPOINT_BYTES: usize = 2048;
 
@@ -50,7 +50,7 @@ pub fn valid_authored_checkpoint(bytes: &[u8]) -> bool {
         && super::ordinary_deferral::valid_checkpoint(bytes)
 }
 
-/// Pin the canonical map of ordinary keyword inputs separately from control edges.
+/// Pin the canonical map of keyword inputs separately from control edges.
 pub fn input_bindings_digest(inputs: &BTreeMap<String, String>) -> Result<String> {
     let mut bytes = b"rustflow/local-preview/bindings/v1\0".to_vec();
     serde_json::to_writer(&mut bytes, inputs).map_err(|_| CommandError::Format)?;
@@ -158,7 +158,7 @@ pub enum TaskState {
         worker: String,
         stage: ObjectFailure,
     },
-    /// An ordinary asset task's accepted materializations and check verdicts,
+    /// An asset task's accepted materializations and check verdicts,
     /// with the retained contract that names its authored keys and checks.
     AssetSucceeded {
         worker: String,
@@ -360,7 +360,7 @@ impl SqliteTaskStore {
         Ok(tasks)
     }
 
-    /// Cancel exactly one named ordinary preview task. The native writer owns
+    /// Cancel exactly one named preview task. The native writer owns
     /// both identity validation and arbitration against claim and acceptance.
     /// A hold only fences native completion; it does not attest physical stop.
     pub fn cancel_local_preview_task(&mut self, task: &str) -> Result<Cancellation> {

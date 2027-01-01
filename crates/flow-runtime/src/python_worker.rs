@@ -30,7 +30,7 @@ pub const SOURCE: &str = concat!(
     "\n",
     include_str!("../../../python/rflow/_worker/bootstrap.py")
 );
-/// The exact ordinary executor bytes retained in prepared environments.
+/// The exact executor bytes retained in prepared environments.
 pub const TASK_SOURCE: &str = concat!(
     include_str!("../../../python/rflow/_worker/values.py"),
     "\n",

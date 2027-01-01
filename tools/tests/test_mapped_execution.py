@@ -1,4 +1,4 @@
-"""Real mapped DATA workers through the ordinary native SOURCE workflow path."""
+"""Real mapped DATA workers through the native SOURCE workflow path."""
 
 import json
 import os

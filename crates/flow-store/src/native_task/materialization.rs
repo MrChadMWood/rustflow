@@ -326,7 +326,7 @@ impl SqliteTaskStore {
             };
             verify_local_outputs(bundle, artifacts, limit, deadline)?;
         }
-        // Mapped sinks and ordinary asset tasks accept only verified bytes.
+        // Mapped sinks and asset tasks accept only verified bytes.
         if mapped
             || (capture.is_none() && completion.fence.invocation.run == super::local_preview::RUN)
         {

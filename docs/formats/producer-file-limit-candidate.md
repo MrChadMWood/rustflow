@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -10,7 +10,7 @@
 Managed argv output launch requests now include canonical decimal string
 `file_size_limit_bytes`. The finite range is 0 through i64::MAX; infinity
 sentinels, numbers/null/bools and noncanonical strings reject. Zero means no
-regular-file growth, not unlimited. Ordinary argv without the field keeps its
+regular-file growth, not unlimited. Argv without the field keeps its
 existing contract; isolated Python bootstrap requests cannot silently acquire
 this extension. Managed output intents require the exact expected byte count to
 match the opaque committed launch's file-limit selection.
@@ -31,7 +31,7 @@ before target execution. A lower inherited hard maximum is not silently raised
 or downgraded; unsupported enforcement never falls back to an unlimited target.
 Worker stdout is never interpreted as enforcement authority.
 
-The exercised Linux kernel preserves the hard limit across exec and ordinary
+The exercised Linux kernel preserves the hard limit across exec and plain
 descendants. Actual producer/child probes cannot raise it. Appending one byte or
 ftruncate beyond the bound fails and leaves staged size at the cap, with no Result
 commit. Empty output under zero succeeds; pipes/control/logs are separately

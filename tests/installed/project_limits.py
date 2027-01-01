@@ -6,7 +6,7 @@ across two processes and a pause, from an exact installed wheel.
 A fresh venv installs only the wheel. The journey writes a project whose
 target is a SQLite deployment or (``--postgres``) a disposable socket-only
 PostgreSQL 16.4 deployment, with two flows ``ingest`` and ``compact``.
-Each has one ordinary task ``write`` with no asset, and both tasks are
+Each has one task ``write`` with no asset, and both tasks are
 members of the limit ``journal`` (``slots: 1``): the journal they would
 both write is the one resource key they share (acceptance case S24).
 Through the installed ``rflow``:
@@ -321,7 +321,7 @@ def release(case, first, second, holder, waiter):
         require(code == 0, f"drain: exit {code}\n{lines}\n{stderr}")
     require((state(holder), state(waiter)) == ("succeeded", "succeeded"),
             f"runs: {state(holder)}, {state(waiter)}")
-    # Both are ordinary tasks under common admission: one attempt each,
+    # Both are tasks under common admission: one attempt each,
     # a plain value, and no materialization made up for the limit.
     for run in (holder, waiter):
         report = case.json("inspect", "--run-id", run, "--target", "shared")

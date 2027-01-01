@@ -76,7 +76,7 @@ fn run(args: &[String]) -> Result<(), Error> {
     let intent = "command:r128:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     if args[1] == "receipt-open" {
         // Owned fixture handshake: authenticate/open pristine history first,
-        // then exercise the ordinary getter after test-only SQL mutation.
+        // then exercise the getter after test-only SQL mutation.
         terminal_pause("RECEIPT_STORE_OPEN")?;
     }
     if let Some(receipt) = store.launch_receipt(intent, &request)? {

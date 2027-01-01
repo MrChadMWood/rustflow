@@ -1,6 +1,6 @@
-# Attempt descriptors in the ordinary worker exchange
+# Attempt descriptors in the worker exchange
 
-The ordinary Linux runner passes attempt-owned stage descriptors on its existing
+The Linux runner passes attempt-owned stage descriptors on its existing
 worker exchange. Installed callers still use direct same-UID launch; the
 mapped-role launcher uses the same exchange internally but has no public selector.
 Direct launch cannot enforce an FD allowlist at interpreter exec.
@@ -11,13 +11,13 @@ an inheritable FD supplied to the runner by its parent. Checking
 allowlist. Checking from `_local_worker.main` is too late: interpreter startup
 and site hooks already ran.
 
-## Trusted launch in the ordinary exchange (internal only)
+## Trusted launch in the exchange (internal only)
 
 The launcher must map the request endpoint to FD 0, the reply pipe to FD 1 and
 null stderr to FD 2, then exclude all other FDs **before the task interpreter starts**.
 Parent ends, launch/error channels, and provider/DB/credential handles must
 not survive task exec. Create channels and stages close-on-exec; never toggle
-that bit in the runner or rely on a lock around only ordinary worker spawns.
+that bit in the runner or rely on a lock around only worker spawns.
 `CommandExt::pre_exec` is unsafe, and locked `rustix` has no safe close-from
 spawn action. A local alternative that does not change the Rust unsafe policy:
 use `Command` to map stdio to a **separately provisioned, trusted absolute
@@ -110,7 +110,7 @@ fallback, and trusted mode never retries by launching directly.
    not the attempt protocol. This channel carries no credentials or controls
    for the runner or provider.
    Keep stdout/reply supervision and the existing pipes for FD-free requests,
-   including scalar-only nodes in object graphs, legacy bytes, materialization
+   including scalar-only nodes in object graphs, older bytes, materialization
    and static verification. There is no fallback or second dispatcher.
 3. **Python worker:** Consume the marker with `recvmsg` and
    `MSG_CMSG_CLOEXEC` before reading the frame. Reject truncation, unexpected
@@ -171,19 +171,19 @@ version (or a separately pinned retained input), including count, digest and
 EOF. If verification fails, drop the whole disposable stage. Only after it
 succeeds are aliases reopened as independent read-only sealed descriptions.
 An upload acknowledgement by itself is not authorization to use that
-reference as an ordinary input.
+reference as an input.
 
 PUT returns only a provisional reference or a typed error. Preparation failure,
 native `NotSent` and an authenticated pre-callback `Rejected` are distinct from
 `OutcomeUnknown`. No completion (including a failure), delete or repeat
 follows an unknown PUT here. The adapter that receives an already-constructed
-ordinary completion envelope binds its artifact to the native exact reader
+completion envelope binds its artifact to the native exact reader
 and calls `PostgresTasks::complete_s3_bundle`. Native verification runs before
 fresh fenced SQL acceptance; exact replay is handled by the store using
 metadata only, with no GET, PUT or codec work. Store errors do not authorize
 another PUT. See [the separate native PostgreSQL evidence](provider-deadline.md#native-provider-and-postgresql-fenced-completion-opt-in).
 
-The provider bridge is **not** selected by the ordinary runner or any public
+The provider bridge is **not** selected by the runner or any public
 entry point. Before wiring it into the existing claim/exchange/finish loop:
 
 - Provision the existing trusted launcher, task identities, separately
@@ -196,15 +196,15 @@ entry point. Before wiring it into the existing claim/exchange/finish loop:
   compatible-worker availability contract. Do not fall back to direct launch
   or a private CAS for shared work.
 - The native shared PostgreSQL object plan excludes retry and can retain
-  absolute task cutoffs. PostgreSQL has native `renew`, but the ordinary
+  absolute task cutoffs. PostgreSQL has native `renew`, but the
   preview store adapter enables the acknowledged renewal/control loop only
-  for SQLite. See the [bounded renewal decision and lost-ack regression](native-task-postgres.md#bounded-ordinary-renewal-keep-postgresql-control-disabled).
+  for SQLite. See the [bounded renewal decision and lost-ack regression](native-task-postgres.md#bounded-renewal-keep-postgresql-control-disabled).
   Shared admission and renewal must preserve the same absolute task cutoff and
   keep cancellation/renewal progress independent of codec, upload, GET and
   acceptance. The local Unix socket configuration and SQL statement/lock
   timeouts are not an end-to-end transport/ack budget. Failures after send or
   completion submission must leave the exact attempt to native fencing and
-  recovery, not turn into an ordinary failure or another execution.
+  recovery, not turn into a failure or another execution.
 - Wire the local admission envelope below into the existing ready/claim/execute
   lifecycle, with deployment-owned limits and independent SQL/control
   provisioning, before enabling shared execution.
@@ -215,15 +215,15 @@ separate executor is added.
 ### Local admission envelope (internal only)
 
 `local_preview::admission` computes a conservative preclaim demand from the
-same task input bindings and object codec caps as ordinary staging. The
+same task input bindings and object codec caps as staging. The
 existing ready loop must reserve the whole demand before attempting the
 native claim and drop it on a known claim refusal. The role-separated fixture
 now does this through `provider_attempt::claim_with`: the immutable entry and
 codec plan stay bound to the acknowledged claim and the same reservation
-through ordinary preparation. It does not select work or bound the synchronous
+through preparation. It does not select work or bound the synchronous
 claim. An acknowledged miss or typed native refusal releases the charge. An
 unacknowledged claim or a mismatched acknowledgment grants no execution and
-retains the task slot and ordinary attempt FD allowance in this admission
+retains the task slot and attempt FD allowance in this admission
 instance. Stages, aliases and provider exchanges were never entered, so their
 charges are released. There is no automatic claim retry or capacity recovery.
 
@@ -265,10 +265,10 @@ need the codec and aggregate 128 MiB input checks before staging.
   [cleanup owner](provider-deadline.md#attempt-correlated-local-cleanup)
   can make sequential GETs, PUT and completion GET reuse one reservation.
 - Control slots and their FD allowance are reserved separately and cannot be
-  borrowed by ordinary work. Deployment must size launcher, ordinary SQL and
+  borrowed by work. Deployment must size launcher, task SQL and
   provider bootstrap/SDK FD allowances for the actual topology, provision the
   control SQL connections and execution lane, and account for baseline/idle
-  handles and ordinary discovery too. The counters measure managed stage
+  handles and discovery too. The counters measure managed stage
   extents, not physical shmem pages, arbitrary task allocations/FDs, server
   availability or total host resources. Use one owner per managed local
   population and do not replace it after a failure unless earlier resources

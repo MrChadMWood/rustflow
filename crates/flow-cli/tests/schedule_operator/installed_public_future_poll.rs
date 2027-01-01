@@ -67,7 +67,7 @@ fn journey(flow: &Path, group: &str) {
         path
     };
 
-    // An ordinary earlier batch establishes revision 1 and the backlog.
+    // An earlier batch establishes revision 1 and the backlog.
     let first_source = directory.join("first-orders.json");
     let first = export(FIRST, json!(V1));
     write_private(&first_source, first.as_bytes());

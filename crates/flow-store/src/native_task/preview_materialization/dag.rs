@@ -1,4 +1,4 @@
-//! Dedicated graph binding; execution still uses ordinary native commands.
+//! Dedicated graph binding; execution still uses native commands.
 
 use super::*;
 use serde::Deserialize;
@@ -8,7 +8,7 @@ const MAX_FOLLOWERS: usize = 3;
 const MAX_GATED_FOLLOWERS: usize = 2;
 
 impl PreviewMaterialization {
-    /// Bind an ordinary scalar task to this producer and task name. Only
+    /// Bind a scalar task to this producer and task name. Only
     /// identities/digests travel in the invocation; there are no data inputs.
     pub fn follower(&self, task: &str) -> Invocation {
         self.ordinary(task, false)
@@ -127,7 +127,7 @@ fn order_followers(
     Ok(ordered)
 }
 
-/// Retained extension for a producer with one ordinary prerequisite.
+/// Retained extension for a producer with one prerequisite.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GatedPlan {
@@ -164,12 +164,12 @@ impl GatedPlan {
 pub enum RetainedPlan {
     /// The producer is the root.
     Root(Plan),
-    /// One ordinary task gates the producer.
+    /// One task gates the producer.
     Gated(GatedPlan),
 }
 
 impl RetainedPlan {
-    /// Validate a bounded graph with one ordinary prerequisite.
+    /// Validate a bounded graph with one prerequisite.
     pub fn gated(
         producer: &PreviewMaterialization,
         prerequisite: &str,
@@ -193,7 +193,7 @@ impl RetainedPlan {
         }
     }
 
-    /// Ordinary descendants and their required-success predecessors.
+    /// Descendants and their required-success predecessors.
     pub fn followers(&self) -> &[(String, Vec<String>)] {
         match self {
             Self::Root(plan) => plan.followers(),
@@ -270,7 +270,7 @@ impl MaterializationGraphPlan {
         }
     }
 
-    /// Ordinary descendants and their required-success predecessors.
+    /// Descendants and their required-success predecessors.
     pub fn followers(&self) -> &[(String, Vec<String>)] {
         match self {
             Self::Shared(plan) => plan.followers(),
@@ -390,7 +390,7 @@ impl InstalledMaterializationGraphPlan {
         }
     }
 
-    /// Ordinary descendants with their required-success predecessors.
+    /// Descendants with their required-success predecessors.
     pub fn followers(&self) -> &[(String, Vec<String>)] {
         match self {
             Self::Shared(plan) => plan.followers(),
@@ -753,7 +753,7 @@ impl Graph {
         }))
     }
 
-    /// Validate ordinary attempts/receipts so inspection can account for every
+    /// Validate attempts/receipts so inspection can account for every
     /// row, while projecting only the producer's own state and evidence.
     pub(super) fn ordinary_counts(
         &self,

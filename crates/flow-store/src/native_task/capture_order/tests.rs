@@ -1317,7 +1317,7 @@ fn exact_completed_empty_day_gates_first_delivery_and_strict_suffix() {
         revision: 1,
         commit: &wrong_day.completion.commit,
     };
-    // Even a successful ordinary receipt carrying the exact outcome digest
+    // Even a successful receipt carrying the exact outcome digest
     // does not establish source acceptance at the required coordinate.
     let ordinary = invocation("no-capture-evidence", blob_digest(b"ordinary"));
     store.submit(&ordinary).unwrap();

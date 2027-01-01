@@ -42,7 +42,7 @@ finally:
     sys.path.pop(0)
 MINIO_IMAGE = "minio/minio:RELEASE.2024-08-17T01-24-54Z"
 # Opt-in only (--reduced-priority): a penalized gate loses timing races to
-# ordinary desktop and worker load.
+# desktop and worker load.
 REDUCED = ("nice", "-n", "12", "ionice", "-c", "3")
 # Cheap source checks that end the run in minutes before any long phase starts.
 LINT = frozenset(("format", "clippy", "clippy-aarch64", "store-postgres-clippy"))
@@ -553,7 +553,7 @@ _JOURNEY_GROUPS = (
                     "ordinary_failure_reexecution",
                     # The tutorials' documented commands on their examples/ files.
                     "tutorial_examples",
-                    # Engine lineage and catalog exports of ordinary runs.
+                    # Engine lineage and catalog exports of runs.
                     "engine_lineage_export",
                     # Catalog generations: content identity, window, pruning
                     # and the order of a stopped publication.

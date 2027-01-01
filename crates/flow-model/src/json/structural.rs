@@ -295,7 +295,7 @@ pub fn inspect(raw: &[u8], limits: Limits) -> Result<StructuralStats, Error> {
     inspect_with_member(raw, limits, None)
 }
 
-/// Inspect all input with the ordinary strict structural grammar and limits,
+/// Inspect all input with the strict structural grammar and limits,
 /// observing only decoded root-object member names. The count is `None` for a
 /// non-object root and `Some(0)` for an empty object. Repeated requested names
 /// each receive their own presence flag; nested member names are not observed.

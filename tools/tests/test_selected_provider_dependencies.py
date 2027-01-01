@@ -359,7 +359,7 @@ class SelectedProviderDependencies(unittest.TestCase):
                 outcomes[variant]["mixed"]["descriptor"]["contract"],
                 baseline["mixed"]["descriptor"]["contract"],
             )
-        # Stable ordinary identity is not permission to invent a cache hit. Run
+        # Stable identity is not permission to invent a cache hit. Run
         # the original workspace under the changed-executor binary with a fresh
         # intent: opaque work must receive another actual native completion.
         case = root / "base-ordinary"

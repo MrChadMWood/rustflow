@@ -453,7 +453,7 @@ fn decode_release(
     let released: bool = row.try_get("released")?;
     let succeeded: bool = row.try_get("succeeded")?;
     let transferred: bool = row.try_get("transferred")?;
-    // An ordinary once original that adopted its deliberate replacement's
+    // A once original that adopted its deliberate replacement's
     // result is both transferred and accepted, but not released.
     let adopted: bool = row.try_get("adopted")?;
     let Some(release_generation) = row.try_get::<_, Option<i64>>("release_generation")? else {
@@ -533,7 +533,7 @@ fn summary(row: &Row) -> Result<Option<HoldSummary>, Error> {
             row.try_get::<_, Option<&str>>("adopted_reason")?,
         ) {
             (Some(commit), None) if valid_key(&commit) => HoldReason::AcceptedFailure { commit },
-            // The historical hold of an adopted ordinary once original.
+            // The historical hold of an adopted once original.
             (None, Some("unresolved")) => HoldReason::PriorDispatchUnresolved,
             (None, Some("cancelled")) => HoldReason::CancelledAfterAdmission,
             _ => return Err(Error::Invariant),

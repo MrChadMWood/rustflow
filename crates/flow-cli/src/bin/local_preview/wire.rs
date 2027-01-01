@@ -21,13 +21,13 @@ use std::{
     marker::PhantomData,
 };
 
-// One complete ordinary plan request: the source (and an optional repair
+// One complete plan request: the source (and an optional repair
 // source) plus every task declaration up to the plan ceiling.
 pub(super) const MAX_RUN_BYTES: usize = 64 * 1024 * 1024;
 /// Source bound of the specialized single-source routes (typed configuration,
 /// capture workspaces and YAML materialization).
 pub(super) const MAX_SOURCE_BYTES: usize = 64 * 1024;
-/// Source bound of one ordinary plan. On the execution engine an attempt
+/// Source bound of one plan. On the execution engine an attempt
 /// imports the plan's module from its worker's bundle cache (compiled once
 /// per worker process); the module's top level still runs per attempt.
 pub(super) const MAX_PLAN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -35,10 +35,10 @@ pub(super) const MAX_PLAN_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 /// worker replies).
 pub(super) const WIRE_BYTES: usize = 512 * 1024;
 pub const MAX_REQUEST_BYTES: usize = MAX_PLAN_SOURCE_BYTES + WIRE_BYTES;
-/// Deployment setting for the configured ordinary plan task limit.
+/// Deployment setting for the configured plan task limit.
 pub(super) const PLAN_TASKS_ENV: &str = "RUSTFLOW_MAX_PLAN_TASKS";
 
-/// The configured task limit of one ordinary plan: `RUSTFLOW_MAX_PLAN_TASKS`
+/// The configured task limit of one plan: `RUSTFLOW_MAX_PLAN_TASKS`
 /// (a decimal integer from 1 to the hard ceiling) or the default.
 pub(super) fn configured_task_limit() -> Result<usize> {
     use flow_model::preview_submission::{DEFAULT_PLAN_TASKS, MAX_PLAN_TASKS};
@@ -185,7 +185,7 @@ pub struct Task {
     /// Declared once-only (manual recovery) write scopes. Present only when
     /// declared; canonical sorted order without duplicates. `"once": true`
     /// (an empty list here) declares a consumer task's applications its
-    /// once targets: the engine takes it, never an old route.
+    /// once targets: the engine takes it, never the PreviewStore route.
     #[serde(
         default,
         deserialize_with = "present_once",
@@ -237,7 +237,7 @@ pub struct AssetCheck {
     pub severity: Option<flow_model::result_bundle::CheckSeverity>,
 }
 
-/// Bounds of the ordinary recorded-asset route.
+/// Bounds of the recorded-asset route.
 pub const MAX_RECORDED_ASSETS: usize =
     flow_store::native_task::preview_materialization::MAX_ORDINARY_OUTPUTS;
 pub const MAX_ASSET_CHECKS: usize = 16;
@@ -253,7 +253,7 @@ pub struct OnceScope {
 
 pub const MAX_ONCE_SCOPES: usize = 8;
 
-/// In a once partition key of a schedule-admitted ordinary root, replaced by
+/// In a once partition key of a schedule-admitted root, replaced by
 /// the occurrence's period on the schedule clock (epoch day, or epoch hour on
 /// an hourly schedule) when the occurrence is bound. A key without it names
 /// one scope shared by every occurrence.
@@ -347,7 +347,7 @@ use flow_model::preview_submission::TerminalRule;
 
 /// An authored trigger rule. `all_done` and the two hooks are the old
 /// scalar routes' terminal rules; the four others exist only on the
-/// execution engine (the admission table refuses them on an old route).
+/// execution engine (the admission table refuses them on the PreviewStore route).
 /// Every rule lowers onto the engine ([`TriggerRule::engine`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -362,7 +362,7 @@ pub enum TriggerRule {
 }
 
 impl TriggerRule {
-    /// The old routes' terminal rule, when this is one.
+    /// The PreviewStore routes' terminal rule, when this is one.
     pub fn terminal(self) -> Option<TerminalRule> {
         match self {
             Self::AllDone => Some(TerminalRule::AllDone),
@@ -414,8 +414,8 @@ fn present_trigger_rule<'de, D: Deserializer<'de>>(
 }
 
 impl Task {
-    /// The old routes' terminal rule. The admission table refuses an
-    /// engine-only rule on an old route, so this is `None` only without one.
+    /// The PreviewStore routes' terminal rule. The admission table refuses an
+    /// engine-only rule on the PreviewStore route, so this is `None` only without one.
     pub fn terminal_rule(&self) -> Option<TerminalRule> {
         self.trigger_rule.and_then(TriggerRule::terminal)
     }
@@ -502,7 +502,7 @@ fn is_no_jitter(value: &f64) -> bool {
 /// An authored retry policy: the execution engine's `RetryPolicy` range.
 /// The SDK writes it canonically, omitting each default; every value is
 /// decoded wide so the admission table can name the key that is out of
-/// range. A plan an old route takes is held to that route's bounds
+/// range. A plan that the PreviewStore route takes is held to that route's bounds
 /// ([`TaskRetry::legacy`], `RETRY_ROUTE_RANGE`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -583,7 +583,7 @@ impl TaskRetry {
             && self.on_valid()
     }
 
-    /// The same policy on an old route, which takes one to three retries
+    /// The same policy on the PreviewStore route, which takes one to three retries
     /// of at most 60 s each, without a cap, jitter or named exceptions.
     pub fn legacy(&self) -> Option<RetryPolicy> {
         let policy = RetryPolicy {
@@ -697,7 +697,7 @@ pub struct Plan {
     pub source: String,
     #[serde(deserialize_with = "task_objects")]
     pub tasks: Vec<Task>,
-    // The ordinary graph digest keeps its existing encoding. A validated
+    // The graph digest keeps its existing encoding. A validated
     // monthly envelope commits to that digest and its window pin separately.
     #[serde(default, skip_serializing, deserialize_with = "present_monthly_window")]
     pub monthly_window: Option<BoundWindow>,
@@ -749,7 +749,7 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, flow_engine::structure::AssetStructure>,
     /// How the execution engine names the plan's code: the module the SDK
-    /// read `source` from, or an installed module. Old routes ignore it and
+    /// read `source` from, or an installed module. The PreviewStore routes ignore it and
     /// re-execute `source`; it is not part of their graph digest.
     #[serde(default, skip_serializing, deserialize_with = "present_code")]
     pub code: Option<CodeName>,
@@ -769,7 +769,7 @@ pub struct CodeName {
     pub module: String,
     /// The source has module-level statements besides imports, functions
     /// and the literal `infer_inputs`/`budgets` settings. Only the execution
-    /// engine imports a module; old routes refuse it.
+    /// engine imports a module; the PreviewStore routes refuse it.
     #[serde(default)]
     pub open_scope: bool,
     /// The module is installed in the workers' environment rather than
@@ -1075,13 +1075,13 @@ impl Plan {
         Self::read_inner(stdin, false, false, None, false, false)
     }
 
-    /// One schedule-admitted ordinary root. Its once scopes may reference
+    /// One schedule-admitted root. Its once scopes may reference
     /// the occurrence period with [`ONCE_OCCURRENCE_TOKEN`].
     pub fn read_scheduled_root(stdin: impl Read) -> Result<Self> {
         Self::read_inner(stdin, false, false, None, false, true)
     }
 
-    /// Ordinary SQLite execution allows RetrySafe and cooperative checkpoints.
+    /// SQLite execution allows RetrySafe and cooperative checkpoints.
     pub fn read_ordinary_sqlite(stdin: impl Read) -> Result<Self> {
         Self::read_inner(
             stdin,
@@ -1104,7 +1104,7 @@ impl Plan {
         )
     }
 
-    /// Ordinary run and resume: decode the plan, let `engine` decide whether
+    /// Run and resume: decode the plan, let `engine` decide whether
     /// the execution engine takes it, then apply that route's wire rows.
     pub fn read_ordinary_routed(
         stdin: impl Read,
@@ -1226,7 +1226,7 @@ impl Plan {
         )
     }
 
-    /// The reader flags of ordinary run and resume on one backend.
+    /// The reader flags of run and resume on one backend.
     pub(super) fn ordinary_read(postgres: bool) -> rules::Read {
         rules::Read {
             materialization: false,
@@ -1766,7 +1766,7 @@ pub struct Request<'a> {
     pub completed_empty: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty_asset: Option<&'a str>,
-    /// An ordinary recorded-asset task: its declared keys and check names.
+    /// A recorded-asset task: its declared keys and check names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_assets: Option<RecordedAssets<'a>>,
 }

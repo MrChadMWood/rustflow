@@ -419,7 +419,7 @@ impl SqliteTaskStore {
         )
     }
 
-    /// Claim through the ordinary native fence transition, with exact private plan pins.
+    /// Claim through the native fence transition, with exact private plan pins.
     #[doc(hidden)]
     pub fn claim_local_named_plan(
         &mut self,

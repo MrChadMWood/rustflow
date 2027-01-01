@@ -1,4 +1,4 @@
-"""Native exact-binding alias authoring through ordinary registry receipts."""
+"""Native exact-binding alias authoring through registry receipts."""
 
 import json
 import os

@@ -16,13 +16,13 @@ compatibility or frozen-golden requirement overrides the current semantics.
 
 ### Bounded stock keyed child plan (R32-S18)
 
-This section describes code of the older route, frozen and pending deletion:
+This section describes code of the PreviewStore route, frozen and pending deletion:
 no command reaches it since `--keyed-child` runs as an
 [engine expansion](../../../crates/flow-engine/ARCHITECTURE.md#expansions-keyed-children).
 
 `flow_model::keyed_child_plan::KeyedChildPlan::prepare` is the model seam
-between native producer acceptance and mapped child submission. It consumes an
-ordinary managed JSON v1 return containing an array of existing `KeyedRowContract`
+between native producer acceptance and mapped child submission. It consumes a
+managed JSON v1 return containing an array of existing `KeyedRowContract`
 rows. For example, a template declaring input `value` can consume
 `[{"key":"east","inputs":{"value":20}}]`.
 The stock projection checks exact input names and bounded structural JSON
@@ -45,7 +45,7 @@ provider version where applicable. Row count, batch bytes, decoded tree and
 aggregate canonical key/row bytes are bounded by the caller's batch limits
 alongside the existing row and value limits and the retained codec byte limit.
 
-For ordinary child submission, use each `KeyedChild::task()` in the producer's
+For child submission, use each `KeyedChild::task()` in the producer's
 run/revision; it is derived only from the template digest and canonical key.
 Bind the child's arguments from its validated canonical row and keep normal
 collision, dependency, and acceptance checks at the native submission boundary.
@@ -159,24 +159,24 @@ at most once. Its model validator checks the live, exact hold, unused audit,
 current incarnation, original key ownership, and independently prepared
 replacement intent and writes. A backend must make the use and native exclusion
 transfer atomic with a new reserved attempt, and must preserve the original
-outcome and repeat keys. Neither ordinary claims nor audit reads may consume
+outcome and repeat keys. Neither claims nor audit reads may consume
 the decision. A returned reservation is not dispatch authority: only a separate,
 freshly acknowledged gate authorization permits a destination call. SQLite and
 PostgreSQL implement this port. The trusted deliberate-repeat runtime uses it
-separately from ordinary dispatch.
+separately from dispatch.
 
 The [managed artifact reference format](../artifact-references.md) distinguishes
 byte identity from access, retention, and acceptance.
 The [proposed result bundle](../result-bundles.md) binds exact terminal content
 without granting acceptance authority.
 
-### Retained ordinary object decoder compatibility
+### Retained object decoder compatibility
 
-`ordinary_object_reuse::assess` compares one accepted ordinary object input
+`ordinary_object_reuse::assess` compares one accepted object input
 with trusted evidence about one candidate launch. It uses the producer's exact
 `ObjectPlan` and output-contract digest, the source graph revision, and the
 receipt's outcome digest and full `ArtifactRef`. It checks the same canonical
-ordinary result envelope that acceptance and linked selection use. The caller
+result envelope that acceptance and linked selection use. The caller
 must authenticate the receipt, graph and producer association; a matching
 digest is not a native receipt lookup.
 
@@ -192,7 +192,7 @@ digest is not a native receipt lookup.
   the retained version. A pickle or custom descriptor remains unavailable for
   positive verification, even with matching module/version text and bytes.
 
-In ordinary exact resume, `Plan::digest` pins source and graph declarations and
+In exact resume, `Plan::digest` pins source and graph declarations and
 is recorded as the invocation revision/definition; native plan verification
 also checks the complete retained codec map. For a linked input, use the native
 verified `PreviewRerun.parent_revision`, not the derived target revision.
@@ -252,7 +252,7 @@ write sets to 256 entries each. Sets sort independently of input order and rejec
 duplicate entries. The caller must supply the full invocation's declared writes,
 including optional targets and shared write resources; a whole asset overlaps
 each of its partitions. Resource aliases and canonical asset/partition identity
-are the caller's responsibility. Ordinary writers check holds too; immutable
+are the caller's responsibility. Writers check holds too; immutable
 input reads do not need to claim a write scope.
 
 Check retained bindings and active write exclusions independently. A lease
@@ -327,5 +327,5 @@ Restore must preserve the decision, its consumption and the original seal.
 Activation must not turn a historical decision into admission authority for an
 unclaimed replacement; rebinding across incarnations is not part of this slice.
 The model validates pins only. Both stores implement the explicit reservation
-command; ordinary claims still cannot consume the decision. No public eligibility
+command; claims still cannot consume the decision. No public eligibility
 mutation or automatic runtime route is wired.

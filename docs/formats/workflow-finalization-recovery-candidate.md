@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -18,7 +18,7 @@ but before family/workflow publication, `Store::recover_quiescent_workflow`
 authenticates the original request and closed evidence under the existing owner
 lock. It returns the final workflow outcome, **not an execution-capable Store**.
 It performs no Python/environment lookup, SDK calls, new worker launch or Result
-production. Ordinary tasks cannot replace this native ownership/publication join.
+production. Tasks cannot replace this native ownership/publication join.
 
 The original `FORBIDDEN_AFTER_OWNER_CHANGE` execution expiry is unchanged.
 Recovery is separate authority to publish from already-closed evidence, not an
@@ -64,7 +64,7 @@ reference only in conjunction with this separately required native contract.
 ## Scope not established by this increment
 
 The original contract is terminal-only leaf recovery. The separately gated
-extension below also covers closed ordinary evidence and historical execution
+extension below also covers closed evidence and historical execution
 successors. SOURCE-owned recovery, arbitrary cancellation, concurrency/scale
 support, operators/nesting and complete branch/join support remain open. The root
 ledger records actual evidence and review; this contract is not task-exit,
@@ -78,7 +78,7 @@ explicit invocation, and LF-T023/LF-T031/LF-T054 retain broader cross-invocation
 reconciliation/resume obligations. Required durable cleanup must survive restart
 independently of whether optional same-invocation handoff is implemented.
 
-## Closed ordinary/successor evidence — unshipped extension
+## Closed plain/successor evidence — unshipped extension
 
 Under the separate `workflow-retained-task-publication:1` contract, closed
 finalization may also bind `previous_task_publication` as its metadata predecessor.
@@ -100,7 +100,7 @@ An extended authority adds `closure_kind`:
 `previous_execution_segment` appears only when the explicit version-two
 invocation history had an execution successor. Native readers authenticate this
 reference at the frozen evidence cut. It is **historical predecessor evidence**,
-not permission for the new publication owner to execute tasks. Legacy closed
+not permission for the new publication owner to execute tasks. Older closed
 receipts retain their old run/plan/expiry and execution prohibition. There is no
 new invocation segment, attempt, Result or renewed deadline; finalization requires
 no live execution clock and may occur after overall expiry.
@@ -114,7 +114,7 @@ Quiescence, SOURCE, file-work, namespace and unrelated-workflow guards still app
 Old authority bodies retain their exact original grammar; nullable seals and the
 new predecessor field are accepted only under the added required contract.
 
-Focused controls exercise expired ordinary success, failed producer/blocked
+Focused controls exercise expired success, failed producer/blocked
 consumer, successor cancellation after overall expiry, and expired mapped
 successor evidence followed by later exact owned cleanup without masking failed
 production. Coherently rehashed authority/publication copies test missing versus

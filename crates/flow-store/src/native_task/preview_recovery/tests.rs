@@ -250,7 +250,7 @@ fn linked_copy_verifies_accepted_and_inherited_bytes_and_rechecks_activation() {
         assert!(!target.exists());
     }
     // The accepted return is still available. Deleting just the link must not
-    // hide the missing inherited bytes by turning this into an ordinary graph.
+    // hide the missing inherited bytes by turning this into a graph.
     store
         .conn
         .execute("DELETE FROM preview_rerun_link", [])

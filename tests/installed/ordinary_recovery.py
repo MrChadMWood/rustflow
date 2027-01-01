@@ -1,4 +1,4 @@
-"""Exercise installed inactive ordinary and linked-artifact recovery on SQLite/PG16."""
+"""Exercise installed inactive unlinked and linked-artifact recovery on SQLite/PG16."""
 
 import argparse
 import hashlib
@@ -763,7 +763,7 @@ def main():
                 )
                 pg = Journey(root, Path(docker).resolve())
                 flow, _ = install(root, wheel, pg.env)
-                # Only the ordinary/linked regression crashes and starts the
+                # Only the unlinked/linked regression crashes and starts the
                 # server again. The live cutover keeps one server running.
                 live = args.live_source or args.live_backup
                 with pg.server(args.image, persistent=not live) as version:

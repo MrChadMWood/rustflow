@@ -1,4 +1,4 @@
-//! Consumer fixture for the ordinary PostgreSQL local-CAS path.
+//! Consumer fixture for the PostgreSQL local-CAS path.
 
 use super::{PreviewStore, SocketEndpoint};
 use crate::runner::{

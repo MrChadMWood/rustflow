@@ -1,5 +1,5 @@
-//! Structural columns in YAML: the `assets:` block (asset roles) of an
-//! ordinary DAG, of its fragments and of a separate `--assets` file, and a
+//! Structural columns in YAML: the `assets:` block (asset roles) of a
+//! DAG, of its fragments and of a separate `--assets` file, and a
 //! producer's `bind:` (parameter to asset).
 //!
 //! ```yaml

@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -52,7 +52,7 @@ installed before the outer frame is read and never renewed per item.
 ## Results and failures
 
 Success has `NATIVE_MULTI_INPUT_VALIDATION_CANDIDATE_1`, ordered `results` with
-input_index, raw-source SHA256 and the ordinary per-input passive report. The parent
+input_index, raw-source SHA256 and the per-input passive report. The parent
 rechecks count/index/digests against its captured sources after helper exit/EOF.
 `input_manifest_sha256` identifies the exact private transport bytes, not a retained
 SourceSnapshot, Definition or public-format identity. Original byte ranges inside

@@ -8,7 +8,7 @@ use flow_model::{
 };
 use std::{cell::OnceCell, collections::BTreeMap};
 
-// The reviewed callable overlay changed a hashed input, not the legacy check
+// The reviewed callable overlay changed a hashed input, not the older check
 // semantics. Only this exact successor may rederive the monthly-base stamp.
 const MONTHLY_LEGACY: &str =
     "fingerprint:sha256:ae4d3b5534e40ca40518ab1acc6c34026aec143e34149addc57aadc8d819aa7c";

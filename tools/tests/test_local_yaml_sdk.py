@@ -1,4 +1,4 @@
-"""SDK/CLI checks at the YAML projection and ordinary execution boundaries."""
+"""SDK/CLI checks at the YAML projection and execution boundaries."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256

@@ -1,4 +1,4 @@
-//! Closed ordinary selector contract. These pure decisions carry no store authority.
+//! Closed selector contract. These pure decisions carry no store authority.
 use crate::{Error, value};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

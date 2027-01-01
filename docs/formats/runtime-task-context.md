@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -75,7 +75,7 @@ The separate [runtime-admission path](runtime-admission.md) now requires matchin
 execution/capture policy provenance and commits the plan, resources and closed
 launch intent atomically. The review report itself still commits nothing. Remaining
 permission, registration, in-worker callable/AST validation and completion/output
-handling must be implemented before task bodies can run. Ordinary execution
+handling must be implemented before task bodies can run. Execution
 intent is separate from compile trust; no generic approval role is invented or
 inferred by this inspector.
 

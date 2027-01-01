@@ -179,7 +179,7 @@ fn outbox_commit_order_and_rollback() {
         Some(high_receipt.clone())
     );
     assert!(sink.acknowledge_outcome(&higher.commit).unwrap());
-    // Legacy delivery acknowledgement cannot hide an event from history.
+    // Older delivery acknowledgement cannot hide an event from history.
     let mut peer = PostgresTasks::attach(session(), dep.clone()).unwrap();
     let start = Arc::new(Barrier::new(2));
     let go = start.clone();

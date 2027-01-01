@@ -1,4 +1,4 @@
-//! Read-only proof of supplied ordinary task inputs, including direct rerun pins.
+//! Read-only proof of supplied task inputs, including direct rerun pins.
 
 use super::*;
 use flow_model::result_bundle::stock_capture_landing_slot;
@@ -110,7 +110,7 @@ enum GraphScope<'a> {
 }
 
 impl SqliteTaskStore {
-    /// Select one settled stock ordinary revision, not adjacent runs or asset
+    /// Select one settled stock revision, not adjacent runs or asset
     /// versions. Read original input bindings and accepted receipts at one cut.
     #[doc(hidden)]
     pub fn read_catalog_receipt_lineage(
@@ -183,7 +183,7 @@ impl SqliteTaskStore {
         ))
     }
 
-    /// Reopen the exact same-run ordinary DATA inputs for a stopped window
+    /// Reopen the exact same-run DATA inputs for a stopped window
     /// explanation. Matching a declaration is not an execution grant.
     pub fn read_ordinary_window_inputs(
         &self,

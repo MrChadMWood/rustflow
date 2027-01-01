@@ -69,7 +69,7 @@ fn refused(code: &str, message: impl std::fmt::Display) -> Error {
 
 /// Whether `artifact-restore ...` (verb included) names an execution-engine
 /// deployment: a `--db` file in the engine's format, or `--postgres` whose
-/// database holds an engine deployment and no old-route schema (with both,
+/// database holds an engine deployment and no PreviewStore schema (with both,
 /// `--run` selects the engine).
 pub fn owns(args: &[OsString]) -> bool {
     if args.first().and_then(|verb| verb.to_str()) != Some("artifact-restore") {
@@ -575,7 +575,7 @@ pub fn upstream(
             Err(StoreError::Format { .. }) => return Ok(None),
             Err(_) => return Err(SOURCE),
         };
-        // A database may hold old-route runs beside the engine's: an
+        // A database may hold PreviewStore runs beside the engine's: an
         // attempt the engine does not know is the old reader's to answer.
         return match ancestry(store, task, attempt) {
             Err(UNAVAILABLE) => Ok(None),

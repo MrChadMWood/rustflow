@@ -122,7 +122,7 @@ fn parent_prefix_binding_child() {
         if input["alias_prefix"] == true && matches!(continuation, Err(Error("RESOURCE_LIMIT"))) {
             // This larger alias history can commit the final STAGE before its
             // invocation expires. Require that actual durable progress, then resume
-            // through a second ordinary public invocation, not a renewed helper pool.
+            // through a second public invocation, not a renewed helper pool.
             let stage_id = flow_store::observation_intent("stage", parent, profile.limits).unwrap();
             store
                 .observation_invocation(|store, budget| {

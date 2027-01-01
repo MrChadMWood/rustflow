@@ -383,7 +383,7 @@ fn run_with(
     }?;
     // A recorded-asset request admits only its recorded reply (keys and
     // check names are matched with the pin when the proposal is built) or
-    // an ordinary failure; nothing else admits a recorded reply.
+    // a failure; nothing else admits a recorded reply.
     if let Some(recorded) = &request.recorded_assets {
         return match reply {
             AttemptReply::Recorded(outputs, checks)

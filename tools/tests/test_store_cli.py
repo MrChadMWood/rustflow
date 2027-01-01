@@ -1,4 +1,4 @@
-"""LF-T005 actual private workspace and separate-process mutation boundary."""
+"""Private store workspace and separate-process mutation boundary."""
 import json
 import hashlib
 import os

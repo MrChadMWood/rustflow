@@ -1,4 +1,4 @@
-//! Canonical prepared ordinary envelope, without an inventory or transport.
+//! Canonical prepared envelope, without an inventory or transport.
 
 use flow_model::{
     Error, Limits, identity, json,

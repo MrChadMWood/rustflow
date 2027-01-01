@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -10,7 +10,7 @@
 `rflow run SOURCE ... --retain-task-logs --json` uses the existing native SOURCE
 completion handoff. After a newly committed, quiescent task (semantic SUCCEEDED or
 FAILED), the existing fenced Store synchronously publishes its optional immutable
-segment **before the next workflow scheduling step**. Ordinary task/SDK logging
+segment **before the next workflow scheduling step**. Task/SDK logging
 cannot provide this boundary: it cannot attest native commit/quiescence or own the
 Store fence. No streaming receiver, callback registry, service, scheduler, second
 writer, SQL table, native fact, profile change or execution permission is added.
@@ -78,7 +78,7 @@ digest, closed grammar, native cut/birth and available native completion associa
 are checked. Corrupt optional inventory is deferred and does not disable unrelated
 native source/result/asset reads. Before collecting segment trees, response
 admission reserves 2048 shell bytes plus each selected file's bytes +128; this
-covers repeated headers, entry arrays and optional legacy wrapping. The final
+covers repeated headers, entry arrays and optional older wrapping. The final
 response is also query-bound. At most 128 fixed-shape reports and 65536 encoded
 file bytes are parsed/retained: a conservative 64-times-encoded-byte plus 2048
 bytes/file component bound is under 4.5 MiB (including transient parsed/encoded

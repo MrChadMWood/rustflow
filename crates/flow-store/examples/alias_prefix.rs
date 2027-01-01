@@ -1,4 +1,4 @@
-//! Test controller: persist an exact ordinary registration prefix, then exit.
+//! Test controller: persist an exact registration prefix, then exit.
 //! Public alias authoring must resume it without a new operation framework.
 use flow_model::{Error, json, profile};
 use flow_store::{Snapshot, Store};

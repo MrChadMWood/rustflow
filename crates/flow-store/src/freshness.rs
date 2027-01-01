@@ -126,7 +126,7 @@ fn valid_snapshot(id: &str) -> bool {
         })
 }
 
-// Ordinary Python returns a JSON envelope. Inspect only its bounded marker,
+// Python returns a JSON envelope. Inspect only its bounded marker,
 // never scan rows or decode a second unbounded representation of the data.
 fn claim(value: &Value) -> Result<Option<Claim<'_>>, &'static str> {
     let bad = "INVALID_SOURCE_MARKER";

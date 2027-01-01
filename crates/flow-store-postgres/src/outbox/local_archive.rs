@@ -37,7 +37,7 @@ impl PostgresTasks {
             let database: &str = identity.try_get(1)?;
             let nonce: &str = identity.try_get(2)?;
             // Install the file marker before committing the SQL binding. If
-            // interrupted here the marked archive refuses ordinary publication.
+            // interrupted here the marked archive refuses publication.
             let archive = LocalHistoryArchive::acquire(root, true).map_err(|_| Error::Invariant)?;
             let pin = archive.seal(nonce).map_err(|_| Error::Invariant)?;
             tx.batch_execute(

@@ -1,4 +1,4 @@
-"""Passive ordinary planning, worker checks, and graph registration for dependencies."""
+"""Passive planning, worker checks, and graph registration for dependencies."""
 
 import unittest
 

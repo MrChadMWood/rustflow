@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -11,7 +11,7 @@
 
 The trusted builder terminated and its native construction committed, but the
 controller died before WORKFLOW_INTENDED. No child run/plan/task identities exist
-yet. Ordinary Python cannot acquire the fenced writer or authorize that missing
+yet. Python cannot acquire the fenced writer or authorize that missing
 native publication. Recovery derives the reserved request from the exact SOURCE
 and committed construction; it never reruns the builder or reopens source code.
 
@@ -25,13 +25,13 @@ not in the shipped manifest and changes no operational profile, DDL or pins.
    pending SOURCE, quiescent launches, free admissions/files/workflows and native
    child absence. It preflights the next segment against the original anchor.
 2. One bounded metadata transaction records OWNER_ACQUIRED, immutable
-   SOURCE_WORKFLOW_INTENTION_RECOVERED and ordinary shared-prepared workflow
+   SOURCE_WORKFLOW_INTENTION_RECOVERED and plain shared-prepared workflow
    intention/records/memberships/cleanup metadata/projections. The first run/task
    IDs are allocated once durably. The returned INTENTION_RECORDED receipt is
    metadata, not a Store or permission to execute.
 3. The caller explicitly invokes existing SOURCE workflow execution recovery.
    Its shared segment transaction acquires the next execution segment and only
-   then returns the ordinary Store/scheduler. A failure here leaves the committed
+   then returns the Store/scheduler. A failure here leaves the committed
    metadata phase intact. Do not promise whole-journey no-mutation failure.
 
 For producer generation 1, recovered intention publisher 2 is a metadata-only
@@ -61,7 +61,7 @@ completion evidence, not merely mutable active reservations. Later successors
 retain existing completed-or-never-admitted semantics.
 
 Historical authentication derives authority independently of live ownership.
-Missing/null recovery provenance cannot become legacy while authority remains;
+Missing/null recovery provenance cannot become older while authority remains;
 even removal of all birth witnesses cannot justify a SOURCE-derived initial owner
 different from its original producer. This is not cryptographic protection
 against arbitrary coherent rewriting of every catalog witness.

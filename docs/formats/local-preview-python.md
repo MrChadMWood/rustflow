@@ -39,7 +39,7 @@ to succeed but does not pass its return: `join` takes `flag` and `absent`, not
 both `inputs` and `after`, it is one prerequisite and still supplies its bound
 input. The source declarations can appear in any order. `None`, booleans and
 signed 64-bit integers are successful returns; `False` does not mean failure.
-By default an ordinary exception or an unsupported return type fails the attempt
+By default an exception or an unsupported return type fails the attempt
 and blocks dependent work.
 
 `run`, `resume`, and `inspect` report JSON on stdout with `version: 1` and a
@@ -334,7 +334,7 @@ report without source or CAS access.
   it on `PYTHONPATH` for the worker; see
   [Lay out the directory](../guides/automate/projects.md#lay-out-the-directory).
   Relative imports stay refused for the same reason.
-- The input is a regular UTF-8 file of at most 8 MiB for an ordinary plan
+- The input is a regular UTF-8 file of at most 8 MiB for a plan
   (specialized routes such as named returns, once,
   mapped windows and linked repair keep 64 KiB and 64 tasks,
   refused natively with `PLAN_TOO_LARGE_FOR_ROUTE`). The planner validates
@@ -401,8 +401,8 @@ Static planning is not a sandbox. A function body executes with the invoking
 user's permissions and can use the filesystem, network, or start subprocesses.
 Use a trusted directory for the database as well. Task stdout and stderr are
 discarded, including inherited stdout and stderr in subprocesses. Task exception
-details are not returned. An interrupted worker or missing result is not an
-ordinary failure and does not establish that external effects stopped. Do not
+details are not returned. An interrupted worker or missing result is not a
+failure and does not establish that external effects stopped. Do not
 place secrets in source, its file name or returned values: an execution-engine
 plan stores the source and its module name.
 
@@ -426,7 +426,7 @@ field; the linked target revision separately binds the repaired task and raw
 source digest. The worker receives the repaired source only for that task.
 `resume-linked` takes the same original plan and, when pinned, the exact repair
 source. It validates the selected graph and retained receipts in the target,
-then uses the ordinary native claim path. It does not read the parent store or
+then uses the native claim path. It does not read the parent store or
 submit invocations.
 
 This preview excludes protected operations, arbitrary exception retry, additional
@@ -434,5 +434,5 @@ retry controls (jitter, backoff, deadlines), general code repair, implicit selec
 expansion, and general reprocessing. It does not support tolerant joins,
 other trigger rules, or dynamic expansion. It also excludes task groups, assets
 and artifact publication, partitions, checks, scheduling and automation, cross-host
-PostgreSQL, TLS, remote workers, and non-Linux operation. It is not the full r3.2
+PostgreSQL, TLS, remote workers, and non-Linux operation. It is not the full
 Python API.

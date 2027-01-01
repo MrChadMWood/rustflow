@@ -95,7 +95,7 @@ pub(super) fn capture(
     Ok(capture)
 }
 
-// The ordinary publisher holds its destination lock here. A failed opted-in
+// The publisher holds its destination lock here. A failed opted-in
 // publication cannot leave unreferenced private pages in a reusable public root.
 pub(crate) fn reserve_transform_output(
     destination: &Path,

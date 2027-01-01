@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -22,10 +22,10 @@ The required contract is `prepared-module-layout-identity:1`, in addition to the
 retained `prepared-module-identity:1`. Existing workspaces are not upgraded.
 
 Only the existing native finite subset is eligible: flat captured task modules,
-one SDK task import, ordinary task decorators, literal defaults, simple parameters
+one SDK task import, task decorators, literal defaults, simple parameters
 and a single return containing parameters/literals and arithmetic. The Python
 entry must be declarative, or the exact data-only YAML lowering template.
-Unsupported declarations retain the explicit opaque legacy descriptor; they do
+Unsupported declarations retain the explicit opaque older descriptor; they do
 not acquire layout equivalence. An alleged V2 descriptor cannot fall back.
 
 The declared equivalence ignores comments, empty lines and spaces **between
@@ -39,7 +39,7 @@ Source coordinates and traceback locations remain exact diagnostic provenance,
 not computation identity. The finite subset has no user source-coordinate
 introspection: attribute access, body calls, helper imports, mutable globals,
 closures, lambdas, annotations, custom decorators and dynamic code are ineligible.
-Such ordinary prepared projects can still execute with conservative exact binding
+Such prepared projects can still execute with conservative exact binding
 and noncacheable behavior. No general claim about arbitrary Python is made.
 
 ## Canonical payload and environment
@@ -47,7 +47,7 @@ and noncacheable behavior. No general claim about arbitrary Python is made.
 The descriptor has exactly `kind`, `version`, `interpreter_identity`,
 `closure_digest` and `callables`. Kind is `PYTHON_PREPARED_MODULE_LAYOUT_V2`;
 version is the JSON integer 2. Membership is the same complete native-derived
-sorted module/member set as V1. The ordinary fingerprint domain is unchanged.
+sorted module/member set as V1. The fingerprint domain is unchanged.
 
 The closure digest hashes the canonical object:
 
@@ -134,9 +134,9 @@ tabs, form feeds and a Unicode BOM are conservatively recognized; CR, LF and CRL
 boundaries are handled. This deliberately excludes cookie-like comments on **any**
 line, including line offsets beyond Python's executable first/second-line cookie
 window and comments without a valid codec name. This is safe additional exact
-binding, not a new decoding policy. Ordinary non-cookie comments and spacing,
+binding, not a new decoding policy. Non-cookie comments and spacing,
 uppercase `CODING:` and `coding :` (which Python does not recognize as cookies),
-and supported cookie-free Unicode literals retain their ordinary V2 behavior.
+and supported cookie-free Unicode literals retain their V2 behavior.
 
 An explicit V2 request with an excluded module follows the existing exact
 `PYTHON_PREPARED_AST_V1` fallback and stays opaque/noncacheable. V1-only and default

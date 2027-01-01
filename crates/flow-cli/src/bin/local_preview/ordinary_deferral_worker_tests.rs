@@ -174,7 +174,7 @@ fn supervised_checkpoint_survives_restart() {
     assert!(inspect.claim(&source, &worker, LEASE_MS).unwrap().is_none());
     drop(inspect);
 
-    // New controller process opens the same WAL and launches a new ordinary
+    // New controller process opens the same WAL and launches a new
     // Python worker. No checkpoint is supplied in argv/env or by the test.
     controller(&scratch.db(), "consume", cutoff);
 

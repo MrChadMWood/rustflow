@@ -206,7 +206,7 @@ with DAG('finite_state') as workflow:
             ),
             3,
         )
-        # Explicit restatement through another ordinary SOURCE command. This is
+        # Explicit restatement through another SOURCE command. This is
         # not automatic repair or a claim that an accepted head moved.
         self.source.write_text(
             self.source.read_text().replace("    return 2\n", "    return 20\n")

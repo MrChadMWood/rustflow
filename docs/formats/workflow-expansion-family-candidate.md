@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -15,9 +15,9 @@ Test-owned matched successors are not migrations or support approval.
 ## User journey and authority
 
 A real producer commits a managed file; complete finite discovery precedes the
-seal and any generated worker. Each allocated child uses ordinary native
+seal and any generated worker. Each allocated child uses native
 dispatch, resource/effect admission, fresh permission and immutable completion.
-An ordinary aggregation worker is unnecessary: the native family outcome
+An aggregation worker is unnecessary: the native family outcome
 records completion of this exact sealed membership, not another computation.
 
 The gated development `PythonWorkflow::step()` path now uses its existing
@@ -31,7 +31,7 @@ the allocator before normal dispatch. A held admission without completion refuse
 `RESOURCE_BUSY`, not an implicit retry. Once every ordinal is complete, the same
 step path publishes the native family outcome. This initial join is sequential
 and does not overlap generated work with local in-flight work. The cached
-capability hint avoids probing ordinary tasks; it grants no writer/permission
+capability hint avoids probing tasks; it grants no writer/permission
 authority and is rechecked at consequential native boundaries.
 
 `Store::finish_workflow_expansion_family` writes one
@@ -66,14 +66,14 @@ not an absent dataset. Family outcomes use the distinct terminal reference kind
 `EXPANSION_FAMILY` with command ID, seal ID, request digest and sequence. Whole
 workflow reuse declines families. Without the separately gated
 [explicit collection DATA contract](workflow-expansion-collection-data-candidate.md),
-DATA joins still refuse `UNSUPPORTED_EXPANSION_CHILD_JOIN`; ordinary scalar
+DATA joins still refuse `UNSUPPORTED_EXPANSION_CHILD_JOIN`; scalar
 bindings never implicitly become collections and no aggregate Result is invented.
 
 ## CONTROL-only successors
 
 The separate, unshipped `workflow-expansion-control-join:1` capability requires
 the family capability. Existing CONTROL edges consume the completed native family
-through the same frontier and ordinary admission path. `all_success` successors
+through the same frontier and admission path. `all_success` successors
 run only after complete successful family production; failed families block them
 without fabricated skip/completion receipts. An observed-empty successful family
 can enable a CONTROL successor. No new trigger grammar, DATA binding, Result type,

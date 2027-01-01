@@ -337,7 +337,7 @@ def check(root, flow, python, env, *, yaml=False, failure=None):
             f"recovery-status did not report the engine deployment: {status}")
     backup = root / "label.backup"
     backup.write_bytes(b"false")
-    invoke("old-route artifact restore refused",
+    invoke("PreviewStore artifact restore refused",
            [flow, "artifact-restore", "producer", backup, "--slot", "label", *storage], code=2)
 
     purelib = command("locate the installed codec", [

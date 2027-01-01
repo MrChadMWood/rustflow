@@ -11,7 +11,7 @@ projection, or substitute for native indexed receipt lookup.
    It first resumes the single outstanding batch regardless of the requested
    page size. Otherwise it selects up to 256 committed, unassigned events,
    ordered by binary commit ID for deterministic membership, and binds every
-   selected row to one batch ID atomically. Legacy delivery ACK does not affect
+   selected row to one batch ID atomically. Older delivery ACK does not affect
    this selection. Unassigned events remain eligible even if their IDs sort
    before already published events. There is no event ID or time watermark.
 2. In a pre-provisioned, durable, operator-owned directory, write one typed
@@ -206,7 +206,7 @@ task database formats unchanged.
 | --- | --- |
 | `flow_store::native_task::outbox` | `reserve_history` and `acknowledge_history` use `SqliteTaskStore::write` (`BEGIN IMMEDIATE`, active namespace/incarnation check, WAL with `synchronous=FULL`). The committed `history_batch` row and assigned outbox rows are the exact reservation. ACK adds the immutable manifest hash/size. `history_batch` checks the loaded namespace/incarnation, not `active`, and reconstructs the stored reservation incarnation. SQL does not bind an archive directory. |
 | `flow_store::native_history` | `HistoryArchive` holds an open archive directory. `publish` returns `DurableBatch` after file/directory sync and exact typed-row verification. `check_ack` compares batch identity, source, events and any previous pin. The proof carries no archive-root identity. `read_acknowledged_manifest` verifies manifest and Parquet bytes, not typed rows or SQL authority by itself. |
-| `flow_store::native_task::catalog_read` and `flow-cli`'s `commands/catalog.rs` | `read_accepted_catalog_run_with_batches` requires active on the first read in one native snapshot. Explicit ACKed batches must match the selected receipts, with no overlapping events. Both publishers reuse the same catalog projection; `selected-native-sha256` hashes the selection, not a database LSN, watermark or completeness proof. Legacy `prepare_root`/`switch_root` refuse managed destinations. Managed preparation, predecessor comparison, durable intent and rename are owned by `history_scope`. |
+| `flow_store::native_task::catalog_read` and `flow-cli`'s `commands/catalog.rs` | `read_accepted_catalog_run_with_batches` requires active on the first read in one native snapshot. Explicit ACKed batches must match the selected receipts, with no overlapping events. Both publishers reuse the same catalog projection; `selected-native-sha256` hashes the selection, not a database LSN, watermark or completeness proof. Older `prepare_root`/`switch_root` refuse managed destinations. Managed preparation, predecessor comparison, durable intent and rename are owned by `history_scope`. |
 | `flow_store::native_task::restore` | `deactivate` fences native writes to that file, not another copy or a publisher past its read transaction. `restore_inactive` validates and copies an inactive SQL snapshot to a fresh file; `activate_restored` validates and commits a fresh incarnation. None binds an archive/destination or proves which copy is eligible to take over. Installed preview recovery has separate restrictions and is not this entry point. |
 
 ### Scope and serialization
@@ -250,7 +250,7 @@ scoped publisher/recovery owner writes the control, archive and publication
 paths; the static origin is read-only and cannot access control. Enrolled
 lifecycle and export operations go through the scoped owner. Raw
 `HistoryOutbox`, archive and restore methods remain trusted primitives, not
-alternative enrolled entry points. Ordinary task writes need not take the
+alternative enrolled entry points. Task writes need not take the
 guard. Arbitrary filesystem/SQL writes by the operator, older binaries,
 and independent writable copies are outside the supported perimeter; a
 SQLite transaction does not fence them.
@@ -394,8 +394,8 @@ For [checked ordered delivery with acknowledged history](../../web/catalog/READM
 the native reader selects the confirmed run and exact ACKed batches in the
 same transaction as the capture, confirmation, hold and bound check. The
 managed request retains the profile digest alongside the expected head and
-batch IDs. It uses the existing sidecar tables and intent protocol. Ordinary
-managed request encodings are unchanged; an ordinary request cannot replay
+batch IDs. It uses the existing sidecar tables and intent protocol.
+Managed request encodings are unchanged; a request cannot replay
 a joined intent.
 
 The same guard stays held from capture start through completion. The scope
@@ -599,7 +599,7 @@ member IDs and original Parquet pin without requiring the original files
 for the packed scan.
 
 The fixture enrolls an isolated scope with explicit Linux unit-test sidecar
-format **5**. The ordinary managed sidecar (format 2) cannot open it or
+format **5**. The managed sidecar (format 2) cannot open it or
 accept a packed catalog request. The fixture first publishes a normal v1 root
 selecting both original ACKs. The successor's request names that exact
 predecessor and the producer's exact layout pin. Capture binds the same
@@ -706,7 +706,7 @@ under its original incarnation.
 The consumer takes the publisher's exact completed root pin and run.
 Under the existing scope guard it reads the original completion facts,
 refuses an unresolved switch (including rename without completion), and
-checks the two-entry chain: an ordinary predecessor and the selected
+checks the two-entry chain: a predecessor and the selected
 packed successor. It reopens the candidate database read-only and checks
 inactive state and original deployment. For **both** generations it loads
 the batch records from the candidate snapshot, compares the source
@@ -783,10 +783,10 @@ or reclamation.
 #### Retained packed reader after a later switch (private example, R32-P19)
 
 A pin acquired from the completed packed generation is usable even when it
-is no longer the serving head. The fixture publishes an ordinary
+is no longer the serving head. The fixture publishes a
 predecessor, switches to a packed generation over two exact ACKs, then
 uses the same owner to switch to a third generation that selects only a
-different batch. The current-head packed reader refuses that ordinary
+different batch. The current-head packed reader refuses that
 head. Independently, the retained reader reopens the original completed
 root and its generation-local pages and ACK copies, then checks its
 layout and Parquet against the independently retained native batches.
@@ -801,7 +801,7 @@ The protection here is the existing **append-only owner lifecycle**.
 The later switch replaces only the serving pointer, leaving completed
 facts and immutable generation-local files in place. The archive
 installer never replaces published object names and removes only its
-temporary staging link. The test checks the ordinary predecessor's root,
+temporary staging link. The test checks the predecessor's root,
 pages and ACK copies, the unchanged native ACKs, and the original
 manifest/Parquet and packed layout/data pins at the same archive inodes.
 The reader is not a lease. Its root pin is trusted from the original
@@ -949,7 +949,7 @@ Neither sidecar reader adopts the other's format. These version markers are
 independent of the native SQLite format; sidecar selection changes neither
 the native schema nor restore eligibility.
 
-Ordinary `activate_restored` still chooses a fresh incarnation inside the native
+`activate_restored` still chooses a fresh incarnation inside the native
 transaction and returns it after commit; it accepts no caller pin. For the
 fixture, the owner instead allocates a fresh pin before activation and appends
 one private intent under the destination lock, with SQLite FULL sync and a
@@ -960,7 +960,7 @@ head pin (or absence), and the original pending reservation (batch ID, digest
 of exact rows and any visible manifest/Parquet pins). The native executor
 accepts only a handoff constructed by that fixture and borrowed from the held
 lock, not a caller-supplied native handle or pin. It uses the same `IMMEDIATE`
-activation transaction and mutation helper as ordinary restore: check the old
+activation transaction and mutation helper as restore: check the old
 inactive deployment, schema, history and unsupported routes, recheck the
 retained root/batch bindings and pending reservation against that transaction,
 reject an already recorded incarnation, hold uncertain prior work, then
@@ -1028,7 +1028,7 @@ select the same exact replacement on every reopen. Source deactivation and
 the local scope lock alone do not stop old user code, revoke external access,
 or fence other copies. The owners must approve a production sidecar and
 provisioning contract. Format 2 cannot express this authority; neither the
-fixture nor ordinary native activation authorizes any installed route.
+fixture nor plain native activation authorizes any installed route.
 
 ### Process loss before the restore intent
 
@@ -1144,7 +1144,7 @@ cargo test --offline --locked -p flow-store --lib \
   managed_export_reopens_after_link_loss -- --test-threads=1
 ```
 
-Run the private restore composition and ordinary sidecar controls serially:
+Run the private restore composition and sidecar controls serially:
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
@@ -1153,7 +1153,7 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 \
 ```
 
 The stock format includes deferral and mapped support. This handoff input is
-an ordinary test store without admitted deferral or mapped work.
+a test store without admitted deferral or mapped work.
 
 ```sh
 cargo test --offline --locked -j1 -p flow-store -p flow-cli --lib --bins -- \
@@ -1170,7 +1170,7 @@ and completed replay after a successor. The contention fixture checks an
 independent guard and the raw native lifecycle write at the rename
 boundary. The composition fixture verifies the original run pages,
 manifest copy and Parquet pin after a successor, and rejects a different
-run's batch. Legacy composition also checks unregistered success and
+run's batch. Older composition also checks unregistered success and
 refusal. The `restore_handoff` fixtures additionally check inactive SQL copy,
 catalog and pending-batch preservation, refusal before deactivation for an
 unresolved switch or unregistered head, exact activation from durable intent,

@@ -12,7 +12,7 @@ enum CatalogReadCut<'a> {
     InactiveNamedLink(&'a str),
 }
 
-/// Exact ordinary ancestry attachment, selected before opening the read cut.
+/// Exact ancestry attachment, selected before opening the read cut.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum CatalogAncestryScope<'a> {
@@ -532,7 +532,7 @@ impl SqliteTaskStore {
             .map(|(read, points, _)| (read, points))
     }
 
-    /// Select exact ordinary ancestry in the same read-only snapshot as the
+    /// Select exact ancestry in the same read-only snapshot as the
     /// run's accepted attempt list. Linked parent receipts are read from the
     /// validated target pins.
     #[doc(hidden)]

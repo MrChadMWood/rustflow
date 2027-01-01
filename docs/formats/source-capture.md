@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -75,7 +75,7 @@ and admission rules; declared source-map annotations are not compiler truth.
 Later LF-T011 compilation uses the additional
 `source::validate_precise_map_bytes` boundary for newly emitted Python call maps.
 It recomputes start line and Unicode-scalar column from retained bytes, without
-changing the legacy passive hint contract above. See
+changing the older passive hint contract above. See
 [Python call provenance](python-call-provenance-candidate.md) for its exact
 construction, fallback, interpreter and diagnostic-completeness scope.
 

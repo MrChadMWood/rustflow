@@ -1,4 +1,4 @@
-"""Unit checks for the installed ordinary cancellation command's CLI boundary."""
+"""Unit checks for the installed cancellation command's CLI boundary."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO

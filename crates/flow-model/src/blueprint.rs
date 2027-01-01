@@ -589,7 +589,7 @@ pub fn validate_definition(payload: &Value, limits: Limits) -> Result<Option<Pro
     Ok(Some(proof))
 }
 
-// JSON configuration is converted to the same closed tagged values as ordinary
+// JSON configuration is converted to the same closed tagged values as
 // SDK literal arguments. The enclosing canonical admission bounds this walk.
 fn verify_port_contract(
     tasks: &[Value],

@@ -24,8 +24,8 @@ fn postgres_static_acknowledged_archive() {
     fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).unwrap();
     let mut admin = connect(DB, "postgres");
     // Old-route fixture: the PostgreSQL history operator, its archive and
-    // the archive-backed catalog read the old route's outbox (`flow_native_v1`);
-    // every ordinary plan now runs on the execution engine, whose outbox
+    // the archive-backed catalog read the PreviewStore route's outbox (`flow_native_v1`);
+    // every plan now runs on the execution engine, whose outbox
     // `rflow history export-engine` exports. The selected run's accepted
     // outcomes are therefore seeded through the native task store, as the
     // other run's members below are, in a `provision-postgres` deployment.

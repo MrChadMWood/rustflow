@@ -261,13 +261,13 @@ pub(crate) fn parse_with_signed_i64(raw: &[u8], limits: Limits) -> Result<Value,
 
 /// Parse a complete root object whose named member must itself be an object.
 /// A wrong member type is rejected before materializing that container. All
-/// accepted fields still undergo the ordinary strict JSON grammar and limits.
+/// accepted fields still undergo the strict JSON grammar and limits.
 /// This establishes structural shape only, never a domain's authority.
 pub fn parse_with_object_member(raw: &[u8], limits: Limits, member: &str) -> Result<Value, Error> {
     parse_with_member(raw, limits, Some(member), None, false)
 }
 
-/// Run the ordinary strict decode, but only retain a tree while its value and
+/// Run the strict decode, but only retain a tree while its value and
 /// object key count fits `limits.nodes`. `Ok(None)` is a deferred capacity
 /// refusal, returned only after successful strict decoding and trailing checks.
 pub fn parse_with_key_inclusive_capacity(

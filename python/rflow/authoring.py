@@ -314,7 +314,7 @@ class TaskRef:
         refs = other if type(other) in (list, tuple) else (other,)
         active = _active.get()
         graph = active if hasattr(active, "_blueprint_reference") else self._dag
-        # Keep the ordinary cardinality gate before endpoint/type processing and
+        # Keep the cardinality gate before endpoint/type processing and
         # before any transaction-owned adaptation list or reference copies.
         _require(len(refs) + graph._edge_count() <= graph._budget.edges, _LIMIT)
         if hasattr(active, "_blueprint_reference"):

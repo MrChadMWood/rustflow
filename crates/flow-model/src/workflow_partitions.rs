@@ -130,7 +130,7 @@ pub fn effective_partition_from_validated<'a>(
 /// Derive a child's wire selection from an already validated invocation and
 /// Definition. Native callers must separately authenticate the whole assignment
 /// map at the original invocation cut; this lookup supplies no registry proof.
-/// Omitted maps retain the borrowed legacy selection, including exact TIME pins.
+/// Omitted maps retain the borrowed older selection, including exact TIME pins.
 pub fn effective_partition<'a>(
     arguments: &'a Value,
     tasks: &[Value],

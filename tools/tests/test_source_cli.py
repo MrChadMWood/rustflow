@@ -345,7 +345,7 @@ with DAG('retention-flood') as workflow:
                 finished = connection.execute('SELECT terminal_sequence FROM source_commands').fetchone()
             self.assertIsNotNone(finished)
             self.assertIsNotNone(finished[0])
-            # A second ordinary writer succeeds while the first CLI is still
+            # A second writer succeeds while the first CLI is still
             # blocked delivering its optional report, not running native work.
             next_run = self.call(intent='command:r128:' + 'c' * 32)
             self.assertEqual(next_run.returncode, 0, next_run.stdout + next_run.stderr)
@@ -450,7 +450,7 @@ with DAG('failure-frontier') as workflow:
         self.assertEqual(json.loads(inspected.stdout)['outcomes']['execution'], 'FAILED')
         self.assertEqual(json.loads(inspected.stdout)['data'], data)
         self.assertFalse(blocked_marker.exists())
-        # A failed but quiescent native history must not fence an ordinary
+        # A failed but quiescent native history must not fence a
         # correction, and verifying it must not rewrite the original outcome.
         self.source.write_text('''from rflow import DAG, task
 @task

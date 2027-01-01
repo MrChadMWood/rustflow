@@ -1,4 +1,4 @@
-//! Manual resolution of a held ordinary once-only invocation: reconcile its
+//! Manual resolution of a held once-only invocation: reconcile its
 //! completed result without executing it again, or run the one deliberate
 //! replacement recorded for its hold and adopt that replacement's accepted
 //! result. Neither stops an old process or proves what it did.
@@ -13,12 +13,12 @@ use flow_model::{
     result_bundle::{ProposedOutcome, ResultBundle, ReturnValue},
 };
 
-/// The only run that holds deliberate replacements of ordinary once tasks.
+/// The only run that holds deliberate replacements of once tasks.
 /// A replacement keeps the original revision and task name.
 pub const REPEAT_RUN: &str = "local-preview-repeat-v1";
 
 /// Exact operator selection and confirmed result of one held invocation on
-/// the ordinary once route (an original or its deliberate replacement).
+/// the once route (an original or its deliberate replacement).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnceReconcileRequest {
     pub authority: Deployment,
@@ -31,7 +31,7 @@ pub struct OnceReconcileRequest {
     pub reason: StableKey,
 }
 
-/// Retained resolution of an ordinary once hold. `replacement` is present
+/// Retained resolution of a once hold. `replacement` is present
 /// when the original adopted the accepted result of its deliberate replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnceReconciliationRecord {
@@ -59,7 +59,7 @@ impl OnceReconciliationRecord {
     }
 }
 
-/// The derived replacement identity for an ordinary once original: the
+/// The derived replacement identity for a once original: the
 /// preview replacement run, or the scheduled replacement of a trigger run.
 pub fn replacement_id(original: &InvocationId) -> InvocationId {
     scheduled_once::scheduled_replacement_id(original).unwrap_or_else(|| InvocationId {
@@ -69,7 +69,7 @@ pub fn replacement_id(original: &InvocationId) -> InvocationId {
     })
 }
 
-/// The original run of an ordinary once replacement identity.
+/// The original run of a once replacement identity.
 fn original_run(replacement: &InvocationId) -> Option<String> {
     if replacement.run == REPEAT_RUN {
         return Some(RUN.into());
@@ -77,7 +77,7 @@ fn original_run(replacement: &InvocationId) -> Option<String> {
     scheduled_once::scheduled_original_id(replacement).map(|original| original.run)
 }
 
-/// An original on either ordinary once route: the preview scalar route or a
+/// An original on either once route: the preview scalar route or a
 /// bound schedule-admitted root.
 pub(in crate::native_task) fn is_ordinary_once(tx: &Connection, id: &InvocationId) -> Result<bool> {
     Ok(is_preview_once(tx, id)? || scheduled_once::is_scheduled_once(tx, id)?)
@@ -85,7 +85,7 @@ pub(in crate::native_task) fn is_ordinary_once(tx: &Connection, id: &InvocationI
 
 impl SqliteTaskStore {
     /// Trusted operator command. Records the operator-confirmed result of a
-    /// held ordinary once invocation as its accepted outcome in one native
+    /// held once invocation as its accepted outcome in one native
     /// transaction, with actor, reason, original attempt, scopes and a new
     /// resolution generation. Nothing is executed. Exact replay returns the
     /// retained record; any other selection of a resolved hold conflicts.
@@ -220,7 +220,7 @@ impl SqliteTaskStore {
         Ok(record)
     }
 
-    /// Recorded, not yet used deliberate repeats of ordinary once originals.
+    /// Recorded, not yet used deliberate repeats of once originals.
     /// Each names the derived replacement; listing grants nothing.
     pub fn pending_preview_once_repeats(&self) -> Result<Vec<OnceRecoveryRequest>> {
         let tx = self.conn.unchecked_transaction()?;
@@ -265,7 +265,7 @@ impl SqliteTaskStore {
     }
 }
 
-/// Before recording a deliberate repeat of an ordinary once original,
+/// Before recording a deliberate repeat of a once original,
 /// submit its derived gated replacement in the same writer transaction.
 /// Other routes may never name the reserved replacement run.
 pub(in crate::native_task) fn prepare_replacement(
@@ -328,9 +328,9 @@ fn run_cancelled(tx: &Connection, original: &InvocationId) -> Result<bool> {
     )?)
 }
 
-/// Accepting a deliberate replacement's success also accepts its ordinary
+/// Accepting a deliberate replacement's success also accepts its
 /// original with the same result, in the same transaction. False means the
-/// fence is not an ordinary once replacement.
+/// fence is not a once replacement.
 pub(in crate::native_task) fn adopt(
     tx: &Connection,
     authority: &Deployment,
@@ -681,7 +681,7 @@ pub(in crate::native_task) fn read_record(
 }
 
 /// Restore and integrity check: every reconciliation is a readable record,
-/// and every accepted original of a used ordinary repeat adopted its
+/// and every accepted original of a used repeat adopted its
 /// replacement's exact result.
 #[cfg(target_os = "linux")]
 pub(in crate::native_task) fn validate_history(conn: &Connection, namespace: &str) -> Result<()> {

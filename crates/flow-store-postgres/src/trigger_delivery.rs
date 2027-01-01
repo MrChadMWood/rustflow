@@ -5,7 +5,7 @@ use flow_core::schedule::{SCHEDULE_REQUEST_PREFIX, SCHEDULE_TICK_KEY_PREFIX};
 use flow_model::native_task::trigger_run_id;
 
 impl PostgresTasks {
-    /// Pending ordinary delivery is not a claim. Start each sweep at the first
+    /// Pending delivery is not a claim. Start each sweep at the first
     /// pending key. Schedule-marked requests and registered triggers are excluded.
     pub fn pending_trigger_requests(
         &self,

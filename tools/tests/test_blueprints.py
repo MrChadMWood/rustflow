@@ -194,7 +194,7 @@ class NativeBlueprints(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("UNSUPPORTED_STORE_CONTRACT", refused.stdout + refused.stderr)
         with database(f"file:{legacy}/metadata.sqlite?mode=ro", uri=True) as db:
-            # Only the original ordinary construction was published.
+            # Only the original construction was published.
             self.assertEqual(
                 db.execute(
                     "SELECT count(*) FROM constructions WHERE state='COMMITTED'"

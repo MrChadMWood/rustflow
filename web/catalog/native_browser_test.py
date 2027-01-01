@@ -113,7 +113,7 @@ def main():
                           '@task(assets=["sales:Daily"])\ndef producer():\n    return b"not-in-the-catalog"\n')
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
-        # An old-route materialization store: `rflow materialize` runs on the
+        # A PreviewStore materialization store: `rflow materialize` runs on the
         # execution engine, so the frozen native command writes it.
         fixture = source_root / "tests/installed/fixtures/old_materialization_store.py"
         materialize = [python, "-I", "-B", fixture, source, "--db", db, artifacts]

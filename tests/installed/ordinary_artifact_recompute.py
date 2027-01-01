@@ -1,6 +1,6 @@
 """Verify explicit engine value recomputation against an exact installed wheel.
 
-`check_artifact` keeps the old route's artifact reference contract for the
+`check_artifact` keeps the PreviewStore route's artifact reference contract for the
 lanes that still read one.
 """
 

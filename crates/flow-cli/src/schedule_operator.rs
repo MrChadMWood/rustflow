@@ -208,7 +208,7 @@ pub(crate) fn provision_root(config: Config, cut: CatalogTaskCut) -> Result<Valu
     execute_operation(config, Operation::ProvisionRoot, Some(cut), None, None)
 }
 
-/// Shared owner operation for direct and selection-scoped ordinary skips.
+/// Shared owner operation for direct and selection-scoped skips.
 pub(crate) fn skip_ordinary_occurrence(
     config: &Config,
     schedule: &DailyCivilSchedule<'_>,

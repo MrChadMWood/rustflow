@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Separate from the legacy check module so its source-bound identity is unchanged.
+// Separate from the older check module so its source-bound identity is unchanged.
 #[path = "output_schema_check.rs"]
 pub mod output_schema_check;
 
@@ -24,7 +24,7 @@ pub struct AllowedProducer {
 }
 
 /// Stable policy authority is separate from exact execution provenance. The
-/// ordinary rule requires a verified operator-trusted source run in the active
+/// rule requires a verified operator-trusted source run in the active
 /// workspace/incarnation. Exact code/environment restrictions are opt-in pins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", deny_unknown_fields)]

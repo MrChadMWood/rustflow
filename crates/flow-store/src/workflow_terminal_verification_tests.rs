@@ -1616,7 +1616,7 @@ fn reused_terminal_fact_admission_shares_inherited_memory_before_fetch() {
         }
         // The joined observation/native path can refuse further native loading.
         // This test reaches the selected allocation gate, not a successful joined
-        // reconstruction. The ordinary public reconstruction is checked separately.
+        // reconstruction. The public reconstruction is checked separately.
         assert_eq!(result, Err(Error("RESOURCE_LIMIT")));
         assert_eq!(operation.finish(c, Ok(())), Err(Error("RESOURCE_LIMIT")));
         assert_eq!(held_initial["command"]["command_id"], id);

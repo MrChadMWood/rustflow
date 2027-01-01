@@ -119,7 +119,7 @@ with DAG('repair_fixture') as workflow:
 
     @wall_clock_incidental
     def test_output_gate_fixture_many_observed_consumers(self):
-        # Run once with the ordinary profile to measure complete stdout, then
+        # Run once with the profile to measure complete stdout, then
         # create fresh workspaces with only query_bytes reduced to that size and
         # one byte less. The latter expects the shared final-output seam; before
         # integration it deliberately fails after proving a complete over-cap

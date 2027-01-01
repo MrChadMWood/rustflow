@@ -1,4 +1,4 @@
-"""The local preview: ordinary False and None feed another task."""
+"""The local preview: False and None feed another task."""
 
 from rflow.local import task
 

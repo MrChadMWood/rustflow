@@ -1,4 +1,4 @@
-//! Stock ordinary ancestry query; separate from static publication.
+//! Stock ancestry query; separate from static publication.
 use flow_model::Error;
 use flow_store::native_task::SqliteTaskStore;
 use serde_json::{Value, json};

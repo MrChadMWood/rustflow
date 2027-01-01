@@ -35,7 +35,7 @@ inspect invocation; it is not a performance limit or a task deadline.
 
 ## Work and measurement boundary
 
-Three serial repetitions each start with a fresh DB, local CAS and ordinary
+Three serial repetitions each start with a fresh DB, local CAS and
 run using two workers. There are 18 tasks in three layers of width six. The
 two producer layers each return six structured JSON objects with payloads
 from 4 KiB to 2 MiB; all twelve are managed CAS results, including the small

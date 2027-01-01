@@ -12,13 +12,13 @@
 //!   `checkpoint` keyword. `PlanSpec` validation refuses it together with
 //!   `once`.
 //! - `loss_policy="retry_safe"` lowers in `engine::lower` for every task.
-//!   For a checkpoint task the engine reads it as the old route did: a lost
+//!   For a checkpoint task the engine reads it as the PreviewStore route did: a lost
 //!   dispatch is ready again only when a committed checkpoint exists to
 //!   re-enter, and a lost first segment is held.
 //! - The `checkpoint` parameter is not an input edge; the authored plan
 //!   already keeps it out of `inputs`.
 //!
-//! The old route's caps (one deferral per invocation, a root task only, a
+//! The PreviewStore route's caps (one deferral per invocation, a root task only, a
 //! delay of at most 60 seconds, a 2 KiB JSON checkpoint, no retry or
 //! deadline beside `loss_policy`) are properties of that route and are not
 //! lowered: the engine bounds a deferral by `Limits` and the task deadline.

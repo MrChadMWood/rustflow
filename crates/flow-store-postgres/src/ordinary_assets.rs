@@ -1,4 +1,4 @@
-//! Ordinary `rflow run` asset tasks in one fresh, unconfigured PostgreSQL
+//! `rflow run` asset tasks in one fresh, unconfigured PostgreSQL
 //! local graph.
 //!
 //! Each asset task pins its own [`AssetOutputContract`] (required or subset
@@ -26,7 +26,7 @@ pub(super) const MAX_OUTPUT_BYTES: u64 = 65_536;
 /// as a JSON string, so this keeps it inside the 96 KiB envelope column.
 pub(super) const MAX_BUNDLE_BYTES: usize = 49_152;
 
-/// Read the retained contract of an ordinary asset task, if `id` is one: a
+/// Read the retained contract of an asset task, if `id` is one: a
 /// local-preview invocation with its asset pin, every declared write and no
 /// other route's pins. The pin, its digest and the declaration must agree.
 pub(super) fn read(
@@ -67,7 +67,7 @@ pub(super) fn read(
     Ok(Some(contract))
 }
 
-/// Whether the local graph has any ordinary asset task.
+/// Whether the local graph has any asset task.
 pub(super) fn present(tx: &mut impl TransactionSql) -> Result<bool, Error> {
     Ok(tx
         .query_one(
@@ -256,7 +256,7 @@ mod plan {
     }
 
     impl PostgresTasks {
-        /// Install one fresh ordinary graph with its asset contracts, declared
+        /// Install one fresh graph with its asset contracts, declared
         /// write scopes and (optionally) local-CAS object descriptor map
         /// atomically. No task can dispatch before the whole plan commits.
         /// Retries, joins, cutoffs and linked reruns are not part of this
@@ -378,7 +378,7 @@ mod plan {
             })
         }
 
-        /// The retained contract of an ordinary asset task, if `task` is one.
+        /// The retained contract of an asset task, if `task` is one.
         pub fn local_asset_contract(
             &self,
             task: &str,

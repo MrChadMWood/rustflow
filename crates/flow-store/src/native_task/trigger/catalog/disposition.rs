@@ -106,7 +106,7 @@ pub(super) fn read_skip(tx: &Connection, trigger: &str, key: &str) -> Result<Opt
 }
 
 impl SqliteTaskStore {
-    /// Settle one exact queued stock ordinary request without creating a
+    /// Settle one exact queued stock request without creating a
     /// run. An equal reason on the original evaluation is an exact replay.
     pub fn skip_daily_schedule_occurrence(
         &mut self,

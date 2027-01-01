@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Duplicate Python task-path diagnostics — LF-T011 candidate
+# Duplicate Python task-path diagnostics
 
 Public `rflow compile SOURCE` and `rflow run SOURCE` now report a duplicate resolved
 task path with two original-byte expression ranges: `ERROR` for the rejected call

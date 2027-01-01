@@ -620,7 +620,7 @@ fn independent_hourly_and_unpartitioned_inputs_feed_multiple_daily_outputs() {
     let audit_out = output(&consumer, "audit");
     let unused_out = output(&consumer, "unused");
     let hours_in = input(&consumer, "daily"); // direction makes this distinct from daily_out
-    let config_in = input(&consumer, "result"); // the ordinary reservation is output-only
+    let config_in = input(&consumer, "result"); // the reservation is output-only
     let none_in = input(&consumer, "outside_window");
     let anchors = [day(82800)]; // not the same set/order as either output
     let uncovered = [day(172800)];

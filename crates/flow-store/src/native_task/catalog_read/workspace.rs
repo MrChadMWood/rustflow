@@ -246,7 +246,7 @@ pub struct CatalogWorkspaceCheck {
     /// `pass`, `fail`, `error` or `not_run`.
     pub verdict: &'static str,
     /// The authored check name and severity, when the route retained the
-    /// declaration (an ordinary asset task). Absent from the evidence cut
+    /// declaration (an asset task). Absent from the evidence cut
     /// when unknown, so a route without them keeps its cut.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -311,7 +311,7 @@ pub struct CatalogWorkspaceEvaluation {
     pub requests: Vec<(String, Option<String>)>,
 }
 
-/// The separately configured budgets recorded beside an ordinary plan
+/// The separately configured budgets recorded beside a plan
 /// (SQLite `preview_budgets`, PostgreSQL `local_preview_v1`): the plan
 /// revision of the stock run.
 #[derive(Debug, Clone, Serialize)]
@@ -872,7 +872,7 @@ impl CatalogWorkspaceSource {
         })
     }
 
-    /// The named DATA edge of a retained ordinary input binding: `input` of
+    /// The named DATA edge of a retained input binding: `input` of
     /// task `consumer` reads the output of task `upstream`, both of `run`
     /// with one accepted revision each. `Ok(None)` when the consumer has no
     /// accepted success; an accepted consumer whose upstream is not an
@@ -998,7 +998,7 @@ impl CatalogWorkspaceSource {
         Ok(())
     }
 
-    /// Label the accepted outputs and checks of one ordinary asset task with
+    /// Label the accepted outputs and checks of one asset task with
     /// its retained declaration: each output's authored key (by its declared
     /// coordinate) and each check's name and severity (by its contract on
     /// that output). A label that contradicts one already known refuses;
@@ -1399,7 +1399,7 @@ impl SqliteTaskStore {
             source
                 .add_bundle(&receipt, &bundle)
                 .map_err(|_| CommandError::Format)?;
-            // Authored keys and check names of an ordinary asset task.
+            // Authored keys and check names of an asset task.
             if let Some(contract) = ordinary_assets::read(tx, &receipt.invocation)? {
                 source
                     .add_asset_contract(&receipt.invocation, &contract)
@@ -1568,7 +1568,7 @@ fn read_holds(tx: &Connection) -> Result<Vec<CatalogWorkspaceHold>> {
     Ok(holds)
 }
 
-/// The stock ordinary plan's recorded budgets, if any.
+/// The stock plan's recorded budgets, if any.
 fn read_plan_budgets(tx: &Connection) -> Result<Vec<CatalogWorkspacePlanBudgets>> {
     if !table(tx, "preview_budgets")? {
         return Ok(Vec::new());

@@ -1,9 +1,9 @@
 //! The execution-engine surface of `flow-local`.
 //!
-//! One dispatcher decides per plan whether the old routes or the execution
+//! One dispatcher decides per plan whether the PreviewStore routes or the execution
 //! engine take a `run`/`resume`: [`legacy_facets`] names every facet that
 //! has not moved to the engine yet, and an empty list sends the plan to the
-//! engine. Plans with facets keep their old route unchanged.
+//! engine. Plans with facets keep their PreviewStore route unchanged.
 //!
 //! For engine plans this module owns plan lowering (`Plan` to
 //! `flow_engine::PlanSpec`, including optional inputs of tolerant trigger
@@ -45,8 +45,8 @@ use std::path::{Path, PathBuf};
 /// PostgreSQL schema of the local execution deployment, beside the old schema.
 pub const SCHEMA: &str = "flow_native_v2";
 /// Deployment namespace of a deployment `flow-local` initializes: the one
-/// reserved local workspace that the old routes' stores also use, so one
-/// workspace catalog spans engine and old-route deployments.
+/// reserved local workspace that the PreviewStore routes' stores also use, so one
+/// workspace catalog spans engine and PreviewStore deployments.
 pub const NAMESPACE: &str = flow_store::native_task::local_preview::NAMESPACE;
 /// The one output slot of a scalar task.
 pub const RETURN_SLOT: &str = "return";
@@ -60,7 +60,7 @@ pub const THROTTLED_CLASS: &str = flow_engine::limits::FAILURE_THROTTLED;
 /// Most concurrent task bodies one `flow-local` process runs.
 pub const MAX_SLOTS: usize = 64;
 
-/// One facet that keeps a plan on an old route, and the numbered step
+/// One facet that keeps a plan on the PreviewStore route, and the numbered step
 /// that moves it to the engine (`stage` on the wire).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Facet {
@@ -172,13 +172,13 @@ pub(super) fn refuse_untrusted(plan: &Plan, trusted: bool) -> Result<()> {
 
 /// Whether this plan is the old `rflow mapped run-window`/`resume-window`
 /// command form: only that command binds a monthly window into a plan, and
-/// it runs on the old route. It is no ordinary-run facet; the engine
+/// it runs on the PreviewStore route. It is not a plan facet; the engine
 /// refuses it everywhere else ([`lower`]).
 pub fn old_command_form(plan: &Plan) -> bool {
     plan.monthly_window.is_some()
 }
 
-/// The inverse of `Plan::specialized_route` and of every other old-route
+/// The inverse of `Plan::specialized_route` and of every other PreviewStore
 /// facet: what keeps this plan off the execution engine. Empty means the
 /// engine takes it. Both backends are engine backends, so the backend adds
 /// no facet; it is a parameter because later stages add backend facets.
@@ -191,7 +191,7 @@ pub fn legacy_facets(plan: &Plan, _postgres: bool) -> Vec<Facet> {
     // hooks are the engine's `on_success`/`on_failure` rules.
     // A monthly window is an old command form ([`old_command_form`]).
     // Keyed children are an expansion of the engine ([`lower_expansion`]).
-    // No facet is left: every ordinary plan runs on the engine.
+    // No facet is left: every plan runs on the engine.
     let _ = plan;
     Vec::new()
 }
@@ -1085,10 +1085,10 @@ pub fn open_sqlite(path: &Path, create: bool) -> Result<flow_store::v2::SqliteSt
     flow_store::v2::SqliteStore::open(path).map_err(store_error)
 }
 
-/// Whether the target holds an old route's deployment and no
+/// Whether the target holds a PreviewStore route's deployment and no
 /// execution-engine deployment. Read only. A SQLite file that neither the
-/// engine nor the old route opens (an unknown or damaged format) is not the
-/// old route's: the engine refuses it by name with `ENGINE_STORE_FORMAT`.
+/// engine nor the PreviewStore route opens (an unknown or damaged format) is not the
+/// PreviewStore route's: the engine refuses it by name with `ENGINE_STORE_FORMAT`.
 fn old_route_store(target: &Target) -> Result<bool> {
     match target {
         Target::Sqlite(path) => Ok(path.exists()
@@ -1114,8 +1114,8 @@ fn old_route_store(target: &Target) -> Result<bool> {
 }
 
 /// Whether a PostgreSQL database was provisioned (`provision-postgres`) for
-/// the old route's pinned first plain run. Its plain runs and resumes are
-/// that route's. Another old-route deployment in schema `flow_native_v1`
+/// the PreviewStore route's pinned first plain run. Its plain runs and resumes are
+/// that route's. Another PreviewStore deployment in schema `flow_native_v1`
 /// (for example approved runs) does not hold plain runs, and the engine
 /// deploys beside it in its own schema.
 const PROVISIONED: &str = "to_regclass('flow_native_v1.preprovisioned_json_v1') IS NOT NULL";
@@ -1134,7 +1134,7 @@ pub fn open_postgres(
         Err(StoreError::Format { found })
             if create && found.starts_with("no execution deployment") =>
         {
-            // A database provisioned for the old route's pinned plain run is
+            // A database provisioned for the PreviewStore route's pinned plain run is
             // not given a second, execution-engine deployment beside it.
             let provisioned: bool = endpoint
                 .connect_engine(false)?
@@ -1196,7 +1196,7 @@ pub struct Job<'a> {
 
 /// The claim lease the worker of a `run`/`resume` (or linked rerun) of
 /// `plan` requests: the plan's `budgets.exchange_ms` sets it to
-/// `PreviewBudgets::LEASE_EXCHANGES` exchanges, as on the old routes. A
+/// `PreviewBudgets::LEASE_EXCHANGES` exchanges, as on the PreviewStore routes. A
 /// lease is a worker setting, not part of any task's spec (an edited source
 /// is still another revision through its text), and a shared deployment's
 /// `rflow worker` keeps its own `--lease-ms`.
@@ -1270,13 +1270,13 @@ pub fn requested(args: &[OsString]) -> bool {
         .any(|arg| arg == "--slots" || arg == "--run" || arg == "--new-run")
 }
 
-/// Commands this module owns outright, before any old-route parsing.
+/// Commands this module owns outright, before any PreviewStore parsing.
 /// Every `run`/`resume` comes here first: a plan without legacy facets runs
 /// on the engine, and [`Outcome::Legacy`] hands any other plan back to its
-/// old route. An old command form without `--run` (`inspect`, `cancel TASK`,
+/// PreviewStore route. An old command form without `--run` (`inspect`, `cancel TASK`,
 /// `cancel-run`) comes here when its backend holds an execution deployment.
 /// A PostgreSQL session that cannot be opened fails here as it would on the
-/// old route, so the command does not connect twice.
+/// PreviewStore route, so the command does not connect twice.
 pub fn owns(args: &[OsString]) -> Result<bool> {
     let rest = args.get(1..).unwrap_or_default();
     Ok(match args.first().and_then(|arg| arg.to_str()) {
@@ -1363,10 +1363,10 @@ const HISTORY_VERBS: &[&str] = &[
     "recovery-deactivate",
 ];
 
-/// Refuse an old-route command whose store is an execution-engine
-/// deployment, before the old route reads or writes it.
+/// Refuse a PreviewStore command whose store is an execution-engine
+/// deployment, before the PreviewStore route reads or writes it.
 ///
-/// A SQLite file holds one format: any old-route command naming an engine
+/// A SQLite file holds one format: any PreviewStore command naming an engine
 /// file (`--db`, `--from-db`) is refused. A PostgreSQL database can hold the
 /// old schema beside the engine's, so only the old verbs that read prior
 /// history are refused, and only when the database holds engine runs and no
@@ -1787,7 +1787,7 @@ pub enum Outcome {
     Exit(u8),
     /// The JSON response and exit status, before it is written.
     Reply(Value, u8),
-    /// The plan has legacy facets and no engine flag: the old route runs it
+    /// The plan has legacy facets and no engine flag: the PreviewStore route runs it
     /// from these exact plan bytes and the unchanged command line.
     Legacy(Vec<u8>),
 }
@@ -1960,7 +1960,7 @@ fn parse_options(
             "--artifact-s3" => {
                 options.storage.artifact_s3 = Some(value.into_string().map_err(|_| Error::Usage)?);
             }
-            // The environment report is old-route diagnostic metadata.
+            // The environment report is PreviewStore diagnostic metadata.
             "--environment-json" => {}
             _ => return Err(Error::Usage),
         }
@@ -1968,7 +1968,7 @@ fn parse_options(
     Ok(options)
 }
 
-/// Execution flags that only an old route reads; each takes one value.
+/// Execution flags that only the PreviewStore route reads; each takes one value.
 const OLD_ROUTE_FLAGS: &[&str] = &["--expect-incarnation"];
 
 const EXECUTE_FLAGS: &[&str] = &[
@@ -2234,9 +2234,9 @@ fn execute(
         (partitions::Selection::default(), args)
     };
     let explicit = requested(&args) || !selection.is_empty() || selection.dry_run;
-    // Flags only an old route reads (`--expect-incarnation ID`, a first run
+    // Flags only the PreviewStore route reads (`--expect-incarnation ID`, a first run
     // pinned to a `provision-postgres` deployment) hand the plan back to the
-    // old route unchanged, with or without legacy facets: the engine has no
+    // PreviewStore route unchanged, with or without legacy facets: the engine has no
     // provisioned admission. With engine-only bounds they are usage errors.
     let old_route_only = args
         .iter()
@@ -2258,7 +2258,7 @@ fn execute(
     );
     let options = match parsed {
         Ok(options) => options,
-        // An old route parses its own command line (and refuses it).
+        // The PreviewStore route parses its own command line (and refuses it).
         Err(Error::Usage) if !explicit => {
             let mut raw = Vec::new();
             stdin
@@ -2299,7 +2299,7 @@ fn execute(
         window = old_command_form(plan);
         facets.is_empty() && !window
     });
-    // Partitions run only on the execution engine: an old route would
+    // Partitions run only on the execution engine: the PreviewStore route would
     // ignore the facet and run the tasks unpartitioned.
     if partitioned && !facets.is_empty() {
         return Err(Error::Engine(format!(
@@ -2317,7 +2317,7 @@ fn execute(
             .stop_after_attempts
             .is_none_or(|attempts| attempts == 1);
     // A monthly window plan is the old `rflow mapped run-window` form: the
-    // old route checks its own bindings and refuses a mismatched one.
+    // PreviewStore route checks its own bindings and refuses a mismatched one.
     if window {
         return if !explicit && old_bounds {
             Ok(Outcome::Legacy(raw))
@@ -2337,7 +2337,7 @@ fn execute(
             return Ok(Outcome::Legacy(raw));
         }
         return Err(Error::Engine(format!(
-            "ENGINE_ROUTE_UNAVAILABLE: this plan stays on an old route because of {}; \
+            "ENGINE_ROUTE_UNAVAILABLE: the execution engine does not run this plan because of {}; \
              --slots, --run, more than 2 workers and --max-attempts above 1 apply only to \
              execution-engine plans",
             facets
@@ -2353,7 +2353,7 @@ fn execute(
     // cannot use.
     refuse_untrusted(&plan, options.storage.trusted)?;
     let target = Target::from_backend(options.sqlite, postgres)?;
-    // A store an old route wrote (for example by a first run pinned to a
+    // A store the PreviewStore route wrote (for example by a first run pinned to a
     // provisioned deployment) is that route's to continue or refuse, with
     // its own rows; the engine never converts it, and nothing is opened here.
     if !explicit && old_bounds && old_route_store(&target)? {
@@ -2384,7 +2384,7 @@ fn execute(
     if slots > 0 && linked.is_none() {
         return Err(Error::Engine(
             "ENGINE_NOT_LINKED: this build does not include the execution engine's worker loop; \
-             submit with --slots 0, or run without --slots/--run on an old route"
+             submit with --slots 0, or run without --slots and --run"
                 .to_owned(),
         ));
     }

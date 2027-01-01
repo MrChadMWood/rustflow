@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -16,7 +16,7 @@ This is not a workflow success, early finalization or sibling-cancellation rule.
 Failed production remains failed even if its report succeeds. Running siblings
 retain their own native task authority and resources until observed termination.
 The workflow must not finish while selected work or cleanup remains unresolved.
-The report must satisfy ordinary DATA, current-owner, permission, resource,
+The report must satisfy DATA, current-owner, permission, resource,
 deadline and cancellation gates. A CONTROL failure cannot supply missing DATA.
 
 Python selects `trigger_rule='one_failed'`; YAML uses the same name. It requires

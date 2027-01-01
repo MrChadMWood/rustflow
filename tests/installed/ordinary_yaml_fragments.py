@@ -1,4 +1,4 @@
-"""Exercise generated ordinary YAML through an already installed stock CLI."""
+"""Exercise generated YAML through an already installed stock CLI."""
 
 import argparse
 import os

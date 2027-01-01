@@ -1,11 +1,11 @@
 # Linux local preview: native runner protocol (v1)
 
-`flow-local` is the ordinary-only companion executable used by the local Python
-preview. It is not the legacy `rflow` executable. Use the installed Python
+`flow-local` is the native companion executable of the local Python
+preview. It is not the native `rflow` executable. Use the installed Python
 preview to validate Python declarations and invoke the companion; the native
 boundary validates the submitted graph, not Python source syntax.
 
-Ordinary scalar plans run on the execution engine: many runs share one
+Scalar plans run on the execution engine: many runs share one
 deployment, the report carries `state` per task, and retries settle inside the
 run. See [Execution engine dispatch](#execution-engine-dispatch) for those
 commands and replies. The sections from Run through Inspect and report
@@ -35,7 +35,7 @@ A task named in both `after` and `inputs` is one required predecessor and
 supplies only the explicitly bound input parameters.
 Omit `retry` for no retry. When present, it must be an object with only
 `delay_ms`, an integer in `1..=60000`. It enables at most one retry for a
-classified failure, not for an ordinary failure or an ambiguous exchange.
+classified failure, not for a failure or an ambiguous exchange.
 Unknown or duplicate fields, missing predecessors, self-dependencies, and
 cycles across either edge kind are refused before opening a database connection
 or launching Python.
@@ -82,7 +82,7 @@ the DSN or driver diagnostics, and the DSN is not stored in the preview
 database or report. The Python child inherits the runner's environment
 unchanged, including the DSN when it is set; RustFlow does not filter it.
 
-The trusted interpreter runs `rflow._local_worker` as an ordinary Python
+The trusted interpreter runs `rflow._local_worker` as a Python
 process with the runner's environment unchanged, which Python honours
 (`PYTHONPATH`, other `PYTHON*` variables, the user site). The worker module
 comes from the `rflow` installed in the interpreter's site-packages; the
@@ -105,7 +105,7 @@ output, source, arguments, paths, or exceptions. The JSON report intentionally
 contains accepted scalar results; do not return secrets as results.
 
 The runner bounds both pipe directions and attempts process-group cleanup when
-the exchange ends. Unconfigured ordinary SQLite scalar and managed-object
+the exchange ends. Unconfigured SQLite scalar and managed-object
 execution renews the native lease independently of the exchange, subject to the
 retained cutoff where supported. See the [runner limits and scope](../runbooks/local-limits.md#linux-process-and-resource-controls).
 A missing, oversized, malformed, timed-out, or otherwise unusable reply is not a confirmed
@@ -148,7 +148,7 @@ resume then requires `--object-store` (not `--artifact-root`) and verifies the
 exact bucket version, length and digest of each needed input.
 
 A valid `retryable` reply schedules one durable retry if the task's policy allows
-it. Without a policy, or after the retry was used, it becomes an ordinary final
+it. Without a policy, or after the retry was used, it becomes a final
 failure. The retry runs under a fresh fenced attempt, with the same pinned
 predecessor results. The worker engine continues ready tasks but does not stay
 alive solely for a future retry:
@@ -162,7 +162,7 @@ the existing workers can claim the retry without an explicit restart.
 flow-local cancel TASK (--db PATH | --postgres)
 ```
 
-Select the existing ordinary preview database and an exact, case-sensitive
+Select the existing preview database and an exact, case-sensitive
 task name matching `[A-Za-z_][A-Za-z0-9_]{0,63}`. This command does not read
 stdin, load Python source, launch a worker, or create a database. It uses the
 existing writable SQLite store or the same PostgreSQL Unix-socket rules as run.
@@ -241,7 +241,7 @@ plan, wire and request limits and the effective `max_plan_tasks`.
 
 ## Execution engine dispatch
 
-`flow-local` sends every ordinary scalar DAG to the execution engine
+`flow-local` sends every scalar DAG to the execution engine
 (`flow-engine` over the v2 SQLite or PostgreSQL store) unless the plan has a
 facet the engine does not run yet. `flow-local plan route --json`
 reads a plan frame and writes `{"version":1,"route":"engine"|"legacy",
@@ -252,7 +252,7 @@ once named, in `stage`, the step that moved it to the engine; none remain, so `f
 empty. Keyed children are an engine expansion (store format 231, the
 `expansion` table). A monthly window plan (bound only by `rflow mapped run-window` and
 `resume-window`) is an old command form rather than a facet: `run` hands it
-to the old route, `plan route` reports `legacy` with no facet, and every
+to the PreviewStore route, `plan route` reports `legacy` with no facet, and every
 other engine command refuses it with `ENGINE_ROUTE_UNAVAILABLE`. A plan with any facet behaves exactly as before on its old,
 frozen route, which still runs one or two workers with at most one attempt per
 stop; `--slots` above 2, `--run` and `--max-attempts` above 1 refuse such a
@@ -378,7 +378,7 @@ stores its parent's run context (`run.context`) as its own, and an ordered task 
 parent's stream units. The decision rules and refusal codes are `flow-engine/ARCHITECTURE.md`
 ("Linked runs"). `restore` operates the restore of an inactive copy (`rflow restore ...`):
 deactivate the source, copy it, validate the copy and activate it under a new incarnation,
-which settles work that was in flight in the copy by the ordinary recovery rule ("Restore"
+which settles work that was in flight in the copy by the recovery rule ("Restore"
 there). A PostgreSQL restore is a dump restored into a fresh database that
 `RUSTFLOW_POSTGRES_DSN` then names. The route-based `rerun --from-db` and `recovery-*`
 commands are unchanged.
@@ -969,7 +969,7 @@ trigger request.
 The Python body, interpreter, and local environment are trusted: this is not a
 sandbox, privilege boundary, resource isolation service, or physical-stop
 guarantee for arbitrary subprocesses. Retry is only for deliberately classified
-ordinary failures whose task can safely be run again. Arbitrary-exception retry,
+failures whose task can safely be run again. Arbitrary-exception retry,
 retry after ambiguous dispatch, protected operations, general continuation,
 asset publication, workflow selection, remote workers, and non-Linux platforms
 are not supported by this entry point.

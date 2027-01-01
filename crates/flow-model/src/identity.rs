@@ -480,7 +480,7 @@ fn canonical_observed(
 /// A mismatch does not stop validation: encoder errors and limits have exactly
 /// the same priority as `canonical`. The supplied bytes need not be valid JSON;
 /// equality establishes encoding equality only, not record or native authority.
-/// Existing encoder sorting scratch and ordinary diagnostics remain allocated.
+/// Existing encoder sorting scratch and diagnostics remain allocated.
 pub fn canonical_matches(value: &Value, expected: &[u8], limits: Limits) -> Result<bool, Error> {
     limits.validate()?;
     let mut out = CanonicalComparison {

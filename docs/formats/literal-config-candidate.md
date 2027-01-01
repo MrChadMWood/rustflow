@@ -1,11 +1,11 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
 > Preserve useful behavior evidence; replace withdrawn restrictions in the owning
 > R32 implementation task. Proposed/current command support must be checked against code.
 
-# Literal CFG-1 resolver candidate — LF-T009
+# Literal CFG-1 resolver candidate
 
 `flow-core::config::resolve` is a pure, bounded literal-configuration operation.
 The public candidate command is `rflow config FILE --profile PROFILE
@@ -16,7 +16,7 @@ For a value-free operator view, add `--explain` (with or without `--json`).
 It reports each leaf's escaped path, presence, whether it is null, absent or
 present, and the winning layer; it omits values, source labels, source pointers
 and the fingerprint. With `--json` the explanation is in `data.text` rather
-than the ordinary resolution data. Without `--explain`, existing output is
+than the resolution data. Without `--explain`, existing output is
 unchanged and includes values and fingerprints: do not use it for secrets.
 Paths are caller-supplied schema metadata and are displayed, so do not put
 credentials or secret values in field names. Origins are caller assertions, not

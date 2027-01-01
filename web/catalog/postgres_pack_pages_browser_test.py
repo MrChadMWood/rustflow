@@ -55,9 +55,9 @@ def publish(journey, row_limits):
     journey.sql("postgres", f"CREATE DATABASE {DB}")
     source = root / "history_tasks.py"
     # Old-route-only fixture: PostgreSQL history export, its archive and pack
-    # pages read the old route's outbox. Every ordinary plan now runs on the
+    # pages read the PreviewStore route's outbox. Every plan now runs on the
     # execution engine (whose outbox `rflow history export-engine` exports),
-    # so the fixture uses the old command form that only the old route
+    # so the fixture uses the old command form that only the PreviewStore route
     # admits: a first run pinned to a `provision-postgres` deployment
     # (`--expect-incarnation`), which needs the artifact root and a managed
     # JSON object (`output_codec`) on one task.

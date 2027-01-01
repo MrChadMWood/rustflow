@@ -1,4 +1,4 @@
-//! Private executable-origin fixtures on the ordinary native attempt boundary.
+//! Private executable-origin fixtures on the native attempt boundary.
 use super::{
     Entry, Graph, Plan, child,
     wire::{AttemptReply, WireValue, parse_reply},

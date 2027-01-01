@@ -543,7 +543,7 @@ fn bounded_ready_sweep_revisits_newly_unblocked_work() {
     );
     assert_eq!(held_state(&mut admin), original_hold);
 
-    // An ordinary acceptance unblocks an earlier key after the sweep has
+    // An acceptance unblocks an earlier key after the sweep has
     // ended. The reopened reader starts at the head without a wake hint.
     let parent_bundle = bundle(ReturnValue::Bool(false));
     let completion = request(parent_admission, &parent_bundle);

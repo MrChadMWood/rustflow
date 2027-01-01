@@ -375,8 +375,8 @@ fn completed_once<B: Backend>(h: &mut Harness<B>) {
             .is_none()
     );
 
-    // The other order: an ordinary writer first leaves no admission, so a
-    // later once-only operation runs, and then forbids the ordinary one.
+    // The other order: a writer first leaves no admission, so a
+    // later once-only operation runs, and then forbids the one.
     let ordinary = plan_of(vec![scoped("audit", vec![asset("wh:audit", None)], false)]);
     let protected = plan_of(vec![scoped("audit", vec![asset("wh:audit", None)], true)]);
     let run = e.submit(&ordinary, &request("audit-1")).unwrap();

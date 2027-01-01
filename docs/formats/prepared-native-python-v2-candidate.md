@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -7,7 +7,7 @@
 
 # Prepared native Python /2 — Linux/CPython candidate
 
-This extends the existing explicit prepared-project route for ordinary native
+This extends the existing explicit prepared-project route for native
 dependencies. It adds no executor, scheduler, writer, ambient environment lookup
 or runtime installer. Pure prepared `/1` remains supported unchanged. Original
 RF-A06 closure and support/profile/release qualification are separate decisions.
@@ -33,7 +33,7 @@ The `/1` fields remain, with `python.platform: linux-x86_64` and a nonempty
 `extensions` list of exact `{name,path,digest}` declarations. Each extension must
 have a matching resource member/digest and ABI-derived exact filename. Names are
 unique across Python/native members; existing Python-parent/reserved-name rules
-apply. Task implementations remain ordinary declared Python functions.
+apply. Task implementations remain declared Python functions.
 
 Native and Python modules share the existing 128-member allowance. Resources
 retain the existing 128 count limit, complete retained source the hard 1 MiB cap,
@@ -51,7 +51,7 @@ controller ELF validation or proof that arbitrary native code is safe.
 
 Initial support is ELF64 little-endian x86-64 CPython dependency modules with
 4 KiB-aligned, disjoint page-rounded PT_LOAD memory ranges and the
-ordinary exported initializer. The loader verifies bounded program/section tables,
+exported initializer. The loader verifies bounded program/section tables,
 PT_LOAD mappings, PT_DYNAMIC correspondence, and runtime string/symbol references.
 DT_NEEDED is limited to platform libc/libpthread/libm/libdl/librt; RPATH/RUNPATH,
 audit/config/filter/auxiliary loading forms and bundled sibling-library lookup
@@ -62,7 +62,7 @@ Only exact declared module names use the closed finder, backed by Python's
 standard ExtensionFileLoader. All manifest/archive checks precede finder
 installation. Loader creation/initialization may execute ELF code; the existing
 BUILD/task permission boundary therefore precedes module creation, not merely
-`exec_module`. Trusted ordinary Python/native code is not contained against its
+`exec_module`. Trusted Python/native code is not contained against its
 controller; credential-result policies and diagnostic suppression remain separate.
 
 Native backing bytes are copied into CLOEXEC anonymous memfds and sealed against

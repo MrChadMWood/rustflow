@@ -2,8 +2,8 @@
 
 The existing fixture/protocol documents remain exact source inputs for earlier
 measurements. They do not retain the old mandatory campaign or machine-specific
-qualification regime. Current performance requirements come from r3.2 plan §4.6
-and worker policy §7.
+qualification regime. Current performance requirements come from the design plan
+(`docs/architecture/r3.2/REVISED-PLAN.md`) §4.6 and worker policy §7.
 
 Measure useful end-to-end work, point inspection, history/lineage queries, export
 lag and concurrent claim/complete behavior. Compare a single-worker PostgreSQL
@@ -34,7 +34,7 @@ for the local [automation and backfill journey](../docs/architecture/r3.2/REVISE
 Each treatment uses one fresh 1,000-day campaign, the same immutable source,
 and the same durability settings: native SQLite WAL with `synchronous=FULL`
 and a separate SQLite destination with a DELETE journal and `synchronous=FULL`.
-The workload has 10,000 rows on an ordinary nonempty day and 15,000 on a
+The workload has 10,000 rows on a nonempty day and 15,000 on a
 heavier day. Deterministic empty days, repeated business keys and duplicate
 updates exercise both ordered changes and destination-confirmed no-change.
 The 1,000 days are a workload target. The campaign crosses page boundaries

@@ -79,7 +79,7 @@ impl ProviderObjects {
         })
     }
 
-    /// Send exactly one upload from the frozen ordinary return. The result is
+    /// Send exactly one upload from the frozen return. The result is
     /// provisional; it grants neither input access nor native acceptance.
     pub(in crate::runner) fn upload_once(
         &self,
@@ -161,7 +161,7 @@ impl ProviderObjects {
         )
     }
 
-    /// Bind the artifact *from* the exact ordinary completion envelope. No
+    /// Bind the artifact *from* the exact completion envelope. No
     /// provider I/O here: native SQL owns replay detection and runs the exact
     /// verifier only before a fresh fenced acceptance. No upload is possible
     /// on this path; do not turn a store error into permission to repeat.

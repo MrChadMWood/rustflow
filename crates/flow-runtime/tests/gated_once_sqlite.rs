@@ -324,7 +324,7 @@ fn reservation_conflict_leaves_no_partial_guard_or_attempt() {
     );
 
     // This writer needs only the asset. If the failed reservation left a guard
-    // or exclusion for that asset, even this ordinary writer could not claim it.
+    // or exclusion for that asset, even this writer could not claim it.
     let probe = invocation("asset-probe");
     store.submit_scoped(&probe, &writes(&[asset])).unwrap();
     let admitted = store.claim(&probe.id, &worker, LEASE_MS).unwrap().unwrap();

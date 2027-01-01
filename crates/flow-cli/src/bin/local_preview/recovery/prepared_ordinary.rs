@@ -1,4 +1,4 @@
-//! Recovery evidence for one ordinary shared return. Not acceptance authority.
+//! Recovery evidence for one shared return. Not acceptance authority.
 
 #[cfg(test)]
 use flow_model::result_bundle::{ProposedOutcome, ReturnValue};

@@ -1,4 +1,4 @@
-//! AUTHOR supplement for ordinary immutable-profile reuse, not admission authority.
+//! AUTHOR supplement for immutable-profile reuse, not admission authority.
 use super::*;
 use std::time::Instant;
 

@@ -78,7 +78,7 @@ def _prepare(source, snapshot, proposal_json):
     if not matches:
         raise ValueError("Definition does not match the config plan")
 
-    # Native retains the ordinary plan revision, which covers this marker as
+    # Native retains the plan revision, which covers this marker as
     # part of the exact worker source. This is not a native Definition record.
     worker_source = f"{lowered}\n{_FOOTER}{_digest(_DOMAIN + canonical)}\n"
     _, worker_tasks = local._plan(worker_source, allow_assets=False)

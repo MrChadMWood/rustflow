@@ -3,7 +3,7 @@
 `flow_model::artifact_ref::ArtifactRef` names exact managed bytes independently of
 the SQL coordination backend. It is not a fetch grant, staging receipt, result
 record, materialization, or retention pin. Its canonical encoding is available
-for a native outcome bundle to bind. See [SQLite ordinary result acceptance](result-bundles.md)
+for a native outcome bundle to bind. See [SQLite result acceptance](result-bundles.md)
 for the local artifact-backed return path.
 
 ## Identity and verification
@@ -42,7 +42,7 @@ for the local artifact-backed return path.
 
 The independent [native local CAS](native-local-artifacts.md) provides a
 filesystem-only install and verified read path without the candidate workspace
-owner. It does not change the legacy local installer described below.
+owner. It does not change the older local installer described below.
 
 The existing local installer verifies quiescence, syncs bytes and the directory,
 and installs without replacing a different digest entry. Its successful output
@@ -66,7 +66,7 @@ checks with in-memory streams. The local SQLite bundle fixture also verifies
 atomic outcome acceptance and a fresh CAS read from the retained reference.
 The PostgreSQL [ordinary-result command](result-bundles.md) also exercises the
 trusted read boundary with a disposable MinIO transport. The installed
-PostgreSQL ordinary route has a runner-side S3 writer and exact-version reader
+PostgreSQL route has a runner-side S3 writer and exact-version reader
 ([versioned S3 store](../runbooks/postgres-preview.md#share-managed-objects-through-a-versioned-s3-bucket)):
 it uploads, reads the returned version back and verifies it before fenced
 acceptance, and records `rustflow/pg-configured-s3/v1` as the object plan's
@@ -84,7 +84,7 @@ policy (region and AWS partition), and payload cap. For this version the core
 checks service/region/partition, HTTPS URL scheme, explicit `s3v4` signing and
 one configured total attempt. It installs a fail-closed Botocore event handler
 for its three operations: the SDK's S3 region redirector can otherwise probe
-with `HeadBucket` or resend even when ordinary retries are disabled. Do not
+with `HeadBucket` or resend even when retries are disabled. Do not
 share the client, add hooks, or reuse a client with cached redirect state.
 
 Trusted provisioning must create the client for the approved regional AWS

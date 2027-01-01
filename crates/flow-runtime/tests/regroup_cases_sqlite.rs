@@ -5,7 +5,7 @@
 //! repeat permission, after a successful or empty completion, and after
 //! reopen. B2 alone, a corrected B1 version and an explicitly authorized
 //! reprocessing generation remain distinct applications. Refused candidates
-//! are also offered to the trusted ordinary worker entry point, whose body
+//! are also offered to the trusted worker entry point, whose body
 //! must not run.
 #![cfg(target_os = "linux")]
 

@@ -1,5 +1,5 @@
 //! Default-header negative fixtures. SQL only injects contradictory witnesses;
-//! every positive workspace is created by the ordinary native initializer.
+//! every positive workspace is created by the native initializer.
 use super::*;
 use std::{path::PathBuf, process::Command};
 

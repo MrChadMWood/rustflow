@@ -1,4 +1,4 @@
-//! Private one-shot operator entry in the ordinary local wheel. Existing DBs
+//! Private one-shot operator entry in the local wheel. Existing DBs
 //! and trusted configuration only; no provisioner or consumer discovery loop.
 use super::{Error, Result, write_response};
 use flow_core::capture_order::InitialBoundary;
@@ -83,7 +83,7 @@ enum Order {
     /// `prior_window` (`empty`); `first` is the next nonempty batch, in
     /// `next_window`. The condition is the scope's declared predicate over
     /// that empty poll: task success is satisfied by it, a required
-    /// materialization is not. Later units use ordinary `after` orders.
+    /// materialization is not. Later units use `after` orders.
     AfterCompletedEmpty {
         empty: Boundary,
         first: Boundary,

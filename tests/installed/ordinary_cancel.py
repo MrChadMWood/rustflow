@@ -1,4 +1,4 @@
-"""Verify source-free ordinary cancellation against an installed preview wheel."""
+"""Verify source-free cancellation against an installed preview wheel."""
 
 import argparse
 import json
@@ -136,7 +136,7 @@ OUTCOMES = {"held": "held_for_recovery"}
 def check_ack(stdout, name, disposition):
     ack = json.loads(stdout)
     if isinstance(ack, dict) and "route" not in ack:
-        # Facet plans that stay on their old route (legacy_facets) keep its
+        # Facet plans that stay on their PreviewStore route (legacy_facets) keep its
         # exact acknowledgement.
         require(
             ack == {"version": 1, "task": name, "disposition": disposition}

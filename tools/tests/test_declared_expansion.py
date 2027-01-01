@@ -609,7 +609,7 @@ def zz_work(chunk):
     def test_public_prepared_yaml_runs_the_same_native_declared_family_after_inputs_are_removed(self):
         self.construct_declared(source_only=True)
         original = self.source
-        # A small ordinary worker module fits this existing profile's 4096-byte
+        # A small worker module fits this existing profile's 4096-byte
         # SOURCE archive budget. Do not raise it to include unrelated diagnostics.
         module = '''from rflow import task, TaskContext
 @task(codec='file', max_bytes=4096)

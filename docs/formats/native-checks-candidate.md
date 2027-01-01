@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -84,7 +84,7 @@ Initialize a fresh candidate workspace with `rflow init --output-schema-checks`
 in addition to the normal candidate/profile/workspace/intent options. This
 development selection is off by default, cannot upgrade a workspace, and is
 not composable with the other development init flags in this increment.
-After an ordinary prepared task run, use `rflow asset capture` to register the
+After a prepared task run, use `rflow asset capture` to register the
 named output, then use the `check` commands above with its materialization ID.
 For example:
 

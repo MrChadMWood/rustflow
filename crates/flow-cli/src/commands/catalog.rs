@@ -295,7 +295,7 @@ pub(crate) fn export_sqlite_installed(args: &[OsString]) -> Result<Value, Error>
     export_sqlite(db, Path::new(destination), run, rest, true)
 }
 
-/// `export-sqlite` reads old-route stores only. An execution-engine database
+/// `export-sqlite` reads PreviewStore stores only. An execution-engine database
 /// holds every run in one deployment: its runs, receipts, supplied DATA
 /// inputs and their impact are published by `export-workspace`, and one
 /// consumer's exact ancestry is `rflow catalog upstream`. Nothing is written.
@@ -1287,7 +1287,7 @@ fn prepare_root(
     if !fs::symlink_metadata(destination).map_err(|_| IO)?.is_dir() {
         return Err(IO);
     }
-    // The shared lock takes an exact absolute locator. Keep accepting ordinary
+    // The shared lock takes an exact absolute locator. Keep accepting
     // relative paths, but do not accept a symlink at the destination itself.
     let destination = fs::canonicalize(destination).map_err(|_| IO)?;
     let guard = UnregisteredGuard::acquire(&destination).map_err(|_| IO)?;

@@ -1,5 +1,5 @@
 //! A classified CAS staging error on the standalone all-required batch spends
-//! the producer's pinned one-retry policy through the ordinary native retry
+//! the producer's pinned one-retry policy through the native retry
 //! lifecycle: the live attempt becomes `retry_failed` with a retained failure
 //! row, and only a later claim after the delay can take a new attempt and fence.
 //! The original write reservation spans both attempts; only success releases it.

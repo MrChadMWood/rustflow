@@ -1,4 +1,4 @@
-//! Native pins for dedicated ordinary object previews.
+//! Native pins for dedicated object previews.
 
 use super::*;
 use flow_model::{
@@ -92,7 +92,7 @@ impl PostgresTasks {
         self.object_storage
     }
 
-    /// Install a fresh ordinary strict JSON v1 graph in a dedicated local
+    /// Install a fresh strict JSON v1 graph in a dedicated local
     /// preview. Managed outputs require the trusted runner's local CAS; other
     /// tasks use inline scalars. This grants no shared provider authority.
     pub fn submit_local_json_plan(
@@ -215,7 +215,7 @@ impl PostgresTasks {
         self.inspect_preview(|tx| pins.verify_retained_with_inputs(tx, inputs))
     }
 
-    /// Install a fresh ordinary graph with immutable output codec pins. Tasks
+    /// Install a fresh graph with immutable output codec pins. Tasks
     /// absent from the map must return inline scalars; the others require an
     /// exact versioned S3 return through `complete_s3_bundle`. No
     /// retry, restore, private CAS, or linked revisions on this route.
@@ -549,7 +549,7 @@ fn validate_request(
 }
 
 /// Descriptor pins of a fresh local-CAS object graph that also carries
-/// ordinary asset tasks (which pin their own contracts).
+/// asset tasks (which pin their own contracts).
 pub(super) fn local_cas_pins(objects: &ObjectPlan) -> Result<(String, Vec<u8>), Error> {
     validate(objects.is_valid())?;
     let bytes = encode(objects, Storage::LocalCas).map_err(|_| Rejection::Invalid)?;
@@ -579,7 +579,7 @@ fn plan_digest(objects: &ObjectPlan, storage: Storage, canonical: &[u8]) -> Stri
 
 impl Storage {
     /// Routes owned by the trusted installed runner (retry, trusted codecs,
-    /// ordinary input pins), whatever holds the bytes.
+    /// input pins), whatever holds the bytes.
     fn runner_managed(self) -> bool {
         matches!(self, Self::LocalCas | Self::ConfiguredS3)
     }
@@ -700,7 +700,7 @@ impl RetainedPlan {
         self.storage == Storage::LocalCas
     }
 
-    /// The exact local-CAS pins of a fresh graph with ordinary asset tasks.
+    /// The exact local-CAS pins of a fresh graph with asset tasks.
     pub(super) fn matches_local_pins(&self, revision: &str, digest: &str, bytes: &[u8]) -> bool {
         self.storage == Storage::LocalCas
             && self.revision == revision

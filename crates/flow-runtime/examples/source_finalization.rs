@@ -1,4 +1,4 @@
-//! Bounded same-owner SOURCE finalization control; uses the ordinary native runtime.
+//! Bounded same-owner SOURCE finalization control; uses the native runtime.
 #![forbid(unsafe_code)]
 use flow_model::{Error, json, profile};
 use flow_runtime::python::PythonWorkflow;

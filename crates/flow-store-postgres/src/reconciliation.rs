@@ -22,7 +22,7 @@ impl ConsumptionReconciliationHistory for PostgresTasks {
         validate(id.is_valid())?;
         self.inspect(|tx| {
             // Start from acceptance so a missing audit cannot hide a committed
-            // reconciliation. An audit attached to ordinary acceptance is also
+            // reconciliation. An audit attached to acceptance is also
             // an invariant violation, not an absent decision.
             let Some(row) = tx.query_opt(
                 "SELECT a.commit_id FROM flow_native_v1.acceptance a
@@ -133,7 +133,7 @@ fn accept(
     let id = &fence.invocation;
     let [run, revision, task] = params(id);
     let outcome = request.confirmation.outcome_digest();
-    // The ordinary acceptance trigger also enqueues the outcome here. A
+    // The acceptance trigger also enqueues the outcome here. A
     // cross-task commit collision can still occur after the idempotency check.
     if tx.execute(
         "INSERT INTO flow_native_v1.acceptance

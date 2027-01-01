@@ -1,4 +1,4 @@
-> **Implementation reference — pre-r3.2 candidate.** This page describes the
+> **Implementation reference.** This page describes the
 > supplied earlier implementation or its exact fixtures. It is not the initial-release
 > target, an active work assignment or a release prerequisite. The
 > [adopted scope](../architecture/initial-release.md) supersedes old mandatory constraints here.
@@ -25,7 +25,7 @@ An optional request member selects where annotations become a defaults layer:
 Only `engine` or `component` is accepted. The descriptor is caller-declared schema
 origin, not registered/approved authority. Its pointer names the schema root in
 that logical source. Choosing this descriptor explicitly opts into lowering;
-without it, schema `default` remains an unsupported keyword in the legacy
+without it, schema `default` remains an unsupported keyword in the older
 four-member structural request. No source origin, operational default or default
 layer is guessed. This candidate adapter choice preserves CFG-1's six layers and
 does not amend their precedence.

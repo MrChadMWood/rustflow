@@ -104,7 +104,7 @@ lowered from the wire task's resolved `order`) and `ClaimContext.gate`, which th
 fills: `Tx::load_gate` for the order's stream leaf and for asset subjects (whole asset;
 pending while a write scope reservation covers it) and `Tx::load_asset_records` for each
 commit a task or asset subject names. The local preview admits `order` and `gate` only on
-plans it sends to the execution engine; on an old route they are refused with
+plans it sends to the execution engine; on the PreviewStore route they are refused with
 `ORDER_NOT_ADMITTED`. A task subject must be a predecessor edge of the task
 (`GATE_UNKNOWN_TASK` otherwise; malformed gates are `GATE_INVALID`); its facts come from the
 predecessor's accepted outcome. The gate is the evidence kernel's Kleene `all`/`any`/`not`
@@ -592,7 +592,7 @@ REVISED-PLAN §6.1: "Dynamic mapped children receive stable mapping identities a
 expansion manifests. A crash while publishing an expansion cannot create untracked children
 or silently duplicate admitted branches." One mechanism serves it: a
 task's accepted success may *expand* a template into child invocations of the same run.
-Children are ordinary invocations from then on; nothing else in the lifecycle is special.
+Children are invocations from then on; nothing else in the lifecycle is special.
 
 **Plan** (`PlanSpec.expand`, absent when empty so other plans keep their revision):
 template name to `ExpandSpec { over, task, inputs }`. `over` is the producer, a task of the
@@ -649,7 +649,7 @@ advances them, so a join never becomes ready in the sealing transaction; an expa
 no children is a join over nothing, ready under every rule. A failed, skipped or
 cancelled producer counts as that predecessor state.
 
-**Everything else is the ordinary lifecycle.** A child is claimed through the same
+**Everything else is the lifecycle.** A child is claimed through the same
 guards, retried by the template's policy, held or dispatched again by its loss policy,
 cancelled with its run, bounded by the run's deadline and concurrency, explained by
 `explain`, and exported by history as any invocation. Limit and task-group membership
@@ -884,7 +884,7 @@ absolute deadline as cutoffs. `activate_restored` repeats the scan in its write
 transaction and refuses on any problem (`RESTORE_REFERENCE`) or cutoff
 (`RESTORE_ABSOLUTE_CUTOFF`: a restore never renews a deadline on another clock), then
 records a fresh incarnation and settles every attempt that was running in the copy with
-`decide::decide_restore_recover`, the ordinary recovery rule with the lease treated as
+`decide::decide_restore_recover`, the recovery rule with the lease treated as
 over (its fence belongs to an earlier incarnation and can never be presented again):
 `RetrySafe` work returns to `ready` (a checkpoint task only when it has a committed
 checkpoint), everything else is `held` with a hold row. A waiting deferral is not
@@ -1370,7 +1370,7 @@ evaluator's one `match` sends it to `fill::evaluate`, a trigger to `condition`).
   at the schedule's next tick.
 - **Once.** The backfill row and the cursor commit together: a lost commit stores
   neither, a lost acknowledgement both, and a second evaluator waits on the row lock and
-  then sees the cursor. The campaign is then an ordinary backfill campaign (holds,
+  then sees the cursor. The campaign is then a backfill campaign (holds,
   once-only admission, `max-active`) with the flow's revision at that evaluation pinned.
 - **Necessity.** For a flow whose non-reported outputs use one partition domain
   (not multi; several are `Failed`), the gaps are slices, not ticks: from the cursor's

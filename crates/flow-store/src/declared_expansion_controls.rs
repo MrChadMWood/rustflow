@@ -319,7 +319,7 @@ pub(super) fn check(store: &mut Store<'_>, completion: &Value, spec: AdmissionSp
     assert!(store.workflow_expansion_seal(seal).unwrap().is_none());
 
     // Positive native neighbours first: both genuine producer acceptance and
-    // ordinary registration of this exact unchanged definition have succeeded.
+    // registration of this exact unchanged definition have succeeded.
     store
         .register_definition(&owner, &event("command", 280), &definition)
         .unwrap();

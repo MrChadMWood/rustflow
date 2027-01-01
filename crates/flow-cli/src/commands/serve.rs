@@ -147,7 +147,7 @@ pub fn execute(args: &[OsString]) -> Result<Success, Error> {
         usize::try_from(number("--max-requests")?).map_err(|_| Error("RESOURCE_LIMIT"))?;
     // The explicitly requested listener has its own finite lifetime. A native
     // query still fits the unchanged invocation and reader deadlines; otherwise
-    // the ordinary 10-second engine profile would expire during manual login.
+    // the 10-second engine profile would expire during manual login.
     if cursor_lifetime.is_zero()
         || cursor_lifetime > lifetime
         || request_timeout > Duration::from_millis(profile.limit("invocation_deadline_ms")? as u64)
@@ -476,7 +476,7 @@ impl Reader<'_> {
     }
 }
 
-/// Project only the selected page from the already proved ordinary archive.
+/// Project only the selected page from the already proved archive.
 /// Plan units link by native task path; completion receipts also bind the command.
 /// Absence alone is not a runtime state. A block needs explicit terminal evidence.
 fn task_dispositions(

@@ -517,7 +517,7 @@ pub(super) fn require_generic_delivery(
         return Err(Rejection::Conflict.into());
     }
     // An accepted intent requires a head. KEY SHARE conflicts with first
-    // registration but not ordinary evaluator progress or other deliveries.
+    // registration but not evaluator progress or other deliveries.
     tx.query_opt(
         "SELECT 1 FROM flow_native_v1.trigger_head WHERE trigger_key = $1 FOR KEY SHARE",
         &[&trigger],

@@ -335,7 +335,7 @@ fn journey(binary: &Path, installed_flow: Option<&Path>, case: Case) {
         Case::Scalar | Case::DigestOnly | Case::Stale => {
             // Trusted native test writer only. A raw catalog cut doesn't set
             // the store capture-contract guard; the private consumer still
-            // must never interpret the resulting ordinary receipt as capture.
+            // must never interpret the resulting receipt as capture.
             let mut writer = SqliteTaskStore::open(&db).unwrap();
             let worker = writer.register_worker("control").unwrap();
             let claim = writer.claim(&id, &worker, 60_000).unwrap().unwrap();

@@ -29,7 +29,7 @@ impl SqliteTaskStore {
     /// On Linux, settled stock scheduled captures retain their original
     /// receipt fences and source history. The backup does not copy the CAS.
     /// Installed configured and dedicated materialization previews do not
-    /// support restore, nor do ordinary object previews or private named graphs.
+    /// support restore, nor do object previews or private named graphs.
     pub fn restore_inactive(source: &Path, destination: &Path) -> Result<Self> {
         let mut source = Self::open(source)?;
         let snapshot = source
@@ -522,7 +522,7 @@ fn validate_history_at(
         trigger::validate_schedule_history(conn, &namespace)?;
     }
     if checkpoint_preview {
-        // The checkpoint projection already checked ordinary inputs, attempt
+        // The checkpoint projection already checked inputs, attempt
         // prefix and results; generic retry recovery does not consume deferrals.
     } else if let Some(plan) = passive_objects {
         super::preview_retry::validate_history(conn, &namespace, Some(plan))?;
