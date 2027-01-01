@@ -22,23 +22,23 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | [Flows in YAML](../guides/author/yaml.md) | Declare the tasks of a flow in a YAML file that names plain functions. | Available |
 | [Values between tasks](../guides/author/values.md) | A task's return value is stored and given to its consumers as the same Python type, with JSON, trusted pickle or your own codec, and named outputs. | Available |
 | [Order, trigger rules and joins](../guides/author/order.md) | Order tasks without passing a value, and decide whether a task runs after a predecessor failed. | [Available, with refused combinations](#refused-combinations) |
-| Resources | Open a connection or client around a task's body and close it afterwards. | Available |
-| Hooks | Run a function after a task succeeds or fails. | Available |
-| Fan out over keys | One task returns rows, and a child task runs once per key. | [Available, with refused combinations](#refused-combinations) |
-| [Run parameters](../guides/deploy/shared-deployment.md) | A task reads its run's parameters, schedule time and partition. | Available |
+| [Resources](../guides/author/resources.md) | Open a connection or client around a task's body and close it afterwards. | Available |
+| [Hooks](../guides/author/hooks.md) | Run a function after a task succeeds or fails. | Available |
+| [Fan out over keys](../guides/author/fan-out.md) | One task returns rows, and a child task runs once per key. | [Available, with refused combinations](#refused-combinations) |
+| [Run parameters](../guides/author/run-context.md) | A task reads its run's parameters, schedule time and partition. | Available |
 | [Deadlines and budgets](../guides/run/deadlines.md) | Give a task a deadline, and bound its attempts and running time. | [Available, with refused combinations](#refused-combinations) |
 
 ## Data
 
 | Feature | What it does | Status |
 | --- | --- | --- |
-| [Assets](../learn/tutorial/assets.md) | Name the data a task produces; each run records what it materialized, and a selection materializes only chosen assets. | [Available, with refused combinations](#refused-combinations) |
+| [Assets](../guides/data/assets.md) | Name the data a task produces; each run records what it materialized, and a selection materializes only chosen assets. | [Available, with refused combinations](#refused-combinations) |
 | [Asset roles and columns](../guides/data/asset-roles.md) | Declare which columns a task reads and writes, and receive a view limited to them. | Available |
-| [Asset checks](../learn/tutorial/assets.md) | Record pass or fail results about an asset, with severities that can block its consumers. | Available |
+| [Asset checks](../guides/data/checks.md) | Record pass or fail results about an asset, with severities that can block its consumers. | Available |
 | [Partitions](../guides/data/partitions.md) | Split an asset by hour, day, week, month, a fixed list or keys found at run time. | Available |
-| Sources | Capture each new version of outside data as a batch, with its schema. | Available |
+| [Sources](../guides/data/sources.md) | Capture each new version of outside data as a batch, with its schema. | Available |
 | [Consumers](../guides/data/consumers.md) | Load each new version of an asset once, in order, and record what was loaded. | Available |
-| [Ordered streams](../guides/automate/schedules.md) | Process units such as days strictly in order, one at a time. | Available |
+| [Ordered streams](../guides/data/streams.md) | Process units such as days strictly in order, one at a time. | Available |
 
 ## Run and recover
 
@@ -72,7 +72,7 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | [Shared deployment on PostgreSQL](../guides/deploy/shared-deployment.md) | Many workers on many machines share one PostgreSQL schema. | Available |
 | [Workers](../guides/deploy/shared-deployment.md) | Long-running or bounded workers, with roles, drain and a list of who is alive. | Available |
 | [Choose which worker runs a task](../guides/deploy/shared-deployment.md) | Requirements, groups, queues, pools and ownership domains decide where a task may run, and a command explains why. | Available |
-| [Artifact storage](../guides/author/values.md) | Large values go to a local directory or an S3-compatible object store. | Available |
+| [Artifact storage](../guides/deploy/storage.md) | Large values go to a local directory or an S3-compatible object store. | Available |
 | [Retention and cleanup](../guides/deploy/retention.md) | Keep runs, values and artifacts for a set time, and remove them with a maintenance job or on demand. | Available |
 | Restore a deployment | Copy a deployment from a backup, check it while inactive, and activate it as a new incarnation. | Available |
 
@@ -113,9 +113,9 @@ These work today on an earlier implementation. Each has its own commands and dat
 | --- | --- | --- | --- |
 | Mapped weekly and monthly windows | Bind and run a flow over a registered calendar window. | `rflow mapped` | [Partitions](../guides/data/partitions.md) |
 | Approved runs on a provisioned PostgreSQL database | Submit a run, approve it and let workers take only approved runs. | `provision_postgres`, `submit_run`, `approve_run`, `revoke_run`, `approved_runs`, `work_approved_runs` | [Shared deployment on PostgreSQL](../guides/deploy/shared-deployment.md) |
-| Capture workspaces | Capture outside data into a workspace prepared by its owner, and deliver it in order. | `rflow capture` | Sources |
+| Capture workspaces | Capture outside data into a workspace prepared by its owner, and deliver it in order. | `rflow capture` | [Sources](../guides/data/sources.md) |
 | Observation workspaces | Record lineage events from other tools in a workspace of its own. | `rflow observation` | OpenLineage |
-| Approved SQLite text check | Run one approved check against a SQLite table. | `rflow check` | [Asset checks](../learn/tutorial/assets.md) |
+| Approved SQLite text check | Run one approved check against a SQLite table. | `rflow check` | [Asset checks](../guides/data/checks.md) |
 | Schedules, sensors and backfills on one database file | The forms of schedules, sensors and backfill campaigns that are registered on a single database, outside a project. |  | [Projects, plan and apply](../guides/automate/projects.md) |
 | History, catalog and recovery of earlier databases | The history, catalog, materialization and recovery commands that read databases written by the earlier implementation. |  | [Inspect runs and tasks](../learn/tutorial/observe.md) |
 

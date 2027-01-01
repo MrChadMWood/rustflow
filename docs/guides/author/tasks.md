@@ -9,242 +9,177 @@
 
 <!-- end generated: status tasks -->
 
-A RustFlow workflow is a Python file whose functions are marked as tasks with
-`@task`. This guide shows how to connect tasks, pass values and Python objects
-between them, and read what happened in each attempt.
+A flow is a Python file whose functions are marked with `@task`. This guide
+shows how to connect tasks through their inputs, run the file from the
+command line or from Python, and read what each attempt did.
 
-If you have not run a workflow yet, start with the
-[first workflow tutorial](../../learn/tutorial/first-flow.md).
+You need RustFlow installed ([Install](../../learn/install.md)) and an empty
+directory. If you have not run a flow yet, start with the
+[tutorial](../../learn/tutorial/first-flow.md).
 
-## Declare tasks and their inputs
+## Example
 
-```python
-from rflow.local import task
+Save this as `orders.py`:
 
-
-@task
-def extract():
-    return 21
-
-
-@task(inputs={"value": "extract"})
-def double(value):
-    return value * 2
+```python title="orders.py"
+--8<-- "examples/guides/tasks/orders.py"
 ```
 
-In `inputs`, each key is a parameter of the function and each value names the
-task that supplies it. A task runs after the tasks it takes inputs from. Use
-`after=["task"]` to wait for a task without taking its result; see
-[Control task order](order.md).
-
-The file may contain imports, constants, helper functions, classes and tasks.
-Tasks are synchronous functions. Run only code you trust: RustFlow is not a
-sandbox.
-
-Tasks can pass most Python values: numbers, strings, bytes, containers,
-dates and times, dataclasses, NumPy arrays and more. See
-[Pass values and store them](values.md).
-
-## Bind inputs by name
-
-You can name a task without quotes, and let RustFlow match parameters to tasks
-with the same name:
-
-```python
-from rflow.local import task
-
-infer_inputs = True
-
-
-@task
-def produce():
-    return 41
-
-
-@task
-def offset():
-    return 1
-
-
-@task(inputs={"value": produce})
-def consume(value, offset, scaling=1):
-    return (value + offset) * scaling
-```
-
-Here `value` is bound explicitly and `offset` is matched by name. A parameter
-with a default, such as `scaling=1`, keeps its default. Inference is off unless
-the module sets `infer_inputs = True`; a task can override it with
-`@task(infer_inputs=False)`. `rflow plan` shows the resolved bindings.
-
-## Run from the command line or from Python
+Run it:
 
 ```sh
-rflow run dag.py --db run.sqlite
-rflow inspect --db run.sqlite
+rflow run orders.py --db orders.sqlite
 ```
 
-```python
-from rflow.local import inspect, run
-
-report = run("dag.py", db="sdk.sqlite", workers=1)
-retained = inspect(db="sdk.sqlite")
+```json title="Output"
+{
+  "run": "run-…-1",
+  "state": "succeeded",
+  "tasks": {
+    "fee": {"state": "succeeded", "value": 50},
+    "read_orders": {"state": "succeeded", "value": [{"cents": 1250, "id": 1}, {"cents": 400, "id": 2}]},
+    "total": {"state": "succeeded", "value": "16.00 EUR"}
+  }
+}
 ```
 
-A workflow file can also run itself. Import `run` (or `resume`, `inspect` or
-another function of `rflow.local`) next to `task`, call it under
-`if __name__ == "__main__":`, and start the file with `python dag.py`:
-
-```python
-from rflow.local import run, task
-
-
-@task
-def extract():
-    return 21
-
-
-if __name__ == "__main__":
-    print(run(__file__, db="run.sqlite")["tasks"]["extract"]["value"])
-```
-
-RustFlow plans the file without running that block, and each worker imports
-the file under its own module name, never as `__main__`, so the block runs
-only in your process. A call to `run` outside the block is refused with
-`ENTRY_POINT_UNGUARDED`, because every worker that imports the file would run
-it again. `__file__` finds the file from any directory; a relative `db` and
-the files your tasks open are relative to the current directory.
-
-A database can hold many runs. `rflow run` continues the one unfinished run
-of the same source if there is one and otherwise starts a new run (see
-[Run from a scheduler](#run-from-a-scheduler)); `rflow run --new-run` always
-starts one. Once the database holds several runs, name one with
-`--run-id NAME` on `inspect`, `resume` and `cancel`;
-`rflow runs list --db run.sqlite` lists them. The report names the
-`run` and its `state`, and has a `tasks` object keyed by task name. Each task
-has a `state` (`waiting`, `ready`, `running`, `retry_wait`, `succeeded`,
-`failed`, `upstream_failed`, `cancelled` or `held`) and, once accepted, a
+`rflow run` exits `0` when every task succeeded. The report names the
+`run`, its `state`, and each task with its `state` and, once accepted, its
 `value`.
 
-`rflow run` exits `0` when every task succeeded, `1` when a task did not, and
-`2` when the command is refused. If a task raises an exception, it fails, its
-dependents are `upstream_failed` and unrelated tasks still run. A failure does
-not undo anything the task already did.
+## Bind an input to the task that supplies it
+
+In `inputs`, each key is a parameter of the function and each value names
+the task that supplies it, as a string (`"read_orders"`) or the task itself
+(`read_orders`). A task runs after the tasks it takes inputs from. To wait
+for a task without taking its value, use `after=["task"]`; see
+[Control task order](order.md).
+
+Tasks are synchronous functions. The file may also hold imports, constants,
+helpers and classes. RustFlow runs the code you give it and is not a
+sandbox: run only code you trust.
+
+## Let parameters find their tasks by name
+
+With `infer_inputs = True` at the top of the module, a parameter with no
+binding and no default takes the task of the same name: `fee` above comes
+from the task `fee`. A parameter with a default, such as `currency="EUR"`,
+keeps its default. A task can opt out with `@task(infer_inputs=False)`.
+`rflow list` shows every binding without running anything:
+
+```sh
+rflow list orders.py
+```
+
+```text title="Output"
+DAG: 3 tasks
+  fee
+  read_orders
+  total: fee <- fee.result; orders <- read_orders.result
+```
+
+## Run the file with Python
+
+A flow file can run itself. Call `run` (or `resume`, `inspect`, or another
+function of `rflow.local`) under `if __name__ == "__main__":` and start the
+file with `python`:
+
+```sh
+python orders.py
+```
+
+```text title="Output"
+16.00 EUR
+```
+
+Each worker imports the file under its own module name, never as
+`__main__`, so the block runs only in your process. `__file__` finds the
+file from any directory; a relative `db` and the files your tasks open are
+relative to the current directory.
+
+## Start another run
+
+A database holds many runs. `rflow run` and `run()` continue the one
+unfinished run of the same source if there is one, and otherwise start a
+new run, as `python orders.py` just did. `--run-id` names a run: running the
+same name again continues it, or reports it with nothing to do once it has
+finished:
+
+```sh
+rflow run orders.py --db orders.sqlite --run-id second > /dev/null
+rflow runs list --db orders.sqlite
+```
+
+```json title="Output"
+{"runs": [
+  {"run": "run-…-1", "state": "succeeded", "task_count": 3},
+  {"run": "run-…-2", "state": "succeeded", "task_count": 3},
+  {"run": "second", "state": "succeeded", "task_count": 3}
+], "next": null}
+```
+
+With several runs in the database, name one with `--run-id` on `inspect`,
+`resume` and `cancel`. `--new-run` starts a new run even while one is
+unfinished.
 
 ## Run from a scheduler
 
-A scheduled job (cron, a CI schedule, a cloud scheduler starting a batch
-job) can repeat one `rflow run` command; it needs no record of what the
-previous job did. For schedules that RustFlow evaluates itself, declare them
-in a [project](../automate/projects.md) (`schedules:`, see the
-[project file](../../reference/project-file.md)) and run them with
-`rflow run --target T` or a long-running `rflow worker`; see
-[The single scheduled-job command](../deploy/shared-deployment.md#the-single-scheduled-job-command).
-For one file on a local database:
-
-```text
-*/30 * * * *  cd /srv/orders && rflow run orders.py --db orders.sqlite
-```
-
-`python orders.py`, where the file calls `run(__file__, ...)`, behaves the
-same way. Each time, the command looks at the runs of this exact source in
-the database:
+Because of that rule, cron or any other scheduler can repeat one command,
+such as `rflow run orders.py --db orders.sqlite`, with no record of what the
+previous job did:
 
 | Runs of this source | What `rflow run` does | Exit |
 | --- | --- | --- |
-| None, or all finished (succeeded, failed or cancelled) | Starts a new run and runs it | `0` if every task succeeded, otherwise `1` |
-| One unfinished | Continues it: tasks that succeeded do not run again, ready tasks run, held tasks stay held | `0` if the run is now succeeded, otherwise `1` |
-| Several unfinished | Refuses with `ENGINE_RUNS_UNFINISHED`, names them, writes nothing | `2` |
+| none, or all finished | starts a new run and runs it | `0` if every task succeeded, otherwise `1` |
+| one unfinished | continues it: succeeded tasks do not run again, held tasks stay held | `0` if the run is now succeeded, otherwise `1` |
+| several unfinished | refuses with `ENGINE_RUNS_UNFINISHED` and writes nothing | `2` |
 
-A run is unfinished while it has work left that a runner could move or that
-waits on you: waiting, ready, running, deferred, retrying or
-[held](../run/held-task.md) tasks. A run you cancelled, and a run whose failures have
-settled, are finished. When the command continues a run, or a continued run
-has nothing a runner can move (for example only a held task), it says so in
-one line on standard error, such as
-`rflow: continued unfinished run run-9afdd3a9cfe0504b-1 (now succeeded)`.
-The report on standard output is the run report that `rflow inspect` prints.
-
-- **A held task keeps the run unfinished.** Every scheduled job then continues
-  that run, reports it as `blocked` and exits `1`; it does not start a new run
-  around the hold. [Resolve the held task](../run/held-task.md) to move on.
-- **Overlapping jobs are safe.** Two jobs that start at once choose the same
-  run: one admits it and the other joins it, and each task attempt is claimed
-  by one worker only.
-- **A changed source starts a new run.** A run keeps the exact source it was
-  admitted with, so after a deployment of new code the next job starts a run of
-  the new code. An unfinished run of the old code stays as it is; continue it
-  with the old source and `--run-id`, or cancel it with
-  `rflow cancel --run --run-id RUN`.
-- **Several unfinished runs need a decision.** They arise only from
-  `--new-run` or from runs named with `--run-id`. Continue one with
-  `--run-id RUN` and cancel the others.
-- **One run per period.** To run at most once per period, name the run
-  after it, for example `rflow run orders.py --db orders.sqlite --run-id
-  "orders-$(date +%F)"`. Repeating the command in the same period continues
-  that run, or reports it with nothing to do once it has finished.
-
-On PostgreSQL, use `--postgres` in place of `--db orders.sqlite`; jobs on
-different machines share the deployment in the same way. A project's
-[`schedules:` section](../automate/schedules.md) runs flows on a calendar without an
-outside scheduler.
-
-## Pass a Python object between tasks
-
-The consumer receives the decoded value; the task code does not serialize
-anything:
-
-```python
-from rflow.local import task
-
-
-@task
-def produce():
-    return {"rows": ["ready", 1.25, False, None], "at": (2026, 12)}
-
-
-@task(inputs={"batch": "produce"})
-def count(batch):
-    assert batch["rows"][2] is False and batch["at"] == (2026, 12)
-    return len(batch["rows"])
-```
-
-A value larger than 16 KiB needs an artifact store. Name a private directory
-with `--artifact-root`, using an absolute path, and the same directory on
-every later command for the run:
-
-```sh
-mkdir -m 700 values
-rflow run objects.py --db objects.sqlite --artifact-root "$PWD/values"
-rflow inspect --db objects.sqlite
-```
-
-[Pass values and store them](values.md) covers codecs, several
-outputs per task, S3 stores and what `rflow inspect` shows.
+Two jobs that start at once choose the same run, and each attempt is
+claimed by one worker. A changed source starts a run of the new code. To run
+at most once per period, name the run after it:
+`--run-id "orders-$(date +%F)"`. For schedules that RustFlow keeps itself,
+see [Set up a first project target](../deploy/scheduled-command.md).
 
 ## Read each attempt
 
-`rflow inspect --attempts` lists every attempt with its timings:
+`rflow inspect --attempts` lists every attempt of every task, with the
+worker, the times it started and ended in milliseconds since the Unix
+epoch, CPU time and peak memory:
 
 ```sh
-rflow inspect --attempts --db run.sqlite
+rflow inspect --attempts --db orders.sqlite --run-id second
 ```
 
-The report lists each task with its attempts. Each attempt has its `epoch`
-(1 for the first attempt), `state`, worker, and the times it started and
-ended, in milliseconds since the Unix epoch. `report` holds what the worker
-measured: when the body started and finished, CPU time, peak memory and, for a
-failed attempt, `failure_message`. With several runs in the database, add
-`--run-id NAME`.
+```json title="Output"
+{"invocations": [
+  {"task": "fee", "state": "succeeded", "attempts": [
+    {"epoch": 1, "state": "succeeded", "worker": "…", "started_at_ms": "…", "ended_at_ms": "…",
+     "report": {"cpu_ms": "…", "peak_rss_bytes": "…", "failure_message": null}}]},
+  "…"
+]}
+```
 
-A failure message is `Type: message`, at most 1,024 bytes, with no traceback.
-RustFlow replaces things that look like secrets, such as passwords, tokens and
-`Bearer` values, with `[REDACTED]`. This is a safeguard, not a guarantee, so
-keep secrets out of exception messages.
+`epoch` is 1 for the first attempt; `report` holds what the worker
+measured, and `failure_message` for a failed attempt.
 
-## Next steps
+## What can go wrong
 
-- [Retry failed tasks](../run/retry.md) that raise `RetryTask`.
-- [Resume a run](../run/resume.md) that stopped partway.
-- [Author the same workflow in YAML](yaml.md).
-- The [Python SDK reference](../../reference/sdk/index.md) lists every
-  function and option.
+| What you see | Cause | What to do |
+| --- | --- | --- |
+| A task `failed`, its dependents `upstream_failed`, exit `1` | the task raised an exception | read `failure_message` in `rflow inspect`, fix the code, then [resume](../run/resume.md) or [retry](../run/retry.md) |
+| `ENTRY_POINT_UNGUARDED`, exit `2` | the file calls `run` outside `if __name__ == "__main__":` | move the call under the guard |
+| `ENGINE_RUNS_UNFINISHED`, exit `2` | several unfinished runs of the same source | name one with `--run-id`; cancel the others |
+| `ENGINE_RUN_REQUIRED`, exit `2` | `inspect` of a database with several runs | add `--run-id` |
+
+A failure message is `Type: message`, at most 1,024 bytes, with no
+traceback. RustFlow replaces things that look like secrets, such as
+passwords, tokens and `Bearer` values, with `[REDACTED]`. This is a
+safeguard, not a guarantee: keep secrets out of exception messages.
+
+## Related
+
+- [Pass values and choose a codec](values.md): what a task can return.
+- [Author a DAG in YAML](yaml.md): the same flow without decorators.
+- [`rflow run`](../../reference/cli/run.md) and the
+  [`task` reference](../../reference/sdk/tasks.md#task).
+- [How a run executes](../../concepts/execution.md).

@@ -90,20 +90,9 @@ rflow run follow_up.py --db follow-up.sqlite
 To run a cleanup task after every parent has finished, whether it succeeded or
 failed, use `trigger_rule="all_done"`.
 
-## Open a resource for a task
+## Related
 
-Use `@resource` on a function that returns a context manager, and bind it to
-a task with `resources`:
-
-```python title="resource.py"
---8<-- "examples/guides/control-dag/resource.py"
-```
-
-```sh
-rflow run resource.py --db resource.sqlite
-```
-
-`count_rows` returns `2`.
-
-The worker opens the resource before the task runs and closes it afterwards,
-even if the task raises. Keep credentials out of source code and results.
+- [Run something after success or failure](hooks.md): hooks in detail.
+- [Open a resource around a task](resources.md).
+- [`rflow list`](../../reference/cli/list.md) and [`rflow plan`](../../reference/cli/plan.md).
+- [How a run executes](../../concepts/execution.md).

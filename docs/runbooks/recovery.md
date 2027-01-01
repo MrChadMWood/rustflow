@@ -504,7 +504,7 @@ output whose stored object is missing or damaged (a value that value retention
 expired is not one: it stays expired on the copy, counted in `expired`, with
 its record and policy generation, and removed runs keep their tombstones), and the same
 `artifact-restore --slot` command, given the copy's `--db`, puts one back
-([Task values and storage](../guides/author/values.md#store-large-values)).
+([Task values and storage](../guides/deploy/storage.md)).
 
 Recovery does not import the source or decode the objects. `rflow inspect`
 reports the retained pair with both authoring files and the CAS offline.

@@ -2,185 +2,135 @@
 <!-- generated: status yaml -->
 <!-- end generated: status yaml -->
 
-You can declare the tasks and their dependencies in a YAML file and keep the
-code in plain Python functions with no RustFlow decorators. YAML and Python
-workflows run on the same engine and use the same `rflow` commands, with
-`--yaml` added.
+You can declare tasks and their dependencies in a YAML *manifest* and keep
+the code in plain Python functions with no RustFlow imports. This suits a
+flow that a tool generates, or a team that reviews the structure apart from
+the code. YAML and Python flows run on the same engine with the same
+commands, with `--yaml` added.
 
-For a guided example that also records assets, follow the
-[YAML asset pipeline tutorial](../../learn/examples/yaml-assets.md).
+You need an empty directory. For a larger example that records assets,
+see [Build an asset pipeline in YAML](../../learn/examples/yaml-assets.md).
 
-## Write the two files
+## Example
 
-Create `tasks.py` with plain functions:
+Plain functions in `tasks.py`:
 
-```python
-def read_flag():
-    return False
-
-
-def summarize(flag):
-    assert flag is False
-    return 42
+```python title="tasks.py"
+--8<-- "examples/guides/yaml/tasks.py"
 ```
 
-Create `dag.yaml`:
+The structure in `dag.yaml`:
 
-```yaml
-schema_version: 1
-dag_id: example
-producers:
-  read_flag:
-    callable: tasks.read_flag
-  summarize:
-    callable: tasks.summarize
-    inputs:
-      flag: {task: read_flag, output: result}
+```yaml title="dag.yaml"
+--8<-- "examples/guides/yaml/dag.yaml"
 ```
 
-Each entry under `producers` is a task. `callable` names a function in the
-implementation file. `inputs` maps a parameter of that function to the task
-that supplies its value.
-
-## Check, run and inspect
+Each entry under `producers` is a task. `callable` names a function of the
+implementation file, and `inputs` maps a parameter of that function to the
+task that supplies it. `rflow list` checks both files without importing
+`tasks.py`:
 
 ```sh
 rflow list tasks.py --yaml dag.yaml
-rflow plan tasks.py --yaml dag.yaml --json
-rflow run tasks.py --yaml dag.yaml --db run.sqlite
-rflow inspect --db run.sqlite
 ```
 
-`rflow list` and `rflow plan` check both files without importing `tasks.py` or
-running anything. `rflow run` runs trusted Python: it is not a sandbox.
-`rflow inspect` needs neither file.
-
-From Python, pass `yaml="dag.yaml"`, for example
-`rflow.local.run("tasks.py", yaml="dag.yaml", db="run.sqlite")` or
-`rflow.local.list_tasks("tasks.py", yaml="dag.yaml")`.
-
-## Order tasks without passing a value
-
-Use `after` when one task must wait for another but does not need its result:
-
-```yaml
-  summarize:
-    callable: tasks.summarize
-    after: [read_flag]
+```text title="Output"
+DAG: 3 tasks
+  publish: after total
+  read_orders
+  total: orders <- read_orders.result
 ```
 
-Both `inputs` and `after` wait for the parent to succeed. See
-[Control task order](order.md) for follow-up tasks that run after a
-success or a failure.
-
-## Resume after the runner stops
-
-Use both exact original files to continue the same run:
+Run it:
 
 ```sh
+rflow run tasks.py --yaml dag.yaml --db run.sqlite
+```
+
+```json title="Output"
+{"state": "succeeded", "tasks": {
+  "read_orders": {"state": "succeeded", "value": [{"cents": 1250, "id": 1}, {"cents": 400, "id": 2}]},
+  "total": {"state": "succeeded", "value": 1650},
+  "publish": {"state": "succeeded", "value": null}}}
+```
+
+From Python, pass `yaml="dag.yaml"`:
+`rflow.local.run("tasks.py", yaml="dag.yaml", db="run.sqlite")`.
+
+## What a producer can declare
+
+A producer takes the options `@task` takes, under the same names: see
+[Pass values](values.md) for `inputs` and `outputs`,
+[Control task order](order.md) for `after`,
+[Run something after success or failure](hooks.md) for `trigger_rule`,
+[Retry failed tasks](../run/retry.md) for `retry`,
+[Declare assets](../data/assets.md) for `assets` and `checks`, and
+[Process days in order](../data/streams.md) for `order` and `gate`. Quote
+the retry key `"on"`, which YAML otherwise reads as a boolean. The
+[YAML DAG reference](../../reference/yaml-dag.md) lists every field, its
+values and its limits.
+
+## Bind inputs by name
+
+Add `infer_inputs: true` at the top level to let a required parameter with
+no `inputs` entry take the task of the same name, in any order of
+declaration. A producer can set `infer_inputs: false` to opt out. Explicit
+bindings win; a named output is never chosen for you. `rflow plan tasks.py
+--yaml dag.yaml --json` shows the resolved bindings.
+
+## Resume with the same files
+
+A run is pinned to the bytes of both files. Resume it with the exact
+originals: even a comment added to `dag.yaml` makes another plan, which
+`rflow resume` refuses:
+
+```sh
+echo "# reviewed" >> dag.yaml
 rflow resume tasks.py --yaml dag.yaml --db run.sqlite
 ```
 
-The run is pinned to the bytes of both files, so even a comment change in
-`dag.yaml` is refused. Tasks that already succeeded do not run again. See
+```text title="Standard error, exit status 2"
+rflow: ENGINE_RESUME_MISMATCH: no run of this deployment retains this plan revision; resume a run with its exact plan, or submit a new run
+```
+
+`rflow run` with the changed file starts a new run of the new plan. See
 [Resume a run](../run/resume.md).
-
-## Pass a JSON value between tasks
-
-Declare `output_codec: json` on a task that returns a JSON value, such as a
-dictionary or a list:
-
-```yaml
-  load:
-    callable: tasks.load
-    output_codec: json
-  count:
-    callable: tasks.count
-    inputs:
-      payload: {task: load, output: result}
-```
-
-`count(payload)` receives the decoded value. Values passed this way are stored
-as files in a private directory that you name with `--artifact-root`:
-
-```sh
-mkdir -m 700 cas
-rflow run tasks.py --yaml dag.yaml --db run.sqlite --artifact-root "$PWD/cas"
-```
-
-Use the same directory again on `rflow resume`. The default size limit is
-16 MiB per value; set another limit with
-`output_codec: {id: json, version: 1, max_bytes: 65536}`.
-
-## Retry a task
-
-Add a `retry` policy under a task whose code is safe to repeat:
-
-```yaml
-  summarize:
-    callable: tasks.summarize
-    inputs:
-      flag: {task: read_flag, output: result}
-    retry: {delay_ms: 250}
-```
-
-The function raises `rflow.local.RetryTask` to ask for the retry. See
-[Retry failed tasks](../run/retry.md) for how the run waits for the retry.
 
 ## Split a large manifest into fragments
 
-A generator can write the tasks as a `fragments` list. Each item holds its own
-`producers` map, and tasks can depend on tasks in other fragments:
+A generator can write the tasks as a `fragments` list. Each item holds its
+own `producers` map, and tasks can depend on tasks in other fragments:
 
 ```yaml
 schema_version: 1
-dag_id: example
+dag_id: orders
 fragments:
   - producers:
-      read_flag: {callable: tasks.read_flag}
+      read_orders: {callable: tasks.read_orders}
   - producers:
-      summarize:
-        callable: tasks.summarize
+      total:
+        callable: tasks.total
         inputs:
-          flag: {task: read_flag, output: result}
+          orders: {task: read_orders, output: result}
 ```
 
-Each task name may be declared only once; a repeat is reported as
-`YAML_DUPLICATE_KEY` with both locations. A file can hold up to 64 fragments.
+Each task name is declared once, across all the fragments.
 
-## Declare asset roles
+## What can go wrong
 
-A manifest can declare the column roles of an asset in a top-level `assets:`
-map and give a task parameter a view of them with `bind:`. See
-[Declare asset roles](../data/asset-roles.md).
+| What you see | Cause | What to do |
+| --- | --- | --- |
+| `YAML_DUPLICATE_KEY`, exit `2` | a task name is declared twice, in one fragment or in two | rename one; the message gives both locations |
+| `ENGINE_RESUME_MISMATCH`, exit `2` | `resume` with a changed manifest or source | resume with the original files, or start a new run |
+| `YAML_INVALID_INPUT_PORT`, exit `2` | an `inputs` entry mixes `asset` with `task` or `output` | use one form per entry |
 
-## Order a task by its previous run
+The [diagnostics reference](../../reference/diagnostics.md) lists every
+code.
 
-A producer's `order:` and `gate:` take the values `@task(order=...,
-gate=...)` takes, and an asset in `assets:` may carry `order:` for every
-producer of it:
+## Related
 
-```yaml
-assets:
-  sales:daily:
-    order: {otherwise: skip}
-producers:
-  load:
-    callable: tasks.load
-    assets: [sales:daily]
-  publish:
-    callable: tasks.publish
-    gate: {task: load, is: checked}
-```
-
-`rflow plan` and `rflow project show` print the resolved values (see
-[Ordered tasks and gates](../../reference/project-file.md#ordered-tasks-and-gates)).
-An ordered producer runs from a schedule or a backfill, each run after the
-previous position of its stream.
-
-## Reference
-
-- [`rflow run`](../../reference/cli/run.md) and the other commands accept
-  `--yaml` where they support it.
-- The [diagnostics reference](../../reference/diagnostics.md) lists the YAML
-  combinations that are refused today.
+- [Write Python tasks](tasks.md): the same flow with decorators.
+- The [YAML DAG reference](../../reference/yaml-dag.md): every field and limit.
+- [`rflow list`](../../reference/cli/list.md), [`rflow plan`](../../reference/cli/plan.md)
+  and [`rflow run`](../../reference/cli/run.md).
+- [How a run executes](../../concepts/execution.md).
