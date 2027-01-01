@@ -16,8 +16,7 @@
 # reaches the TLS port through a relay at another address.
 set -euo pipefail
 umask 077
-mkdir -p /tmp/opencode
-work=$(mktemp -d /tmp/opencode/rf-shared.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/rf-shared.XXXXXX")
 name=${work##*/}
 cleanup() {
     docker rm -f "$name" >/dev/null 2>&1 || true

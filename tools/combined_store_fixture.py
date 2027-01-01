@@ -277,7 +277,7 @@ def run(repo, case, source):
         identity[tag] = image
         print(f"stock image {tag}: {image}", flush=True)
 
-    root = Path(tempfile.mkdtemp(prefix="rf-combined-", dir="/tmp/opencode"))
+    root = Path(tempfile.mkdtemp(prefix="rf-combined-"))
     print(f"private allocation: {root} (retain for evidence and cleanup checks)", flush=True)
     env = run_env(root)
     build, runner = execution_args(case)

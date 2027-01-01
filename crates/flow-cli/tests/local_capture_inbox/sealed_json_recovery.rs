@@ -45,14 +45,7 @@ struct Lost {
 fn lost_append_inbox_delivery_recovers_to_a_resolvable_hold() {
     let engine = Path::new(env!("CARGO_BIN_EXE_flow-local"));
     let operator = Path::new(env!("CARGO_BIN_EXE_rflow"));
-    let parent = Path::new("/tmp/opencode");
-    let parent = if parent.is_dir() {
-        parent.to_owned()
-    } else {
-        std::env::temp_dir()
-    }
-    .canonicalize()
-    .unwrap();
+    let parent = std::env::temp_dir().canonicalize().unwrap();
     let root = Scratch(parent.join(format!("rf-append-recover-{}", std::process::id())));
     fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
     let workspace = root.0.join("capture");

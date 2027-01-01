@@ -179,9 +179,8 @@ def collect(wheel, manifest, parent, postgres):
     require(sys.platform == "linux" and platform.machine() == "x86_64"
             and sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 14),
             "use Linux x86-64 and stock CPython 3.14 with venv")
-    require(parent.is_relative_to("/tmp/opencode") and parent != Path("/tmp/opencode")
-            and not parent.is_relative_to(ROOT) and not wheel.is_relative_to(ROOT),
-            "use a private scratch directory under /tmp/opencode and a wheel outside the checkout")
+    require(not parent.is_relative_to(ROOT) and not wheel.is_relative_to(ROOT),
+            "use a private scratch directory and a wheel outside the checkout")
     info = parent.stat()
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and (info.st_mode & 0o077) == 0,
             "scratch parent must be a private directory owned by the current user")
@@ -271,7 +270,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--wheel", required=True, type=Path)
     parser.add_argument("--manifest", required=True, type=Path, help="qualified SHA256SUMS")
-    parser.add_argument("--temp-parent", required=True, type=Path, help="private scratch under /tmp/opencode")
+    parser.add_argument("--temp-parent", required=True, type=Path, help="private scratch directory outside the checkout")
     parser.add_argument("--postgres", action="store_true", help="also start a private cached PostgreSQL fixture")
     args = parser.parse_args()
     try:

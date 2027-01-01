@@ -644,7 +644,7 @@ def main():
     if wheel.suffix != ".whl" or not wheel.is_file() or wheel.is_relative_to(ROOT):
         parser.error("provide an existing wheel outside this checkout")
     try:
-        with tempfile.TemporaryDirectory(prefix="rf-ctl-", dir="/tmp/opencode") as temp:
+        with tempfile.TemporaryDirectory(prefix="rf-ctl-") as temp:
             journey(Path(temp).resolve(), wheel)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL installed shared deployment control: {error}", file=sys.stderr)

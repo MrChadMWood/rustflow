@@ -18,7 +18,7 @@ reusable fixture login, or need for an existing database or bucket.
 Build offline in private scratch, then run the single live test executable:
 
 ```sh
-scratch=$(mktemp -d /tmp/opencode/ordered-s3-build.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ordered-s3-build.XXXXXX")
 export CARGO_TARGET_DIR="$scratch/target" CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0
 cargo test --offline --locked -j1 -p flow-store-postgres \

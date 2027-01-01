@@ -11,7 +11,7 @@ gid=$(id -g)
 test "$uid" != 0
 : "${INSTALLED_FLOW:?set INSTALLED_FLOW to the absolute wheel-installed flow}"
 [[ $INSTALLED_FLOW = /* && -x $INSTALLED_FLOW ]]
-work=$(mktemp -d /tmp/opencode/r32-static-pg-fixture.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/static-pg-fixture.XXXXXX")
 echo "Fixture evidence: $work"
 exec > >(tee "$work/result.log") 2>&1
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"

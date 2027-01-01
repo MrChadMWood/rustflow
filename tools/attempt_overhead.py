@@ -29,7 +29,7 @@ measures three things:
 container (tmpfs data, socket only, started and removed by container id).
 The JSON report goes to stdout; a Markdown breakdown table to ``--table``.
 
-    python3.14 -B tools/attempt_overhead.py WHEEL --scratch /tmp/opencode/overhead \\
+    python3.14 -B tools/attempt_overhead.py WHEEL --scratch "${TMPDIR:-/tmp}/overhead" \\
         --postgres --table overhead.md > overhead.json
 """
 

@@ -7,7 +7,7 @@ umask 077
 uid=$(id -u)
 gid=$(id -g)
 test "$uid" != 0
-work=$(mktemp -d /tmp/opencode/r32-pg-history.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/pg-history.XXXXXX")
 echo "Fixture evidence: $work"
 mkdir -m700 "$work/s"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"

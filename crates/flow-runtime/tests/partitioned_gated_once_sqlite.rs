@@ -35,12 +35,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let preferred = PathBuf::from("/tmp/opencode");
-        let parent = if preferred.is_dir() {
-            preferred
-        } else {
-            std::env::temp_dir()
-        };
+        let parent = std::env::temp_dir();
         for nonce in 0.. {
             let path = parent.join(format!(
                 "rustflow-partitioned-once-{}-{nonce}",

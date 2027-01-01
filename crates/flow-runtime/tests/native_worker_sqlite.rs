@@ -70,11 +70,7 @@ impl Fixture {
     }
 
     fn with_namespace(name: &str, namespace: &str) -> (Self, SqliteTaskStore) {
-        let parent = if Path::new("/tmp/opencode").is_dir() {
-            PathBuf::from("/tmp/opencode")
-        } else {
-            std::env::temp_dir()
-        };
+        let parent = std::env::temp_dir();
         let mut nonce = 0;
         let root = loop {
             let candidate = parent.join(format!(

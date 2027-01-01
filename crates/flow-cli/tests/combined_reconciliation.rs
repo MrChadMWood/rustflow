@@ -52,12 +52,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(case: &str) -> Self {
-        let parent = Path::new("/tmp/opencode");
-        let parent = if parent.is_dir() {
-            parent.to_owned()
-        } else {
-            std::env::temp_dir()
-        };
+        let parent = std::env::temp_dir();
         let dir = parent.join(format!(
             "rustflow-cli-combined-{}-{case}",
             std::process::id()

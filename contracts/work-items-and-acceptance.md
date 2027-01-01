@@ -1,11 +1,11 @@
 # Initial-release work and acceptance contracts
 
-The [adopted initial-release scope](../docs/architecture/initial-release.md) and the preserved [revision 3.2 review](../docs/architecture/r3.2/REVISED-PLAN.md) define the development target. These catalogs replace the former LF work and acceptance obligations. They do not assert that the current implementation supports the target.
+The [initial-release scope](../docs/architecture/initial-release.md) and the preserved [revision 3.2 review](../docs/architecture/r3.2/REVISED-PLAN.md) define the development target. These catalogs replace the former work and acceptance obligations. They do not assert that the current implementation supports the target.
 
-M0 scope adoption is complete. The [implementation priorities](../docs/development/implementation-priorities.md)
-describe the current integration direction and dependency sequence. The catalog's
-`NOT_STARTED` task entries record the adoption baseline; acceptance verification
-is recorded separately.
+[work-items.json](work-items.json) records each task's dependencies, so the
+dependency sequence is read from the catalog itself. The catalog's `NOT_STARTED`
+task entries record the baseline at which this scope was set; acceptance
+verification is recorded separately.
 
 ## One current contract
 
