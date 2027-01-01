@@ -263,7 +263,7 @@ fn an_engine_asset_task_exports_its_assets_and_assertions_as_outputs() {
     }
 }
 
-/// Decision D8: an asset that declares its physical dataset is that dataset
+/// An asset that declares its physical dataset is that dataset
 /// (namespace and name as declared) in every event of its plan revision,
 /// with the asset key as a `symlinks` identifier, and has exactly one
 /// DatasetEvent; an asset without one keeps its key in `rflow://ID`.

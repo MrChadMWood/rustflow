@@ -1,4 +1,4 @@
-//! Partition slices (R32-M4-01, PT-02): domains, canonical keys, time
+//! Partition slices: domains, canonical keys, time
 //! windows, run selections, port mappings and the partition cycle check.
 //!
 //! Pure: no clock, no store, no ambient timezone. Time domains read a pinned

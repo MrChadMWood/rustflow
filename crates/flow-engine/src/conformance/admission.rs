@@ -1,4 +1,4 @@
-//! Asset input admission on every backend (R32-M4-01, PT-04a): guard 8
+//! Asset input admission on every backend: guard 8
 //! resolves each input slice of a partitioned task at its first admission
 //! and pins it in `asset_input`; every later admission reads the pins, so
 //! inputs never move (S07 at the engine). A required slice with no record

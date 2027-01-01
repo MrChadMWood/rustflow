@@ -1,5 +1,5 @@
 //! Missing, empty, current, stale, in-progress and unknown per slice
-//! (R32-M4-01, PT-07): what `rflow partitions status ASSET` reads, from one
+//!: what `rflow partitions status ASSET` reads, from one
 //! passive read of rows. Nothing is inferred from code versions, names or
 //! times.
 //!

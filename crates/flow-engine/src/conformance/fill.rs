@@ -1,4 +1,4 @@
-//! Automatic backfill (AU-10) on every backend: a policy fills only the
+//! Automatic backfill on every backend: a policy fills only the
 //! gaps of its schedule inside its lookback (fixed or rolling), never a
 //! failed tick, offers each tick once, starts one backfill through lost
 //! commits and a second evaluator, runs ordinary campaigns that exclude

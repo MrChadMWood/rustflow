@@ -112,7 +112,7 @@ impl TriggerRule {
 }
 
 vocabulary! {
-    /// `Asset` (reserved for PT-04a): an edge the engine
+    /// `Asset` (reserved for asset input ports): an edge the engine
     /// derives from an asset input port; it orders, but does not count in
     /// the trigger rule. `Expansion`: an edge to the producer of an
     /// expansion, "after the producer and every child it seals": it counts
@@ -686,7 +686,7 @@ vocabulary! {
 vocabulary! {
     /// Why a request is skipped, or was moved without running.
     /// `HoldClosed` (a recovery evaluator's hold was resolved before its run
-    /// was dispatched) is reserved for AU-11.
+    /// was dispatched) is reserved for recovery evaluators.
     RequestReason {
         AlreadySucceeded => "already_succeeded",
         Cancelled => "cancelled",
@@ -695,7 +695,7 @@ vocabulary! {
         MissedDeadline => "missed_deadline",
         Operator => "operator",
         // A submission refused the request's partition selection itself
-        // (PT-08): final, never tried again. Each is its refusal code in
+        //: final, never tried again. Each is its refusal code in
         // lower case ([`RequestReason::refusal_code`]).
         PartitionKeyInvalid => "partition_key_invalid",
         PartitionRangeUnordered => "partition_range_unordered",
@@ -707,7 +707,7 @@ vocabulary! {
         RunConflict => "run_conflict",
         RunExpired => "run_expired",
         RunLimit => "run_limit",
-        // Reserved for partitions (PT-08): a due tick whose
+        // Reserved for partitions: a due tick whose
         // selection another tick covers, and a slice whose current record
         // already answers.
         SamePartition => "same_partition",
@@ -763,7 +763,7 @@ vocabulary! {
     /// What one evaluation of an automation decided (`automation.last_result`
     /// and `automation_evaluation.result`). `Resolved`, `NoAction` and
     /// `ResolutionRefused` (a recovery evaluator's action recorded, declined
-    /// or refused by the engine) are reserved for AU-11.
+    /// or refused by the engine) are reserved for recovery evaluators.
     EvaluationResult {
         Advanced => "advanced",
         BacklogFull => "backlog_full",

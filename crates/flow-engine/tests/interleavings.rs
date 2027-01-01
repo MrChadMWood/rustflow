@@ -294,7 +294,7 @@ fn every_short_interleaving_keeps_the_protocol_invariants() {
     }
 }
 
-/// Schedule evaluation and dispatch (AU-02): two evaluators, a dispatcher,
+/// Schedule evaluation and dispatch: two evaluators, a dispatcher,
 /// a dispatcher that dies after creating a run, lost commits and
 /// acknowledgements of an evaluation, a finishing run and the clock moving
 /// by a tick, in every order up to a fixed depth. After every step no tick
@@ -586,7 +586,7 @@ mod schedules {
     }
 }
 
-/// Sensor evaluation (AU-05): two evaluators, a lost evaluation commit, a
+/// Sensor evaluation: two evaluators, a lost evaluation commit, a
 /// dispatcher, a worker that completes the evaluator body (its commit kept
 /// or its acknowledgement lost), an operator cursor reset, an operator's
 /// manual evaluation (`rflow sensors evaluate`) and the clock
@@ -1833,7 +1833,7 @@ mod grouped {
     }
 }
 
-/// Guard 8's asset inputs (R32-M4-01, PT-04a): `report` reads slice `eu`
+/// Guard 8's asset inputs: `report` reads slice `eu`
 /// of `sales:orders` with `missing: wait`; no record exists at first. Two
 /// workers claim, complete with success or a retryable failure, let leases
 /// expire, a writer accepts a newer record of `eu`, and the controller

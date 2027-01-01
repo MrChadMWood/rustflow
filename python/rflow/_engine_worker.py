@@ -87,7 +87,7 @@ empty one keeping the cursor). Its succeeded reply carries
 "cursor": JSON, "more": bool, "discoveries"?: {DOMAIN: [KEY]},
 "retirements"?: {DOMAIN: [KEY]}}`` (the marked fields only when set); the
 cursor is the one read when the body kept it.
-A recovery evaluator's body (``"evaluator": "recovery"``, AU-11) is called
+A recovery evaluator's body (``"evaluator": "recovery"``) is called
 with a ``Hold`` over the run context and returns a ``Recovery`` (or
 ``None``, no action); its reply's evaluation is ``{"recovery": {"action",
 "reason", "evidence", "risk"}}``.
@@ -99,7 +99,7 @@ dispatches may hold too. A reply of any status then carries ``"limits":
 {NAME: {"units", "age_ms", "waited_ms"}}`` for each limit the body called
 ``limit`` for: the units it spent (the one its dispatch counts included),
 how long before the reply it spent the last, and how long it waited.
-A capturing task (CAP-01) receives ``"source": {"parameter", "name",
+A capturing task receives ``"source": {"parameter", "name",
 "revision", "cursor"}``: its parameter receives a ``Source``, and its body
 returns ``Source.batch(value, ...)`` (``value`` is then what the task
 returns) or ``Source.empty(...)`` (no output file is written). The
@@ -747,7 +747,7 @@ def _request(request):
     return wire
 
 
-# AU-11 recovery evaluators.
+# Recovery evaluators.
 def _recover(function, context):
     """Run a recovery evaluator body on the hold it reads and reply its
     decision; ``None`` decides nothing."""
@@ -765,7 +765,7 @@ def _recover(function, context):
                             if value.receipt is not None else {})},
         },
     }
-# End AU-11.
+# End recovery evaluators.
 
 
 def _limits(held):
@@ -1002,7 +1002,7 @@ def _decode_request(raw):
             ) from None
         function = _task(module, function_name)
         _trace("py_import")
-        if evaluator == "recovery":  # AU-11.
+        if evaluator == "recovery":
             return _recover(function, message["run"])
         if assets is not None:
             # The asset keys this run requests of the task, for a body

@@ -1,4 +1,4 @@
-//! Automation (R32-M4-05): evaluation and dispatch, done by any worker
+//! Automation: evaluation and dispatch, done by any worker
 //! holding the `automation` role as one bounded step of its loop.
 //!
 //! - [`Engine::evaluate_automations`] evaluates up to `limit` due
@@ -20,9 +20,9 @@ pub mod admit;
 pub mod backfill;
 pub mod condition;
 pub mod fill;
-// AU-11 recovery evaluators: begin
+// Recovery evaluators: begin
 pub mod recovery;
-// AU-11 recovery evaluators: end
+// Recovery evaluators: end
 pub mod operator;
 pub mod partitions;
 pub mod retention;
@@ -84,9 +84,9 @@ const EVALUATED: &[AutomationKind] = &[
     AutomationKind::Condition,
     AutomationKind::Backfill,
     AutomationKind::Sensor,
-    // AU-11 recovery evaluators: begin
+    // Recovery evaluators: begin
     AutomationKind::Recovery,
-    // AU-11 recovery evaluators: end
+    // Recovery evaluators: end
 ];
 
 /// How long a request left `pending` by a refusal waits.
@@ -204,7 +204,7 @@ impl<S: Store> Engine<S> {
         };
         let step = match row.kind {
             AutomationKind::Schedule => schedule::evaluate(&mut tx, &row, now_ms, items)?,
-            // An automatic backfill policy is a project condition (AU-10).
+            // An automatic backfill policy is a project condition.
             AutomationKind::Condition if fill::is_policy(&row) => {
                 fill::evaluate(&mut tx, &row, now_ms, items)?
             }
@@ -213,13 +213,13 @@ impl<S: Store> Engine<S> {
             }
             AutomationKind::Backfill => backfill::evaluate(&mut tx, &row, now_ms, items)?,
             AutomationKind::Sensor => sensor::evaluate(&mut tx, &row, now_ms, items, None)?,
-            // AU-11 recovery evaluators: begin
+            // Recovery evaluators: begin
             // Its scan reads the holds in a transaction of its own first,
             // so no automation transaction locks an invocation.
             AutomationKind::Recovery => {
                 drop(tx);
                 return self.evaluate_recovery(name, items);
-            } // AU-11 recovery evaluators: end
+            } // Recovery evaluators: end
         };
         tx.apply(step.mutations)?;
         stop::at(stop::EVALUATION_COMMIT, name);
@@ -284,10 +284,10 @@ impl<S: Store> Engine<S> {
                         project::FLOW_RETIRED | "FLOW_NOT_REGISTERED" | sensor::FLOW_IS_EVALUATOR,
                     ) => Mark::Skip(RequestReason::FlowRetired),
                     Some("RUN_EXPIRED") => Mark::Skip(RequestReason::RunExpired),
-                    // AU-11 recovery evaluators: begin
+                    // Recovery evaluators: begin
                     Some(recovery::HOLD_CLOSED) => Mark::Skip(RequestReason::HoldClosed),
-                    // AU-11 recovery evaluators: end
-                    // A refusal of the selection itself is final (PT-08):
+                    // Recovery evaluators: end
+                    // A refusal of the selection itself is final:
                     // no later state admits it. Any other may clear, and
                     // is tried again later.
                     code => code

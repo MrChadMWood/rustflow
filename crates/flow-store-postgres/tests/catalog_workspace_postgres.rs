@@ -1,4 +1,4 @@
-//! R32-M5-02: one PostgreSQL workspace-catalog source reads every retained
+//! One PostgreSQL workspace-catalog source reads every retained
 //! invocation, attempt and worker of the deployment, with their lifecycle
 //! records, in one read-only snapshot.
 use std::time::Duration;

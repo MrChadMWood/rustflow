@@ -1,4 +1,4 @@
-//! Partition backfills (R32-M4-01 section 6.3, PT-09): a backfill whose
+//! Partition backfills: a backfill whose
 //! membership is a span of one partition domain, run `chunk` partitions
 //! per member.
 //!
@@ -14,10 +14,9 @@
 //!   closes a time domain's `all`). The membership is paged lazily from
 //!   those pins (calendar arithmetic, or member rows by ordinal), so it
 //!   stores no row per member and a key retired or reintroduced later does
-//!   not change it (R32-S10). Each member's run carries the pins in its
+//!   not change it. Each member's run carries the pins in its
 //!   context (`partition_revisions`), so the run reads the membership the
-//!   campaign pinned, including an `all` mapping's upstream keys
-//!   (R32-S12).
+//!   campaign pinned, including an `all` mapping's upstream keys.
 //! - **`chunk`:** at most this many partitions per member run, taken in
 //!   domain order from the partitions the reprocess rule runs. A member's
 //!   key is its first partition's key; its run selects its partitions
@@ -25,7 +24,7 @@
 //!   time domain, else keys).
 //! - **Reprocess rule, per partition, at admission:** read from the status
 //!   of the flow's partitioned outputs in the domain
-//!   ([`crate::partition::status`], PT-07): `missing` runs a partition one
+//!   ([`crate::partition::status`]): `missing` runs a partition one
 //!   of them has no record of, `stale` one some of them is stale at, `all`
 //!   every partition. `failed` reads the members of the earlier campaigns
 //!   of the flow over the same domain (`prior`, latest first, as a `--keys`

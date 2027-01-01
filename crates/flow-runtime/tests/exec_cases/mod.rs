@@ -1988,7 +1988,7 @@ fn roles_and_bounds<D: Deployment>(h: &Harness<D>) {
     ));
 }
 
-/// AU-02: the automation pass is one step of the worker loop. A worker
+/// The automation pass is one step of the worker loop. A worker
 /// without the `automation` role leaves a due schedule alone; one with it
 /// evaluates the schedule, dispatches the tick and claims the run it made.
 fn schedule_pass<D: Deployment>(h: &Harness<D>) {

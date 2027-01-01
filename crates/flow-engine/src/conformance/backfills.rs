@@ -1,4 +1,4 @@
-//! Backfills (AU-07) on every backend: a campaign pins its flow revision
+//! Backfills on every backend: a campaign pins its flow revision
 //! and membership, admits members lazily within `max-active` and `batch`,
 //! resumes after a kill or a lost commit without regenerating its
 //! membership (the backfill half of R32-E), follows the reprocess rule,
@@ -706,7 +706,7 @@ fn sequential<B: Backend>(h: &mut Harness<B>) {
     );
 }
 
-/// F7: the transaction that ends a member run makes its campaign due, so
+/// The run-end wake: the transaction that ends a member run makes its campaign due, so
 /// the next pass requests the next member with the clock unmoved: five
 /// sequential members drain in five passes without a fallback wait.
 fn woken<B: Backend>(h: &mut Harness<B>) {

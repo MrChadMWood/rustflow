@@ -129,7 +129,7 @@ pub struct Task {
     pub trigger_rule: Option<TriggerRule>,
     /// Input parameters declared optional (`x: T | None = None`). A task
     /// whose trigger rule tolerates a predecessor that did not succeed
-    /// receives `None` for them (D6); every other input must be required.
+    /// receives `None` for them; every other input must be required.
     #[serde(
         default,
         deserialize_with = "unique_optional",
@@ -185,7 +185,7 @@ pub struct Task {
     /// Declared once-only (manual recovery) write scopes. Present only when
     /// declared; canonical sorted order without duplicates. `"once": true`
     /// (an empty list here) declares a consumer task's applications its
-    /// once targets (CAP-04): the engine takes it, never an old route.
+    /// once targets: the engine takes it, never an old route.
     #[serde(
         default,
         deserialize_with = "present_once",
@@ -391,7 +391,7 @@ impl TriggerRule {
     }
 
     /// Whether the rule can run the task after a predecessor that did not
-    /// succeed, so a data input from it may be absent (D6).
+    /// succeed, so a data input from it may be absent.
     pub fn tolerates_non_success(self) -> bool {
         !matches!(self, Self::AllSuccess | Self::OnSuccess)
     }

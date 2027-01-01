@@ -25,22 +25,22 @@ submit ──► claim ──► (renew)* ──► complete ──► settle
 | `src/envelope.rs` | The outcome envelope, its digest, keyed instances (`SLOT@KEY`), empty slices and the output contract check |
 | `src/assets.rs` | Recorded assets (G-04): a task's asset declaration (`TaskAssets`: asset to slot, declared checks), its validation, and the `materialization` and `check_result` rows an accepted success writes in its own transaction |
 | `src/order.rs` | Claim guard 9: the stored gate (`GateSpec`), plan validation of `requires`, the subjects' standings from one claim's context, evaluation, settlements and the `order_decision` row; `decide_mark`, the pure decision of an operator mark |
-| `src/sources.rs` | Sources (CAP-01): `SourceSpec` (`PlanSpec.sources`: the parameter and optional name of a task's `source()` default), the derived `source` write scope, the claim's `Grant` (revision and cursor), the completion check and `CaptureMutation` of an `Envelope.capture`, the poll facts `covered` and `changed`, and the operator commands `list_sources`, `show_source`, `source_polls`, `reset_source` |
+| `src/sources.rs` | Sources: `SourceSpec` (`PlanSpec.sources`: the parameter and optional name of a task's `source()` default), the derived `source` write scope, the claim's `Grant` (revision and cursor), the completion check and `CaptureMutation` of an `Envelope.capture`, the poll facts `covered` and `changed`, and the operator commands `list_sources`, `show_source`, `source_polls`, `reset_source` |
 | `src/streams.rs` | The ordered streams' operator commands: `list_streams`, `show_stream` (units, live occupants with the order leaf a claim would evaluate, marks), `mark_stream` (`start`, `pass`) and `schedule_tick_context`, the run context of a manual run at one tick |
-| `src/evidence.rs` | The evidence kernel (R32-M4-04 OR-02), pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects (a whole asset or one partition slice with PT-07's status, and `deps` over a slice's inputs); triggers and claim guard 9's gates (`src/order.rs`) share it |
+| `src/evidence.rs` | The evidence kernel, pure: facts (`succeeded`, `materialized`, `checked`, reserved `covered`, `changed`, `consumed`, marks `seeded`, `passed`), requirements over them, the expression grammar, Kleene truth and the explained `evaluate` over one cut's subjects (a whole asset or one partition slice with its partition status, and `deps` over a slice's inputs); triggers and claim guard 9's gates (`src/order.rs`) share it |
 | `src/destination.rs` | A lineage or history destination's applied location (`Location`): an absolute directory, or an S3 bucket, prefix, endpoint, region and credentials reference (`S3Location`) |
 | `src/history.rs` | `history.export`: the applied history destination (`HistoryExport`) a claim carries, the destination refusal, and where a removed run's archived manifest is (`Engine::history_archive`) |
 | `src/observed.rs` | Observed schemas (G-05): the bounded reader of an encoded `arrow/1` IPC stream's schema and record batch headers and an `npy/1` header (never a value buffer), the canonical schema body and digest, and the `observed_schema` and `output_schema` rows an accepted success writes under `generate.observed-schema` |
 | `src/lineage.rs` | `lineage.emit`: the applied lineage destinations and settings (`LineageEmit`) a claim carries, and the destination refusal |
-| `src/lineage_import.rs` | `lineage.import` (CAP-05): the applied `lineage.imports` (`LineageImports`) a claim carries, how a record is split and classified (`records`, `classify`), its projection, and what an import's occurrences claim (`claims`: runs, jobs, datasets, edges, current facets), never native authority |
-| `src/limits.rs` | Named limits (R32-M4-02): a limit's definition as a project resource, guard 7's evidence (`ClaimNamed`), the reservation rules of every way a dispatch ends, the waiter wake, and the limit reports |
-| `src/consumers.rs` | Consumers (CAP-02): a consumer port's policy and validation (`INVALID_CONSUMER`), guard 8's selection at first admission and its reuse across retry, deferral and recovery (`Delivery`, the operation identity), confirmation, void and keep for every way a dispatch ends (`follow`), the `consumed` unit fact, registration at project apply, and the `rflow consumers` reads and operator changes (`reprocess`, `skip`) |
+| `src/lineage_import.rs` | `lineage.import`: the applied `lineage.imports` (`LineageImports`) a claim carries, how a record is split and classified (`records`, `classify`), its projection, and what an import's occurrences claim (`claims`: runs, jobs, datasets, edges, current facets), never native authority |
+| `src/limits.rs` | Named limits: a limit's definition as a project resource, guard 7's evidence (`ClaimNamed`), the reservation rules of every way a dispatch ends, the waiter wake, and the limit reports |
+| `src/consumers.rs` | Consumers: a consumer port's policy and validation (`INVALID_CONSUMER`), guard 8's selection at first admission and its reuse across retry, deferral and recovery (`Delivery`, the operation identity), confirmation, void and keep for every way a dispatch ends (`follow`), the `consumed` unit fact, registration at project apply, and the `rflow consumers` reads and operator changes (`reprocess`, `skip`) |
 | `src/retention.rs` | Run retention: the applied `runs` policy, guards and rules per run, the `retention.runs` step, explain, pin and unpin |
 | `src/values.rs` | Value retention, the orphan sweep and plan retention: policies, the `retention.values` step, sweep pages, `StoreAgain`, restore |
-| `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions (PT-05) |
-| `src/partition_domains.rs` | Partition domains as deployment state (PT-05): the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
-| `src/automation/` | Automation (R32-M4-05): `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `slices.rs` partition campaigns (PT-09): the slice scan, chunks, status reprocess and coverage by slice, `condition.rs` trigger conditions, `slice_condition.rs` their read of partition slices (PT-07 statuses, `deps` inputs) before the write, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
-| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/partition_backfills.rs` the partition campaign and AU-12 cases, `conformance/condition_slices.rs` the trigger conditions over partition slices, `conformance/streams.rs` the stream operator cases, `conformance/limits.rs` the named-limit cases, `conformance/consumers.rs` the consumer cases and `conformance/faults.rs` the fault corpus |
+| `src/project.rs` | Project desired state: the plan document, apply, registered-flow submission and the applied maintenance settings; `project/automation.rs` the automation actions and the timezone pin, `project/partitions.rs` the `partition_domain` actions |
+| `src/partition_domains.rs` | Partition domains as deployment state: the definition document and its parse into `flow_core::slices::Domain`, `Engine::change_membership` with the shared in-transaction `membership_mutations`, and the domain reads (`list_partition_domains`, `show_partition_domain`) |
+| `src/automation/` | Automation: `mod.rs` the evaluation and dispatch commands and the one `match` on kind, `schedule.rs` schedule ticks and policies, the operator skip and the next ticks, `operator.rs` pause and resume, `admit.rs` the bounded admission and coverage every paged automation shares, `backfill.rs` backfill campaigns, `slices.rs` partition campaigns: the slice scan, chunks, status reprocess and coverage by slice, `condition.rs` trigger conditions, `slice_condition.rs` their read of partition slices (partition statuses, `deps` inputs) before the write, `sensor.rs` sensor evaluations and their acceptance with the evaluator task's outcome, `recovery.rs` recovery evaluators: the hold scan and the acceptance of an evaluator's action through `protect::decide_resolve`, `retention.rs` the `retention.automation` policy, step and explain and the cursor-based `RUN_EXPIRED` test (`spent`), `started.rs` the parsed run context a run an automation started carries (`StartedBy`, read by lineage, catalog and history). Tick arithmetic (cron, `every`, the civil gap and fold rule) is `flow_core::tick` |
+| `src/conformance.rs` | The backend conformance suite (feature `conformance`); `conformance/protected.rs` holds the protected-path cases, `conformance/assets.rs` the recorded-asset cases, `conformance/observed.rs` the observed-schema cases, `conformance/schedules.rs` the schedule tick and dispatch cases, `conformance/schedule_operations.rs` the schedule operator cases, `conformance/sensors.rs` the sensor cases, `conformance/recovery_evaluators.rs` the recovery evaluator cases, `conformance/gates.rs` the claim guard 9 cases, `conformance/order.rs` the ordered-task cases, `conformance/partition_completion.rs` the completion-with-partitions cases, `conformance/partition_status.rs` the partition status, slice rerun and fresh-run selection cases, `conformance/partition_backfills.rs` the partition campaign and partition necessity cases, `conformance/condition_slices.rs` the trigger conditions over partition slices, `conformance/streams.rs` the stream operator cases, `conformance/limits.rs` the named-limit cases, `conformance/consumers.rs` the consumer cases and `conformance/faults.rs` the fault corpus |
 
 Identity and receipt types (`Fence`, `InvocationId`, `Completion`, `Receipt`, `Recovery`,
 `Cancellation`, `RunCancellation`, `Rejection`, `LossPolicy`) and `blob_digest`,
@@ -95,7 +95,7 @@ input availability, 9 evidence and order, 10 write scopes, 12 once admission. Gu
 arrives with its facet and slots into the same table. A guard is `fn(&ClaimContext) ->
 Verdict`; what it needs must be in the context.
 
-Guard 9 (R32-M4-04, `src/order.rs`) reads the invocation's stored gate
+Guard 9 (`src/order.rs`) reads the invocation's stored gate
 (`invocation.gate`: `{}`, or the canonical `{"order": ORDER, "requires": GATE}` with either
 key: `requires` from `PlanSpec.requires`, which the local preview lowers from the wire
 task's `gate`, the canonical form of `rflow._order.gate`; `order` from `PlanSpec.order`,
@@ -182,7 +182,7 @@ the claim scan, and a waiting run counts toward `eligibility_scan` like a parked
 toward `claim_scan`: any number of runs waiting behind a started run leave its next tasks
 claimable (the conformance case with 100 waiting runs).
 
-Guard 7 then reads `ClaimContext.limits` (R32-M4-02, `src/limits.rs`): the named limits
+Guard 7 then reads `ClaimContext.limits` (`src/limits.rs`): the named limits
 the task is a member of, each with its `slots` and the reservations other invocations hold
 in it. A limit is a project resource of kind `limit` (`slots`, `rate`, `burst`, `jitter`,
 `groups`, `tasks`; one of `slots` and `rate` is required); an apply
@@ -479,7 +479,7 @@ only when present.
   once consumer task (`ONCE_CONSUMER_TARGETS`), `once` with `RetrySafe`
   (`LOSS_RETRY_SAFE_WITH_ONCE`) and two once tasks of one plan on overlapping targets
   (`ONCE_TARGET_OVERLAP`).
-- **Consumer tasks** (CAP-04). A once task with a consumer port has no once admissions:
+- **Consumer tasks.** A once task with a consumer port has no once admissions:
   its once targets are its `admitted` applications, which already outlive the attempt and
   are never selected by another invocation. Submission gives every consumer task a
   whole-asset write scope on each unpartitioned asset it records (`consumers::target_scopes`),
@@ -563,11 +563,11 @@ would run). A fresh run with one is decided by `link::exclude` (pure, no parent)
 tasks are `skipped: not_selected`, the rest run; `submit_linked` writes that decision
 through the same initial-state path as a rerun's, without a `run_link`. A rerun whose
 context carries one is narrowed by `link::restrict`: an excluded task (or dependant) it
-would re-execute is skipped instead. Only automatic backfill (AU-10) writes it, for
+would re-execute is skipped instead. Only automatic backfill writes it, for
 `backfill: false` tasks.
 
 **Selection** (`run.context.select`, `{"tasks": [..], "assets": [..]}`, part of the run's
-identity; PT-07, the design's fresh-run `selection`): `RunRequest::selected` parses it
+identity; a fresh run's `selection`): `RunRequest::selected` parses it
 (`INVALID_RUN_CONTEXT` when malformed). A fresh run with one is decided by `link::select`
 (pure): the seeds (named tasks and the producers of named assets) run (`selected`) with
 their transitive `after` predecessors (`upstream`); every other task is `skipped:
@@ -577,7 +577,7 @@ then narrows it (`link::restrict`). Refusals: `SELECT_UNKNOWN_TASK`,
 `SELECT_UNKNOWN_ASSET`, `SELECT_EMPTY`. A linked run ignores a carried `select` (its rerun
 selects). `rflow run --asset KEY` writes it.
 
-**Partition reruns** (`Rerun.partitions`, PT-07): a selection document that becomes the
+**Partition reruns** (`Rerun.partitions`): a selection document that becomes the
 child's `context.partitions` (`Engine::rerun`, which canonicalizes it and recomputes the
 digest; part of the canonical `run_link.request`). The child is pinned at the parent's
 revisions, and `partition::check_within` refuses a domain or slice outside the parent's
@@ -589,7 +589,7 @@ whose slices do not change binds, and a slice left out keeps the parent's record
 
 REVISED-PLAN §6.1: "Dynamic mapped children receive stable mapping identities and immutable
 expansion manifests. A crash while publishing an expansion cannot create untracked children
-or silently duplicate admitted branches." (case R32-S18). One mechanism serves it: a
+or silently duplicate admitted branches." One mechanism serves it: a
 task's accepted success may *expand* a template into child invocations of the same run.
 Children are ordinary invocations from then on; nothing else in the lifecycle is special.
 
@@ -751,7 +751,7 @@ from the stored rows; `plan_slices` is the dry run (nothing written). A linked r
 re-executes a task whose port-slices digest differs from the one its parent invocation
 stored.
 
-Readers (PT-10, outside the engine): the shared snapshot carries the pins, the records
+Readers (outside the engine): the shared snapshot carries the pins, the records
 and the domains, so the catalog export (an asset's domain with its revision and a static
 domain's keys, each slice's state, a value or accepted empty coverage, a run's selection
 and an invocation's pinned input slices), the OpenLineage export (`rflow_partitions` on a
@@ -805,7 +805,7 @@ task never orders after itself. Declared and derived edges together must be acyc
 and starts such a task `waiting`; in a linked run it starts `ready` only when each producer
 is bound or skipped (`link::initial_state`).
 
-### Partition status (PT-07)
+### Partition status
 
 `Engine::partition_status` (`partition/status.rs`, one passive read) pages an asset's
 slices at its domain's current revision and the database time (`Span`: all, keys, a range
@@ -820,7 +820,7 @@ an `asset_input` row among them whose commit is not that slice's current record 
 makes it stale (`changed` names each). A port mapping from the run's selection or a
 `reported` output counts every slice it pinned. `rflow partitions status` prints it.
 
-### Completion with partitions (PT-04b)
+### Completion with partitions
 
 A plan slot holding a partitioned asset is keyed: submission derives
 `SlotContract.keyed` (`PlanSpec::stored_slots`), so authoring never declares it, and the
@@ -852,7 +852,7 @@ An empty record satisfies a task-success predicate, never a materialization one
 requested coverage (the stored slices) and actual coverage (the commit's records) apart;
 `SliceCoverage::unfilled` lists requested keys without a record.
 
-Worker wire (PT-06): the worker must accept `SLOT@KEY` outputs for a keyed admission
+Worker wire: the worker must accept `SLOT@KEY` outputs for a keyed admission
 contract and fill `Envelope.empty` and `ReportedCheck.partition` from the child reply;
 the SDK needs an explicit empty sentinel so a recording task can complete a slice (or a
 whole asset) empty instead of always materializing every declared key.
@@ -976,7 +976,7 @@ bounded step and completes it. Nothing runs while no worker runs.
   older than `keep-for` whose run row is gone. A request is kept while pending
   (`Keep::Pending`), while its run row exists (`RunExists`) or an upstream run it names
   does (`UpstreamExists`), while its automation is a live backfill (`LiveBackfill`), or by
-  a kind rule (`kind_keeps`, the AU-05..07 extension point; `KindRule` keeps a schedule's
+  a kind rule (`kind_keeps`, the extension point of the sensor, condition and backfill kinds; `KindRule` keeps a schedule's
   operator skip of a tick ahead of its cursor, `schedule::skip_ahead`). An ended automation (retired,
   cancelled or completed) loses its requests, members and finally its row. Nothing the
   schema's delete guards refuse is attempted. `explain_automation_retention` serves
@@ -1039,7 +1039,7 @@ origin and source) with what the deployment applied, and applies the result.
   renders a `worker_profile` resource as the capability document
   `eligibility::WorkerProfile::parse` reads, plus `slots` and `idle_exit_ms`, for
   `rflow worker --profile-name`.
-- **Partition domains** (PT-05, `project/partitions.rs`). `Desired.partitions` carries
+- **Partition domains** (`project/partitions.rs`). `Desired.partitions` carries
   the `partitions:` domains and, later, the time domains derived from code; each is a
   `partition_domain` action (`create`, `update`, `none`, `adopt`, `reactivate`,
   `retire`) whose values are its definition document (`partition_domains.rs`). The base
@@ -1086,10 +1086,10 @@ A worker following one run (`execute`, `resume`) does not.
   its context is canonical JSON (`automation`, `kind`, `key`, `scheduled_at`,
   `interval`, `civil`) and its payload digest is
   `context_digest` of it; dispatch submits it as the run's `run.context`
-  (`RunRequest::with_context`, AU-03). A tick that already has a
+  (`RunRequest::with_context`). A tick that already has a
   request row (an operator skip written ahead of time) keeps it and is listed as
   `recorded`.
-- **Tick partitions** (PT-08 part a, `automation/partitions.rs`). A schedule's
+- **Tick partitions** (`automation/partitions.rs`). A schedule's
   `partitions` value is a rule (`previous`, `current`, `all`, `{last: N}`,
   `{offset: -K}`) or a mapping of domain to rule. `partitions::resolve` checks it against
   the flow's plan at project plan (the binding domains of its materialized outputs and its
@@ -1142,13 +1142,13 @@ A worker following one run (`execute`, `resume`) does not.
   of result and explanation changes; due again after `every` (default 30 s), within 1 s
   while the watched flow has unfinished runs. `Engine::pause_trigger` and
   `resume_trigger` (`--catch-up latest|all|none`) change the row.
-- **Slice conditions** (AU-06 part b, `automation/slice_condition.rs`). Without a run
+- **Slice conditions** (`automation/slice_condition.rs`). Without a run
   predicate, a trigger whose subjects are bound to a partition domain (a `partitions:`
   scope on a leaf, `{deps: KEY, all|any: STATE}`, or a subject bound in a registered
   plan) is evaluated per candidate slice. `evaluate_one` first reads a `Prefetch` in an
   `Intent::Read` transaction: the candidates (the scope over the first bound subject's
   slices, `latest` by default on a time domain, at most `max-candidates`) and every
-  subject's `SliceEvidence` from `partition::status::read`, PT-07's computation (status,
+  subject's `SliceEvidence` from `partition::status::read`, the partition status computation (status,
   standing, `changed`, in-progress), plus check results for `checked` and, for `deps`,
   each candidate's upstream slices (`task_slices` of the subject's producer task in the
   target plan at the current domain revisions). The write transaction locks the row,
@@ -1183,7 +1183,7 @@ A worker following one run (`execute`, `resume`) does not.
   `run_expired`, a run of that id with other content records `run_conflict`. A refusal of
   the selection itself (`RequestReason::SELECTION_REFUSALS`: `PARTITION_SELECTION_INVALID`,
   `_REQUIRED`, `_TOO_LARGE`, `_UNBOUNDED`, `PARTITION_RANGE_UNORDERED`, `PARTITION_KEY_INVALID`)
-  records the code in lower case and is final (PT-08); every other refusal keeps the request
+  records the code in lower case and is final; every other refusal keeps the request
   pending ten seconds, since a later state (a run limit, a domain or binding to apply, a key
   past the pinned calendar) can clear it. The evaluation row is immutable, so
   `show_schedule` and `sensor_evaluation` add `refused` (`{key, code}`) to an evaluation's
@@ -1217,7 +1217,7 @@ revision and evaluation like an evaluator, so they never race one:
 
 A backfill (`automation::backfill`) is an `automation` row of kind `backfill` created by
 `create_backfill`, never by a project apply (`managed_by` is `direct`). It is a clean
-engine call that an automatic policy (AU-10) makes with `StartedBy::Policy`; the origin
+engine call that an automatic policy makes with `StartedBy::Policy`; the origin
 is the document's `started-by` value.
 
 - **Creation.** The spec is checked before the store is touched. The flow must be active;
@@ -1299,7 +1299,7 @@ is the document's `started-by` value.
   `MAX_EXCLUDED_BYTES` in all) is a value of the spec, so of its digest, and each member's
   context carries `exclude`; an empty one adds nothing, so operator digests
   are unchanged.
-- **Partition campaigns** (`Membership::Partitions`, `automation::slices`, PT-09). The
+- **Partition campaigns** (`Membership::Partitions`, `automation::slices`). The
   spec names a domain (inferred when the flow's non-reported outputs use exactly one;
   a multi domain is refused), a selection (`keys`, `range` or `all`), `chunk` (default
   1, at most `MAX_CHUNK`) and optional `assets` (outputs of that domain, the members'
@@ -1310,7 +1310,7 @@ is the document's `started-by` value.
   campaign; a selection over
   `MAX_PARTITION_KEYS` keys is refused. No member row is written: each step pages the
   selection lazily at the pinned revisions (`Scan`), so members retired, discovered or
-  reintroduced after creation change nothing. A slice is judged against PT-07 status
+  reintroduced after creation change nothing. A slice is judged against the partition status
   (`partition::status::read`) of the selected outputs: `in_progress` is passed over;
   `missing` runs a slice with no record of a selected output, `stale` one a selected
   output of which is stale, `all` every one; any other slice (`empty`, `current`,
@@ -1337,7 +1337,7 @@ is the document's `started-by` value.
 
 ### Automatic backfill
 
-`automation::fill` (AU-10) is an opt-in policy per schedule, derived by the project
+`automation::fill` is an opt-in policy per schedule, derived by the project
 loader from `flows.settings.FLOW.backfill` as an automation of kind `condition` named
 `SCHEDULE.fill` whose definition has `policy: backfill` (`fill::is_policy`; the
 evaluator's one `match` sends it to `fill::evaluate`, a trigger to `condition`).
@@ -1369,13 +1369,13 @@ evaluator's one `match` sends it to `fill::evaluate`, a trigger to `condition`).
   at the schedule's next tick.
 - **Once.** The backfill row and the cursor commit together: a lost commit stores
   neither, a lost acknowledgement both, and a second evaluator waits on the row lock and
-  then sees the cursor. The campaign is then an ordinary AU-07 backfill (holds,
+  then sees the cursor. The campaign is then an ordinary backfill campaign (holds,
   once-only admission, `max-active`) with the flow's revision at that evaluation pinned.
-- **Necessity (AU-12).** For a flow whose non-reported outputs use one partition domain
+- **Necessity.** For a flow whose non-reported outputs use one partition domain
   (not multi; several are `Failed`), the gaps are slices, not ticks: from the cursor's
   `slice`/`at` (time windows ending by the evaluation, static keys by position, dynamic
   members by ordinal at the current revision), at most `max-members` slices, a slice is a
-  gap when PT-07 status of every selected output is `missing` and no failed schedule
+  gap when the partition status of every selected output is `missing` and no failed schedule
   request selected it (a tick that ran is never a gap). An `in_progress` slice, or one an
   open schedule request selected, stops the scan before it. The gaps start one partition
   campaign over their keys (`reprocess: missing`), as a tick campaign does; the cursor
@@ -1383,9 +1383,9 @@ evaluator's one `match` sends it to `fill::evaluate`, a trigger to `condition`).
 
 ## Sensors
 
-A sensor (AU-05) is an automation row of kind `sensor` whose `flow` is its evaluator flow
+A sensor is an automation row of kind `sensor` whose `flow` is its evaluator flow
 of the same name: a plan marked `evaluator: sensor` (`PlanSpec.evaluator`,
-`plan::Evaluator`, kept general for AU-11's recovery evaluators), one task, no edges,
+`plan::Evaluator`, kept general for recovery evaluators), one task, no edges,
 outputs or assets (`INVALID_EVALUATOR_PLAN`), loss policy `retry_safe`. `submit`,
 `submit_as` and `submit_flow` refuse it (`FLOW_IS_EVALUATOR`) except as the automation's
 own current evaluation run.
@@ -1411,7 +1411,7 @@ own current evaluation run.
   conflicting keys (first 32) in its explanation. The task's own outcome is accepted as
   succeeded either way; the decision is on the evaluation row. An envelope with no
   evaluation keeps the cursor.
-- **Membership** (PT-08 part c). `Evaluation.discoveries` and `retirements` (domain to
+- **Membership.** `Evaluation.discoveries` and `retirements` (domain to
   keys, at most 16 domains and `MAX_MEMBERSHIP_KEYS` keys per domain each way, part of
   the envelope digest only when present) are applied by
   `partition_domains::membership_mutations` with source `sensor:NAME`, after the
@@ -1444,7 +1444,7 @@ order, the same as an evaluation pass's.
 
 ## Recovery evaluators
 
-A recovery evaluator (AU-11) is an automation row of kind `recovery` whose `flow` is its
+A recovery evaluator is an automation row of kind `recovery` whose `flow` is its
 evaluator flow of the same name, a plan marked `evaluator: recovery` with the same shape
 rules as a sensor's (one `retry_safe` task, no outputs; `FLOW_IS_EVALUATOR` by hand). Its
 values: `select.flow` (required; a declared flow that is not an evaluator), `select.task`
@@ -1574,19 +1574,17 @@ and an evaluator group second.
   the evaluation run is the latest one's, every run has its request and every request's
   run exists, then that undisturbed passes dispatch every request and finish the latest
   evaluation.
-- `conformance/sensors.rs`: sensors on every store (R32-AU05-2 to R32-AU05-5): requests
+- `conformance/sensors.rs`: sensors on every store: requests
   and cursor accepted with the outcome, two evaluators and a stale attempt, replay,
   conflict and reset, lost completion commits and acknowledgements, failed and refused
   evaluations, the by-hand refusals and pause, and the kind-aware probe.
-- `conformance/recovery_evaluators.rs`: recovery evaluators on every store (R32-AU11-1 to
-  R32-AU11-6): one request per hold and the context it carries, resolve as
+- `conformance/recovery_evaluators.rs`: recovery evaluators on every store: one request per hold and the context it carries, resolve as
   `evaluator:NAME`, decline, outside `allow`, every `decide_resolve` refusal with the
   operator's word, the first writer in both orders, `hold_closed`, a failed evaluator, a
   lost completion commit and acknowledgement, `max-actions` on a later hold of the task,
   W15 (only `resolve` leaves `held`), pause, evaluator holds never evaluated and the plan
   refusals.
-- `conformance/schedules.rs`: schedule ticks and dispatch on every store (R32-PC11-8 to
-  R32-PC11-11): one run per tick across two evaluators and dispatchers, lost commits and
+- `conformance/schedules.rs`: schedule ticks and dispatch on every store: one run per tick across two evaluators and dispatchers, lost commits and
   acknowledgements at each commit of evaluation, run creation and marking, `catchup`,
   `start-deadline`, `max-backlog`, the civil gap and fold, the refusal table and the
   probe that writes nothing.
@@ -1601,7 +1599,7 @@ and an evaluator group second.
   blocking its successors until reconciled. `tests/interleavings.rs` `grouped` explores
   the same world (a group and two outside successors) under claims, completions, expiry,
   propagation and the park recheck up to depth five.
-- `conformance/limits.rs`: named limits (R32-M4-02) on every store: N+1 members of an
+- `conformance/limits.rs`: named limits on every store: N+1 members of an
   N-slot limit; one limit across runs, flows and a sensor's evaluator task with wakes in
   park order; no slot taken by a gate wait or a retained once admission; a deferral keeping
   its slot and a retry wait or final failure releasing it; a lost attempt releasing under
@@ -1613,16 +1611,16 @@ and an evaluator group second.
   claims of the last slot, a parking claim against the freeing completion, and a
   definition change against a claim, on lock 11.
 - `conformance/project_partitions.rs`: partition domains as project resources and their
-  membership (PT-05) on every store: create with a pinned calendar and replay, a static
+  membership on every store: create with a pinned calendar and replay, a static
   key change as a new revision with the earlier one kept, membership that never stales a
   plan, warn, retire and reactivate, kind, owner, definition and timezone refusals,
   adoption of a direct domain, S10 retire and reintroduce at pinned revisions, the
   membership refusals and idempotence, and a calendar pin kept or renewed.
-- `conformance/partitions.rs`: partitioned submission (PT-03): pins kept through a
+- `conformance/partitions.rs`: partitioned submission: pins kept through a
   continuation after a lost commit while membership grows (S12 at the engine), a fresh
   run at the new revision, replay with another selection conflicting, explanation and dry
   run; direct registration once; refusals before anything is written; slice write scopes.
-- `conformance/automation_partitions.rs`: automation hooks of partitions (PT-08 a and c)
+- `conformance/automation_partitions.rs`: automation hooks of partitions
   on every store: `previous`, `{last: N}`, `{offset: -K}` by domain and `current` (over
   an asset with open windows) mapped per tick and pinned by the dispatched run; `catchup:
   all` hourly ticks over a daily domain grouped with `same_partition` skips; the plan
@@ -1632,21 +1630,20 @@ and an evaluator group second.
   retiring and requesting keys with a run's pinned revision kept, every membership
   refusal applying nothing, and a lost commit or acknowledgement of the accepting
   completion applying the membership once.
-- `conformance/partition_completion.rs`: completion with partitions (PT-04b) on every
+- `conformance/partition_completion.rs`: completion with partitions on every
   store: value and empty slices with per-slice checks and requested versus actual
   coverage, every contradiction refused with nothing written, an optional keyed slot left
   unfilled, an empty poll (W23) and a reported port adding new and retired dynamic keys;
   `flow-store-postgres` `completions_adding_one_dynamic_key_together_add_it_once` races
   two completions on lock 10.
 - `conformance/partition_status.rs`: partition status, slice reruns and selection
-  (PT-07) on every store: missing, in progress (requested and reserved), current, empty
+  on every store: missing, in progress (requested and reserved), current, empty
   and stale after an upstream rerun with the changed input named; a rerun narrowed to one
   slice re-executing it and binding the rest, the other slice keeping the parent's
   record, and `RERUN_PARTITION_OUTSIDE_PARENT`; a fresh run selecting a task or asset and
   its refusals. `conformance/conditions.rs` covers an accepted empty record against every
   asset predicate.
-- `conformance/condition_slices.rs`: slice conditions (AU-06 part b, R32-S15's engine
-  clauses) on every store: a `deps`/`missing`/`stale` trigger requesting exactly the
+- `conformance/condition_slices.rs`: slice conditions on every store: a `deps`/`missing`/`stale` trigger requesting exactly the
   regions whose upstream slices are materialized, one run each, suppressed while open,
   empty not missing, a stale slice requested alone after its upstream rerun, a failed
   slice's evidence not requested twice; `updated` and `in-progress` slices, an unknown

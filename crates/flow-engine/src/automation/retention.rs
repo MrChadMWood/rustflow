@@ -20,7 +20,7 @@
 //! reads as a reprocess source (its `schedule` or a `prior` backfill) stays
 //! until that backfill ends (removing it would make an already run key look
 //! `missing`), a schedule's request stays while the schedule's automatic
-//! backfill policy (`SCHEDULE.fill`, AU-10) has not yet considered its tick
+//! backfill policy (`SCHEDULE.fill`) has not yet considered its tick
 //! (a tick without a request is a gap it would run again), and an ended (`retired`, `completed`,
 //! `cancelled`) automation with no request and no evaluation left goes,
 //! its listed members first.
@@ -45,7 +45,7 @@
 //! KEY}`; after the last automation the pass ends and the job is next due
 //! one interval later.
 //!
-//! Extension point (AU-05, AU-06, AU-07, AU-11): [`kind_keeps`] is the one
+//! Extension point: [`kind_keeps`] is the one
 //! place a kind adds its own request guard.
 
 use crate::maintenance::MaintenanceSettings;

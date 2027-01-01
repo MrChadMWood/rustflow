@@ -1,4 +1,4 @@
-//! Partitioned submission on every backend (R32-M4-01, PT-03): a run pins
+//! Partitioned submission on every backend: a run pins
 //! each domain its plan uses at submission, and every page of its
 //! submission, its explanation and a fresh run read requirements from those
 //! pins (S12 at the engine); a direct submission registers what is absent

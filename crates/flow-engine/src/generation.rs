@@ -1,4 +1,4 @@
-//! The applied `generation` settings a task attempt runs under (PC-09).
+//! The applied `generation` settings a task attempt runs under.
 //!
 //! A claim reads, in its own transaction, the applied `generation` resource
 //! and the `generate.*` overrides of the run's registered flow, and decides

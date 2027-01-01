@@ -86,7 +86,7 @@ fn automations(frame: &Json) -> Result<Vec<DesiredAutomation>> {
     {
         let kind = text(automation, "kind")?;
         // A trigger (kind `condition`), a sensor and a recovery evaluator
-        // (AU-11) have no calendar: they read as UTC, which their plan
+        // have no calendar: they read as UTC, which their plan
         // ignores.
         let utc = json!({"zone": "UTC", "start_utc": 0, "end_utc": 1});
         let calendar = match automation.get("calendar") {
@@ -310,7 +310,7 @@ pub fn request_json(request: &flow_store_api::AutomationRequestRow) -> Json {
         "evaluation": request.evaluation,
         "state": request.state.as_str(),
         "reason": request.reason.map(|reason| reason.as_str()),
-        // A refused partition selection's code (PT-08).
+        // A refused partition selection's code.
         "code": request.reason.and_then(|reason| reason.refusal_code()),
         "run": request.run,
         "revision": request.revision,
@@ -352,7 +352,7 @@ pub fn automation_view_json(view: &flow_engine::project::AutomationView) -> Json
         (match view.row.kind {
             flow_store_api::AutomationKind::Condition => "trigger",
             flow_store_api::AutomationKind::Sensor => "sensor",
-            // AU-11.
+            // Recovery evaluators.
             flow_store_api::AutomationKind::Recovery => "evaluator",
             _ => "schedule",
         }): automation_json(&view.row),

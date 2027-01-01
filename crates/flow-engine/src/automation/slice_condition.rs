@@ -1,5 +1,4 @@
-//! What a trigger condition over partition slices reads (AU-06 part b,
-//! R32-M4-01 section 6.2): the candidate slices and, per candidate, each
+//! What a trigger condition over partition slices reads: the candidate slices and, per candidate, each
 //! subject's slice status and the mapped upstream slices of its `deps`.
 //!
 //! - A trigger without a run predicate whose asset or `deps` subjects are
@@ -8,7 +7,7 @@
 //!   are that domain's members named by the condition's `partitions:`
 //!   scope ([`Scope`]: `latest` by default for a time domain, required for
 //!   another), at most `max-candidates` of them.
-//! - Each slice's status is PT-07's ([`crate::partition::status::read`]):
+//! - Each slice's status is the partition status ([`crate::partition::status::read`]):
 //!   missing, empty, current, stale, in progress or unknown, from rows
 //!   alone. There is no second staleness computation.
 //! - `{deps: K, ...}` maps the candidate slice of `K` through the input

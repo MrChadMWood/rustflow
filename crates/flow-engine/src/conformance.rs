@@ -55,7 +55,7 @@ mod project_schedules;
 mod protected;
 mod protected_consumers;
 mod prune;
-// AU-11 recovery evaluators.
+// Recovery evaluators.
 mod recovery_evaluators;
 mod retention;
 mod run_selection;
@@ -247,7 +247,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(sensors::cases::<B>());
     cases.extend(automation_partitions::cases::<B>());
     cases.extend(fill::cases::<B>());
-    // AU-11 recovery evaluators.
+    // Recovery evaluators.
     cases.extend(recovery_evaluators::cases::<B>());
     cases.extend(automation_retention::cases::<B>());
     cases.extend(partitions_orders::cases::<B>());

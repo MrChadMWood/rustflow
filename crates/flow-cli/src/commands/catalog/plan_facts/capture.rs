@@ -1,4 +1,4 @@
-//! The capture facts of one reader snapshot (CAP-06): every source with its
+//! The capture facts of one reader snapshot: every source with its
 //! polls and the reported schemas they name, every consumer with its
 //! applications and the counts of its current generation, and every
 //! OpenLineage import with its occurrences and their claims.

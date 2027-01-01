@@ -1,4 +1,4 @@
-//! One PostgreSQL source of a multi-run workspace catalog (R32-M5-02).
+//! One PostgreSQL source of a multi-run workspace catalog.
 //!
 //! Every invocation and attempt of one deployment, its worker registry,
 //! accepted receipts and bundles, recovery holds and trigger evaluations,

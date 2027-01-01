@@ -1,4 +1,4 @@
-//! Schedules as project resources (PC-11, AU-04), on every backend: the
+//! Schedules as project resources, on every backend: the
 //! plan pins the timezone, apply writes the automation row with its initial
 //! cursor and due time, removal retires, declaring again reactivates,
 //! `paused` and `protect` are managed, ownership and target conflicts are
@@ -276,7 +276,7 @@ fn update_and_pause<B: Backend>(h: &mut Harness<B>) {
         )
     };
     apply(&mut e, &base(vec![]));
-    // An evaluation moves the cursor (as AU-02's evaluator does); a plan
+    // An evaluation moves the cursor (as the schedule evaluator does); a plan
     // never compares it.
     let mut evaluated = row(&mut e, "nightly");
     evaluated.cursor = Some((NOW + 5).to_string());
@@ -339,7 +339,7 @@ fn update_and_pause<B: Backend>(h: &mut Harness<B>) {
     // An unmanaged paused schedule is no pending change.
     assert_eq!(e.plan_project(&unset).unwrap().changes, 0);
     // `paused: false` resumes; a managed state an operator changed is drift
-    // (AU-04 operations).
+    // (operator operations).
     let resumed = base(vec![
         value("cron", json!("30 4 * * 1-5")),
         value("paused", json!(false)),

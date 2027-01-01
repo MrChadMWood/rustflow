@@ -76,7 +76,7 @@ pub enum PageKind {
     ReceiptLineage,
     ObservedIndex,
     ObservedDetail,
-    /// Workspace catalog task entities (R32-M5-02).
+    /// Workspace catalog task entities.
     TaskIndex,
     TaskDetail,
 }

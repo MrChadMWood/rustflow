@@ -1,10 +1,11 @@
-//! Schedule ticks and dispatch (AU-02) on every backend: a tick becomes
+//! Schedule ticks and dispatch on every backend: a tick becomes
 //! exactly one run across evaluators and dispatchers, survives a crash or
 //! a lost commit at every point of the failure table (R32-P10, R32-P11,
 //! the schedule half of R32-E), and `catchup`, `start-deadline`,
 //! `max-backlog`, the civil gap and fold rules and the dispatch refusals
-//! behave as PC-11 says (R32-S16 at engine level). Schedule rows are
-//! written through the store, as project apply (AU-04) writes them.
+//! behave as the project configuration's schedules say (R32-S16 at
+//! engine level). Schedule rows are
+//! written through the store, as project apply writes them.
 
 use super::runs::{FLOW, apply};
 use super::*;
@@ -222,7 +223,7 @@ fn one_run<B: Backend>(h: &mut Harness<B>) {
     let summary = e.run_summary(&run).unwrap().unwrap();
     assert_eq!(summary.run.flow.as_deref(), Some(FLOW));
     assert_eq!(summary.run.parameters, marked.payload_digest);
-    // The run carries the tick's context (AU-03's run.context).
+    // The run carries the tick's context (its run.context).
     assert_eq!(
         summary.run.context.as_deref(),
         Some(marked.context.as_str())
@@ -717,7 +718,7 @@ fn nothing_due<B: Backend>(h: &mut Harness<B>) {
 const NEW_YORK: &[u8] =
     include_bytes!("../../../../tests/fixtures/calendar/monthly/America_New_York.tzif");
 
-/// The row project apply (AU-04) writes is the row the evaluator reads: a
+/// The row project apply writes is the row the evaluator reads: a
 /// daily `cron` in America/New_York over the pinned TZif calendar fires at
 /// 02:00 local time each day.
 fn applied<B: Backend>(h: &mut Harness<B>) {

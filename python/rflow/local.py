@@ -1202,7 +1202,7 @@ def run_context():
     return _RUN_CONTEXT
 
 
-# Bounds of one evaluation, as the engine checks them (AU-05).
+# Bounds of one evaluation, as the engine checks them.
 _EVALUATION_REQUESTS = 256
 _CURSOR_BYTES = 3072
 _REQUEST_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
@@ -1425,7 +1425,7 @@ def sensor(function=None, *, every=None):
     return mark if function is None else mark(function)
 
 
-# AU-11 recovery evaluators.
+# Recovery evaluators.
 _HOLD_REASONS = ("prior_dispatch_unresolved", "cancelled_after_admission", "accepted_failure")
 REPEAT_RISK = "possible_overlap_and_duplicate_effects"
 """The exact acknowledgement ``Recovery.authorise_repeat(..., risk=...)`` must
@@ -1603,7 +1603,7 @@ class Recovery:
 
     def __repr__(self):
         return f"Recovery({self.action!r}, {self.reason!r})"
-# End AU-11.
+# End recovery evaluators.
 
 
 def resource(factory):
@@ -2280,7 +2280,7 @@ def _task_options(
         )
     # Inputs and retry on a join are route rows of the native admission
     # table: the execution engine admits them (an input from a predecessor
-    # that may fail must be optional, D6); the old routes refuse them.
+    # that may fail must be optional); the old routes refuse them.
     # Follow-up hooks (on_success, on_failure) keep their old shape.
     if options.get("trigger_rule") in ("on_success", "on_failure") and (
         not options.get("after") or not seen.isdisjoint(("inputs", "retry", "assets", "subsettable"))
@@ -2749,7 +2749,7 @@ def _parameters(node, *, typed_defaults=(), structural=(), as_task=None):
     args = node.args
     parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     parameters.extend(arg for arg in (args.vararg, args.kwarg) if arg is not None)
-    # Admitted annotations: an optional input (D6) ``x: T | None = None``, and
+    # Admitted annotations: an optional input ``x: T | None = None``, and
     # on a task, passive type expressions on a dependency-default parameter
     # (``rows: list[dict] = producer.output``) and on the return.
     is_task = _is_task_function(node) if as_task is None else as_task
@@ -2879,15 +2879,15 @@ _DECLARATION_IMPORTS = frozenset((
     "task", "resource", "RetryTask", "Throttled", "limit", "COMPLETED_EMPTY", "defer",
     "AssetResult",
     "asset", "AssetView", "Uses", "run_context", "sensor", "RunRequest", "Evaluation",
-    # AU-11.
+    # Recovery evaluators.
     "recovery", "Recovery",
-    # R32-M4-01: partition domains, input ports and slices.
+    # Partition domains, input ports and slices.
     "Partitions", "hourly", "daily", "weekly", "monthly", "static", "dynamic", "multi",
     "AssetData", "PortMapping", "window", "latest", "dimensions", "EMPTY", "Slices",
-    # CAP-02 consumers.
+    # Consumers.
     "Batch", "Batches", "UNCHANGED",
     "partition_keys", "partition_window",
-    # CAP-01: sources.
+    # Sources.
     "source", "Source",
 ))
 
@@ -3949,7 +3949,7 @@ def _plan(
                     where, "every task parameter needs exactly one input binding unless it has a default"
                 )
         if "trigger_rule" in options:
-            # D6: a join receives None for an input declared `x: T | None = None`
+            # A join receives None for an input declared `x: T | None = None`
             # whose predecessor did not succeed.
             optional = sorted(_optional_parameters(function) & options["inputs"].keys())
             if optional:
@@ -5428,7 +5428,7 @@ def _execution_request(
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts < 1):
             raise ValueError("max_attempts must be a positive integer")
     elif command in _LINKED_COMMANDS:
-        # Linked runs stay on the old route until migration stage 5.
+        # Linked runs stay on the old route.
         if type(workers) is not int or workers not in (1, 2):
             raise ValueError("workers must be 1 or 2")
         if max_attempts is not None and (type(max_attempts) is not int or max_attempts != 1):
@@ -5493,7 +5493,7 @@ def _execution_request(
     return _ExecutionRequest(args, frame, flags, locations, observe)
 
 
-# The execution engine (migration stage 2). `flow-local` dispatches a run or
+# The execution engine. `flow-local` dispatches a run or
 # resume to it when the request names the engine (`--slots`, `--run`) and the
 # plan has no legacy facet (`flow-local plan route --json`); every other plan
 # keeps its old route unchanged.
@@ -6242,7 +6242,7 @@ def _run_request(
         args.append("--trust-codecs")
     if new_run:
         args.append("--new-run")
-    # The partitions the run covers (R32-M4-01): the native engine run
+    # The partitions the run covers: the native engine run
     # resolves them against the plan's partitioned assets.
     for key in partition:
         args.extend(("--partition", key))

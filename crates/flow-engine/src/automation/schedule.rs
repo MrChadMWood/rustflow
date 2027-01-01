@@ -1,9 +1,9 @@
-//! Schedule evaluation (AU-02): one store transaction per due schedule
+//! Schedule evaluation: one store transaction per due schedule
 //! that computes its ticks in `(cursor, now]` from the stored definition
 //! and pinned calendar, applies `catchup` and `start-deadline`, admits
 //! requests through [`super::admit`] and moves the cursor forward.
 //!
-//! The definition is the document project apply writes (PC-11): the
+//! The definition is the document project apply writes: the
 //! values `cron` or `every`, `timezone`, `calendar`, `catchup.mode`,
 //! `catchup.order`, `catchup.on-failure`, `catchup.batch`,
 //! `start-deadline`, `max-backlog` and `partitions` (the tick-to-partition
@@ -71,7 +71,7 @@ pub struct Definition {
     pub batch: Option<u32>,
     pub start_deadline_ms: Option<i64>,
     pub max_backlog: u32,
-    /// The tick-to-partition rule (PT-08); `None`: ticks select nothing.
+    /// The tick-to-partition rule; `None`: ticks select nothing.
     pub partitions: Option<tick_partitions::Spec>,
 }
 
@@ -172,7 +172,7 @@ pub fn keeps_pending_at_limit(row: &AutomationRow) -> bool {
 
 /// The run context of a tick (section 2.2 of the design): why the run
 /// started, as the canonical document [`crate::context_document`] makes
-/// (AU-03). A schedule has no `params`.
+///. A schedule has no `params`.
 pub fn context(automation: &str, tick: &Tick, previous: Option<&Tick>) -> String {
     context_with(automation, tick, previous, None)
 }
@@ -331,7 +331,7 @@ pub(crate) fn evaluate<T: Tx>(
         return Ok(finish(mutations, next, Some(result), evaluation, 0));
     }
     // The tick-to-partition rule, against the flow's current plan and each
-    // domain's current revision (PT-08).
+    // domain's current revision.
     let mapper = match &definition.partitions {
         None => None,
         Some(spec) => {

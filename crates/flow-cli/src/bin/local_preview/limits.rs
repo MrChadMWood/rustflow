@@ -1,6 +1,6 @@
 //! `rflow limits list|show|pause|resume`: a deployment's named limits,
 //! who holds their slots, who waits, and the operator's pause
-//! (R32-M4-02). Every answer is one JSON document; `--json` says so
+//!. Every answer is one JSON document; `--json` says so
 //! explicitly.
 //!
 //! ```text

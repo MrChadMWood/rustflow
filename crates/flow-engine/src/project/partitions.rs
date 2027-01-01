@@ -1,4 +1,4 @@
-//! Partition domains as project resources (R32-M4-01, PT-05): the
+//! Partition domains as project resources: the
 //! `partitions:` section's dynamic and static domains, and the time domains
 //! derived from code, planned and applied beside flows and automations as
 //! actions of kind `partition_domain`.
@@ -35,7 +35,7 @@
 //! Apply takes the domain rows (lock 10) last, ascending by name, after
 //! every other row of the apply.
 //!
-//! Asset bindings (PT-06): the binding of every partitioned asset the
+//! Asset bindings: the binding of every partitioned asset the
 //! applied flows' plans record (`PlanSpec.partitions.assets`) is a project
 //! resource of kind `asset_partition`, beside the domains. Its values are
 //! its `domain` and `extent`. Flows that bind one asset differently are

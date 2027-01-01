@@ -1,8 +1,9 @@
-//! Differential proof of stage 0: the admission table refuses exactly the
-//! plans the ordered checks it replaced refused, with the same error. The
-//! `legacy` module is a frozen copy of those checks at the stage-0 base
-//! (235a4a33c, `wire.rs` `read_inner` and its validators, `runner.rs` run
-//! and resume matrix); delete it with the stage-0 differential.
+//! Differential proof of the admission table: it refuses exactly the plans
+//! the ordered checks it replaced refused, with the same error. The
+//! `legacy` module is a frozen copy of those checks as they were when the
+//! table replaced them (235a4a33c, `wire.rs` `read_inner` and its
+//! validators, `runner.rs` run and resume matrix); delete it with this
+//! differential.
 
 #![allow(clippy::nonminimal_bool, clippy::too_many_lines)]
 
@@ -733,8 +734,8 @@ fn wire_table_refuses_exactly_what_the_ordered_reader_refused() {
     // (`large_plans_keep_their_size_refusals` compares those), mapping
     // envelopes (covered by the mapped-window tests) or an
     // invalid configured limit (the configured-limit tests). It reads only
-    // old-route frames, so the rows added with the stage 2 dispatcher and
-    // the stage 3 code references are covered by `engine::tests` instead.
+    // old-route frames, so the rows added with the engine dispatcher and
+    // the engine's code references are covered by `engine::tests` instead.
     // Ordered tasks are covered by `order_and_gate_are_admitted_only_on_the_engine`,
     // and predecessors past 64 by `predecessor_bounds_follow_the_route`.
     // The corpus writes no retry `on` list: `engine::tests` covers it.
@@ -968,19 +969,18 @@ fn every_code_is_unique_and_every_row_names_its_exit() {
             rule.code
         );
         assert!(!rule.message.contains('\t') && !rule.message.contains('\n'));
-        match rule.removal {
-            rules::Removal::Stage(stage) => assert!((2..=9).contains(&stage), "{}", rule.code),
-            rules::Removal::Lifted(stage) => assert!(
-                (rules::COMPLETED_STAGE + 1..=9).contains(&stage),
+        match rule.lift {
+            rules::Lift::OldRouteOnly => {}
+            rules::Lift::When(behaviour) | rules::Lift::Semantic(behaviour) => assert!(
+                !behaviour.is_empty() && !behaviour.contains('\t'),
                 "{}",
                 rule.code
             ),
-            rules::Removal::Semantic(reason) => assert!(!reason.is_empty()),
         }
     }
 }
 
-/// Every refusal site of the stage-0 base maps to ledger rows: the ordered
+/// Every refusal site of the replaced checks maps to ledger rows: the ordered
 /// checks of `Plan::read_inner` and its validators, the run/resume matrix,
 /// and the SDK request matrix of `_execution_request` and `_run_request`.
 const OLD_SITES: &[(&str, &[&str])] = &[
@@ -1233,7 +1233,7 @@ const OLD_SITES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Rows the stage 2 dispatcher and the stage 3 code references added; no
+/// Rows the engine dispatcher and the engine's code references added; no
 /// old refusal site precedes them. `ORDER_NOT_ADMITTED` (ordered tasks on an
 /// old route) and `RETRY_ON_NAME` (a retry's `on` list, new with the
 /// engine) have none either.
@@ -1260,13 +1260,13 @@ fn every_old_refusal_site_maps_to_a_ledger_row_and_every_row_to_a_site() {
                 rules::rule(code).is_some(),
                 "{site}: {code} is not a table row"
             );
-            // A row of a completed stage leaves the ledger; it still
+            // A row lifted on the engine leaves the ledger; it still
             // guards the old routes of plans the dispatcher keeps there.
             assert_eq!(
                 ledger
                     .lines()
                     .any(|line| line.split('\t').next() == Some(*code)),
-                !rules::rule(code).unwrap().removal.lifted(),
+                !rules::rule(code).unwrap().lift.lifted(),
                 "{site}: {code} ledger presence"
             );
             mapped.insert(*code);
@@ -1497,7 +1497,7 @@ fn predecessor_bounds_follow_the_route() {
         refused(&frame(65, 0), false),
         ["task finish declares 65 predecessors; at most 64 on the older route"]
     );
-    // Data inputs: the engine's edge bound (W5 D2), 64 on an older route.
+    // Data inputs: the engine's edge bound (each data input is also a predecessor edge), 64 on an older route.
     for inputs in [64, 65, 1000, edges] {
         assert!(refused(&frame(0, inputs), true).is_empty(), "{inputs}");
     }
@@ -1607,7 +1607,7 @@ fn sdk_request_corpus_keeps_every_admission_decision() {
             })
             .count();
         let refused = entry["legacy"] == "refused";
-        // Stage 2 sends every run/resume of a plan without legacy facets to
+        // The dispatcher sends every run/resume of a plan without legacy facets to
         // the execution engine, which withdrew the old scalar route's pins
         // (workers 1 or 2, max_attempts 1, retry x deadline x trigger rule).
         let engine = diagnostics.is_empty()

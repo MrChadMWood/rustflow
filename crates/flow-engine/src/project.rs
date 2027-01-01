@@ -23,7 +23,7 @@
 //! `flow` row names the plan revision new runs use; a run keeps the revision
 //! it was admitted with.
 //!
-//! Ownership, pruning and drift (PC-12): a flow this project applied and no
+//! Ownership, pruning and drift: a flow this project applied and no
 //! longer declares is warned about (`FLOW_MISSING`), ignored, or, with
 //! [`OnMissing::Retire`], retired: its row keeps its revision and values,
 //! new runs are refused with [`FLOW_RETIRED`], and the plan counts its
@@ -139,7 +139,7 @@ pub struct Desired {
     pub policy_values: Vec<Value>,
     /// Every other resource. `route_policy` is refused here.
     pub resources: Vec<DesiredResource>,
-    /// Schedules (PC-11), by name.
+    /// Schedules, by name.
     pub automations: Vec<DesiredAutomation>,
     /// Warnings of the project loader, carried into the plan.
     pub warnings: Vec<Json>,
@@ -151,7 +151,7 @@ pub struct Desired {
     /// Adopt flows and resources another project applied instead of
     /// refusing them (`--take-ownership`).
     pub take_ownership: bool,
-    /// Partition domains (PT-05): the `partitions:` section and the time
+    /// Partition domains: the `partitions:` section and the time
     /// domains derived from code.
     pub partitions: DesiredPartitions,
 }
@@ -607,7 +607,7 @@ pub fn duration_ms(text: &str) -> Option<Option<i64>> {
 
 impl<S: Store> Engine<S> {
     /// The consumers and sources a flow's plan declares and retires
-    /// (CAP-03), as members of its action, with their warnings.
+    ///, as members of its action, with their warnings.
     fn capture_extra(
         tx: &mut S::Tx<'_>,
         entry: &mut Planned,
@@ -1374,7 +1374,7 @@ impl<S: Store> Engine<S> {
             && !replay
         {
             let current = match evaluator {
-                // AU-11 recovery evaluators: begin
+                // Recovery evaluators: begin
                 // A recovery evaluator has one request per hold: the run
                 // is the request's, and its hold is still open.
                 crate::Evaluator::Recovery => {
@@ -1392,7 +1392,7 @@ impl<S: Store> Engine<S> {
                         None => false,
                     }
                 }
-                // AU-11 recovery evaluators: end
+                // Recovery evaluators: end
                 crate::Evaluator::Sensor => tx.load_automation(flow)?.is_some_and(|row| {
                     row.kind == evaluator.automation()
                         && row.evaluation_run.is_some()

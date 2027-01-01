@@ -29,7 +29,7 @@ fn postgres_static_acknowledged_archive() {
     // `rflow history export-engine` exports. The selected run's accepted
     // outcomes are therefore seeded through the native task store, as the
     // other run's members below are, in a `provision-postgres` deployment.
-    // Stage 8 ports these readers to the engine.
+    // These readers still read the native task store.
     let flow = || {
         let mut command = Command::new(&cli);
         command.current_dir(work).env_clear();

@@ -1,4 +1,4 @@
-//! Named limits, `Throttled` (R32-M4-02 item L4) on every backend, on the
+//! Named limits, `Throttled` on every backend, on the
 //! controlled clock: a member's `throttled` failure waits by the
 //! `on-throttle` policy of the limits its dispatch held, is counted apart
 //! from the task's own retries, pauses those limits until the wake, and
@@ -157,7 +157,7 @@ fn due<S: Store>(e: &mut Engine<S>, run: &Submitted) -> RunDue {
 }
 
 fn five_throttles<B: Backend>(h: &mut Harness<B>) {
-    // The acceptance of L4: `retry={"max_retries": 1}` survives five
+    // A throttle is not a failure: `retry={"max_retries": 1}` survives five
     // throttles and still has its one retry.
     let mut call = task("call");
     call.retry = Some(RetryPolicy::fixed(1, DELAY as u64));

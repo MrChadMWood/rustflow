@@ -1,5 +1,5 @@
 //! `rflow backfills create|list|show|pause|resume|cancel|repair`: the
-//! operator commands of backfill campaigns (AU-07). Every answer is one
+//! operator commands of backfill campaigns. Every answer is one
 //! JSON document; `--json` says so explicitly.
 //!
 //! ```text

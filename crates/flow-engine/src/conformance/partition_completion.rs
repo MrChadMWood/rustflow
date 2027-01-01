@@ -1,4 +1,4 @@
-//! Completion with partitions on every backend (R32-M4-01, PT-04b): a
+//! Completion with partitions on every backend: a
 //! success records one materialization per slice it reports, a value or an
 //! accepted empty slice, and one check verdict per declared check per
 //! slice stored with a value; requested coverage (the slices submission

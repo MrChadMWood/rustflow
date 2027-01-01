@@ -170,8 +170,8 @@ slot, `return`, whose bytes are the compact JSON of the scalar reply value.
 
 For each edge the body receives an `InputValue`. A data edge whose predecessor succeeded
 carries that predecessor's output bytes for the edge's slot. An **optional** data edge
-whose predecessor did not succeed carries `None`, and `PythonPrograms` passes Python `None`
-(D6). A required data edge without a value fails the attempt before the body with class
+whose predecessor did not succeed carries `None`, and `PythonPrograms` passes Python `None`.
+A required data edge without a value fails the attempt before the body with class
 `input_unavailable` and `body_started = No`; the validator is expected to have refused
 such a plan. Control edges carry no value and are not passed to the function.
 

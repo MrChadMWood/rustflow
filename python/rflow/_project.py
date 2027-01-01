@@ -144,7 +144,7 @@ DESTINATION_FIELDS = (
     ("region", "text", None, "an `s3://` location's region; derived: `us-east-1`"),
 )
 # The fields of one `lineage.imports.NAME`: where OpenLineage records are
-# read from (CAP-05).
+# read from.
 IMPORT_FIELDS = (
     ("location", "text", None, "a local directory or an `s3://bucket/prefix` location; required"),
     ("credentials", "secret", None, "an `s3://` location's `{env: [ID_VAR, SECRET_VAR]}` or `{file: PATH}`"),
@@ -177,7 +177,7 @@ FLOW_FIELDS = (
     ("max-active-runs", "int", None, "most runs of the flow active at once; unlimited when unset"),
     ("on-limit", "wait|skip", "wait", "a new run at max-active-runs: `wait` for an earlier run to finish, or `skip` and start nothing"),
 )
-# Fields of a flow's `flows.settings.FLOW.backfill` block (AU-10): automatic
+# Fields of a flow's `flows.settings.FLOW.backfill` block: automatic
 # backfill of each schedule of the flow, opt-in. A task opts out with
 # `flows.settings.FLOW.tasks.TASK.backfill: false`.
 BACKFILL_FIELDS = (
@@ -192,7 +192,7 @@ _BACKFILL_MAX = {"max-active": 256, "max-members": 4096}
 # A schedule with automatic backfill: `NAME.fill-KEY` stays a 63-byte name.
 _BACKFILL_SCHEDULE_NAME = 41
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-# Fields of a `schedules.NAME` entry (PC-11). Exactly one of `cron` and
+# Fields of a `schedules.NAME` entry. Exactly one of `cron` and
 # `every`; the `catchup` fields may be given as one scalar mode.
 SCHEDULE_FIELDS = (
     ("flow", "name", None, "the flow the schedule starts; required"),
@@ -210,11 +210,11 @@ SCHEDULE_FIELDS = (
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
     ("protect", "bool", False, "a plan that would retire the schedule fails"),
 )
-# A schedule's `partitions` rule (PT-08): previous, current, all, {last: N}
+# A schedule's `partitions` rule: previous, current, all, {last: N}
 # or {offset: -K}; the engine checks it against the flow at plan.
 _RULE_WORDS = ("previous", "current", "all")
 _RULE_SPAN = 1000
-# Fields of a `triggers.NAME` entry (PC-11, AU-06): a condition over runs,
+# Fields of a `triggers.NAME` entry: a condition over runs,
 # assets and partition slices that starts `flow`.
 TRIGGER_FIELDS = (
     ("flow", "name", None, "the flow the trigger starts; required"),
@@ -234,7 +234,7 @@ _MAX_SCOPE = 256
 _CONDITION_NODES = 32
 _ASSET_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _CONDITION_DEPTH = 8
-# Fields of a `sensors.settings.NAME` entry (AU-05). A sensor is declared by
+# Fields of a `sensors.settings.NAME` entry. A sensor is declared by
 # its `@sensor` code; these only override it.
 SENSOR_FIELDS = (
     ("every", "interval", "1m", "how often the sensor is evaluated, at most, and at least 1m apart; overrides `@sensor(every=...)`"),
@@ -267,7 +267,7 @@ _LIMIT_RATE = re.compile(r"([1-9][0-9]{0,8})/([1-9][0-9]{0,8})?(ms|s|m|h|d)")
 _LIMIT_RATE_UNITS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
 _LIMIT_PERIOD_MS = 30 * 86_400_000
 _LIMIT_JITTER = re.compile(r"(?:100|[1-9]?[0-9])%")
-# AU-11: fields of a `recovery.settings.NAME` entry. A recovery evaluator is
+# Fields of a `recovery.settings.NAME` entry. A recovery evaluator is
 # declared by its `@recovery` code (which carries its selector); `allow` is
 # the grant of authority and is required.
 RECOVERY_FIELDS = (
@@ -278,14 +278,14 @@ RECOVERY_FIELDS = (
     ("paused", "bool", None, "`true` pauses and `false` resumes; unset, pausing is the operator's"),
 )
 # The actions an evaluator may be allowed. reconcile_completion takes a
-# consumer task's consumption result (CAP-04); any other task's retained
+# consumer task's consumption result; any other task's retained
 # result only an operator can supply.
 _RECOVERY_ACTIONS = ("reconcile_completion", "established_non_start", "release_exclusion",
                      "authorise_repeat", "abandon")
 _HOLD_REASONS = ("prior_dispatch_unresolved", "cancelled_after_admission", "accepted_failure")
 _RECOVERY_MAX_ACTIONS = 100
 _TASK_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-# End AU-11.
+# End recovery evaluators.
 # The longest automation name the engine stores.
 _SENSOR_NAME_BYTES = 63
 _SCHEDULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,62}")
@@ -341,7 +341,7 @@ _OVERRIDE_VALUES = {
 }
 # Generate keys the beta does not promise: a project that sets one, at the
 # deployment or in an override, is refused with GENERATION_UNSUPPORTED rather
-# than stored and ignored (PC-09).
+# than stored and ignored.
 _UNSUPPORTED = {
     "catalog.contracts": "RustFlow does not generate data contracts: a contract is an agreement "
                          "its authors state in advance",
@@ -356,11 +356,11 @@ _AUTO_DESTINATION = {
 _FRAGMENT_KEYS = (
     "targets", "destinations", "flows", "generate", "retention", "maintenance", "workers", "schedules",
     "triggers", "sensors",
-    # CAP-05.
+    # Lineage imports.
     "lineage",
-    # AU-11.
+    # Recovery evaluators.
     "recovery",
-    # PT-05.
+    # Partition domains.
     "partitions",
     "limits",
 )
@@ -715,11 +715,11 @@ def _check_shape(document):
     named = {"targets", "destinations", "flows.settings", "generate.overrides", "workers.profiles",
              "workers.groups", "workers.routes", "schedules", "triggers",
              "sensors.settings",
-             # AU-11.
+             # Recovery evaluators.
              "recovery.settings",
-             # PT-05.
+             # Partition domains.
              "partitions", "limits",
-             # CAP-05.
+             # Lineage imports.
              "lineage.imports"}
     for path, reason in _UNSUPPORTED.items():
         node = _lookup(document, f"generate.{path}")
@@ -854,7 +854,7 @@ def _backend(node, path):
         value["schema"] = _text(postgres["schema"][0], f"{path}.postgres.schema", _NAME)
     if "password" in postgres:
         value["password"] = _secret(postgres["password"][0], f"{path}.postgres.password")
-    # Opt-in (D5): `rflow run --apply` creates a missing schema. Shown only when set.
+    # Opt-in: `rflow run --apply` creates a missing schema. Shown only when set.
     if "create-schema" in postgres:
         value["create-schema"] = _value(postgres["create-schema"][0],
                                         f"{path}.postgres.create-schema", "bool")
@@ -1320,7 +1320,7 @@ def _sensor_decorator(node):
 
 def _python_sensors(root, relative, base):
     """The ``@sensor`` functions of a Python flow file, ``{name: sensor}``:
-    each is the one task of an evaluator flow ``BASE.FUNCTION`` (AU-05)."""
+    each is the one task of an evaluator flow ``BASE.FUNCTION``."""
     shown = relative.as_posix()
     try:
         tree, _ = local._parse_source(local._read_source(root / relative))
@@ -1369,7 +1369,7 @@ def _sensor_flow(shown, line, function):
     return {function: {"source": f"{shown}:{line}", **values}}
 
 
-# AU-11 recovery evaluators.
+# Recovery evaluators.
 def _recovery_decorator(node):
     """The ``recovery(...)`` decorator of a function, if any."""
     return isinstance(node, ast.Name) and node.id == "recovery" or (
@@ -1501,7 +1501,7 @@ def _recoveries(document, flows):
                                        child.where)
         out[name] = resolved
     return out
-# End AU-11.
+# End recovery evaluators.
 
 
 def _yaml_flow(root, relative, document, flow_path):
@@ -1607,7 +1607,7 @@ def _discover(root, flow_paths, explicit_paths, groups_out, limit_calls_out=None
                         "where": where, "function": found["function"], "every": found["every"],
                         "tasks": _sensor_flow(relative.as_posix(), found["line"], found["function"]),
                     }
-                # AU-11: a @recovery function is an evaluator flow too.
+                # A @recovery function is an evaluator flow too.
                 for evaluator, found in _python_recoveries(root, relative, base).items():
                     where = f"{relative.as_posix()}:{found['line']}"
                     if evaluator in flows:
@@ -1802,7 +1802,7 @@ def _order_settings(flows, settings, warnings):
 
 
 def _backfill_settings(fields, name, flow):
-    """A flow's automatic backfill block and its task exclusions (AU-10):
+    """A flow's automatic backfill block and its task exclusions:
     ``flow["backfill"]`` is the resolved block, or absent."""
     path = f"flows.settings.{name}"
     block = fields.get("backfill", (None,))[0]
@@ -1960,7 +1960,7 @@ def _schedule_value(node, path, kind):
 
 
 def _schedules(document, flows):
-    """``schedules.NAME`` entries with their effective values (PC-11)."""
+    """``schedules.NAME`` entries with their effective values."""
     node = _lookup(document, "schedules")
     out = {}
     if node is None:
@@ -2018,7 +2018,7 @@ _STATIC_KEYS = 4096
 
 
 def _partitions(document):
-    """``partitions.NAME`` domains with their effective values (PT-05): the
+    """``partitions.NAME`` domains with their effective values: the
     dynamic and static domains a project shares by name. Time domains come
     from code with their assets."""
     node = _lookup(document, "partitions")
@@ -2174,7 +2174,7 @@ def _limits(document, tasks, groups):
 
 
 def _triggers(document, flows):
-    """``triggers.NAME`` entries with their effective values (PC-11, AU-06)."""
+    """``triggers.NAME`` entries with their effective values."""
     node = _lookup(document, "triggers")
     out = {}
     if node is None:
@@ -2222,7 +2222,7 @@ def _triggers(document, flows):
 def _sensors(document, flows):
     """Each sensor (a ``@sensor`` evaluator flow) with its effective values:
     ``flow`` (its evaluator flow, of the same name), ``every`` and ``paused``,
-    which ``sensors.settings.NAME`` may override (AU-05)."""
+    which ``sensors.settings.NAME`` may override."""
     node = _lookup(document, "sensors.settings")
     declared = _map(node, "sensors.settings") if node is not None else {}
     sensors = {name: flow for name, flow in flows.items() if flow["kind"] == "sensor"}
@@ -2501,7 +2501,7 @@ def load(path=None, *, target=None):
     settings["schedules"].update(_schedules(merged, flows))
     settings["triggers"] = _triggers(merged, flows)
     settings["sensors"] = _sensors(merged, flows)
-    # AU-11.
+    # Recovery evaluators.
     settings["recovery"] = _recoveries(merged, flows)
     _order_settings(flows, settings, warnings)
     settings["partitions"].update(_partitions(merged))
@@ -2569,7 +2569,7 @@ _ACCEPTS = {
     "rule": "trigger rule",
     "cron": "cron expression",
     "interval": "an interval such as `15m` (at least `60s`)",
-    # AU-11 recovery evaluators
+    # Recovery evaluators.
     "recovery actions": "list of `established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon`",
     "recovery age": "a duration such as `30s`, `10m` or `1h`",
     "timezone": "IANA timezone name",
@@ -2752,7 +2752,7 @@ def _entry(path, leaf):
 def _sdk_plan(root, flow):
     """The SDK plan frame of a flow, as ``rflow deploy submit`` compiles it."""
     try:
-        if flow["kind"] in ("sensor", "recovery"):  # AU-11: recovery too.
+        if flow["kind"] in ("sensor", "recovery"):  # Recovery evaluators too.
             # The one task of the evaluator flow is the sensor body; the
             # worker imports the module as the engine imports a flow's.
             source = local._read_source(root / flow["file"])
@@ -2969,7 +2969,7 @@ def _automations(settings):
             "calendar": {"zone": zone, "start_utc": start_utc, "end_utc": end_utc,
                          "tzif": base64.b64encode(tzif).decode("ascii") if tzif else None},
         })
-    # Automatic backfill (AU-10): one policy `SCHEDULE.fill` per schedule of
+    # Automatic backfill: one policy `SCHEDULE.fill` per schedule of
     # a flow with a `backfill` block, kept as a project condition.
     for name, subtree in sorted(settings["schedules"].items()):
         if name == "on-missing":
@@ -2987,19 +2987,19 @@ def _automations(settings):
         values += [_entry(path, leaf) for path, leaf in _flatten(block)]
         out.append({"kind": "condition", "name": f"{name}.fill", "flow": flow,
                     "values": sorted(values, key=lambda value: value["path"])})
-    # Triggers (AU-06) are automations of kind `condition`, without a calendar.
+    # Triggers are automations of kind `condition`, without a calendar.
     for name, subtree in sorted(settings.get("triggers", {}).items()):
         out.append({
             "kind": "condition", "name": name, "flow": subtree["flow"]["value"],
             "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
         })
-    # Sensors (AU-05) are automations of kind `sensor`, without a calendar.
+    # Sensors are automations of kind `sensor`, without a calendar.
     for name, subtree in sorted(settings.get("sensors", {}).items()):
         out.append({
             "kind": "sensor", "name": name, "flow": subtree["flow"]["value"],
             "values": [_entry(path, leaf) for path, leaf in _flatten(subtree)],
         })
-    # AU-11: recovery evaluators are automations of kind `recovery`.
+    # Recovery evaluators are automations of kind `recovery`.
     for name, subtree in sorted(settings.get("recovery", {}).items()):
         out.append({
             "kind": "recovery", "name": name, "flow": subtree["flow"]["value"],
@@ -3090,7 +3090,7 @@ def _desired(document, root, target, prune=False, take_ownership=False):
             values += [_entry(f"tasks.{task}.{path}", leaf)
                        for path, leaf in _flatten({field: value for field, value in fields.items()
                                                    if field != "source"})]
-        # The backfill block is its policies', not the flow's (AU-10).
+        # The backfill block is its policies', not the flow's.
         values += [_entry(path, leaf)
                    for path, leaf in _flatten(settings["flows"]["settings"][flow["name"]])
                    if not path.startswith("backfill.")]
@@ -3306,7 +3306,7 @@ def _apply_command(options):
 
 def _capture_changes(action, changes):
     """The lines of a flow action's consumers and sources the plan adds or
-    removes (CAP-03), with each consumer's pending count."""
+    removes, with each consumer's pending count."""
     out = []
     for consumer in action.get("consumers", ()):
         if consumer["change"] in changes:

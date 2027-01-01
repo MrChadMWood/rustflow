@@ -1,4 +1,4 @@
-//! The partition facts of a reader snapshot (R32-M4-01, PT-10): each
+//! The partition facts of a reader snapshot: each
 //! domain the snapshot holds with its current revision (a static domain's
 //! keys, a time domain's timezone), each asset's binding, each run's
 //! pinned selections and each invocation's pinned input slices. Stored

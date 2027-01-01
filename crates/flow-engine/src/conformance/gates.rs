@@ -1,4 +1,4 @@
-//! Guard 9 on every backend (R32-M4-04): a task's gate over its
+//! Guard 9 on every backend: a task's gate over its
 //! predecessors' facts and assets' current evidence, decided in the claim
 //! transaction.
 //!

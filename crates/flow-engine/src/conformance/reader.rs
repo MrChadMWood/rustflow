@@ -942,7 +942,7 @@ where
     assert_eq!(pending(&mut store), (false, false));
 }
 
-/// The `automation_evaluations` dataset's reservations (PT-10b): a live
+/// The `automation_evaluations` dataset's reservations: a live
 /// automation's batch waits until `limit` evaluations above its watermark
 /// exist, an ended one's remainder goes in a last batch, an open batch is
 /// resumed, and the acknowledgement records the pin and moves
@@ -1257,7 +1257,7 @@ where
     assert_ne!(bare.digest(), skipped.digest());
 }
 
-/// R32-M4-01 PT-10 at the reader: a keyed producer run (`eu` a value with a
+/// Partitions at the reader: a keyed producer run (`eu` a value with a
 /// passing check, `us` accepted empty, the whole totals) and a consumer
 /// run pinning both slices. A deployment snapshot reads every selection,
 /// pin, domain and binding; a run scope its own selection and pins and
@@ -1428,7 +1428,7 @@ where
     assert_eq!(keys, ["eu", "fr", "us"]);
 }
 
-/// CAP-06: the snapshot reads every capture record (a source and its poll,
+/// The snapshot reads every capture record (a source and its poll,
 /// a consumer with its applications and counts, an import with its
 /// occurrences); a run scope holds its own polls and applications with what
 /// they name and no imported lineage; and a finished run's manifest carries

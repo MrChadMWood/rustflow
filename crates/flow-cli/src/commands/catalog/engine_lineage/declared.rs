@@ -20,7 +20,7 @@
 //! declared physical dataset with the key as a symlink ([`asset_event`],
 //! [`super::physical`]): the `rflow_asset` facet (its declared roles and the
 //! task parameters bound to it) and, for what its declaration says about
-//! it (R32-G07), the standard `documentation`, `ownership` and `tags`
+//! it, the standard `documentation`, `ownership` and `tags`
 //! dataset facets ([`descriptive_facets`]). A field it does not declare
 //! is absent.
 //!
@@ -208,7 +208,7 @@ pub(super) fn events(
                     }
                 }
             }
-            // Asset input ports (R32-M4-01): each asset read once, with
+            // Asset input ports: each asset read once, with
             // its domain and every port's mapping and missing policy.
             let ports = plan.partitions.ports.get(task);
             let mut port_assets: BTreeMap<&str, Vec<Value>> = BTreeMap::new();

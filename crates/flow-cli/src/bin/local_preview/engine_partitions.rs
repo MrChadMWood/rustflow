@@ -1,4 +1,4 @@
-//! The partition selection of a run command (R32-M4-01): `--partition
+//! The partition selection of a run command: `--partition
 //! [DOMAIN=]KEY` (repeatable), `--partitions [DOMAIN=]FIRST..LAST` or
 //! `--partitions [DOMAIN=]all`, and `--dry-run`, which shows the port
 //! slices the run would have ([`flow_engine::Engine::plan_slices`]) and

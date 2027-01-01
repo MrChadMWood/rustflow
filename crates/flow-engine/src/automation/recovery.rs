@@ -1,4 +1,4 @@
-//! Recovery evaluators (AU-11): an automation of kind `recovery` whose
+//! Recovery evaluators: an automation of kind `recovery` whose
 //! evaluations are runs of its one-task evaluator flow, one per open hold
 //! its selector matches. The body reads the hold and returns one resolution
 //! action or none; the completion transaction that accepts the body's
@@ -288,7 +288,7 @@ pub(crate) struct Facts {
     /// The held task's order, `{stream, position, waiting}`
     /// ([`crate::order::hold_order`]), when it is ordered.
     order: Option<Json>,
-    /// What the held invocation was given of its consumer ports (CAP-04):
+    /// What the held invocation was given of its consumer ports:
     /// one entry per consumer, with the operation identity the target
     /// records it by.
     consumption: Vec<Json>,
@@ -860,7 +860,7 @@ impl<S: Store> Engine<S> {
 /// A run that is not a request of a recovery evaluator applies nothing.
 /// What accepting a recovery evaluator's result writes, and the
 /// consumption a `reconcile_completion` it applied reports for the held
-/// invocation (CAP-04).
+/// invocation.
 #[derive(Default)]
 pub(crate) struct Accepted {
     pub mutations: Vec<Mutation>,
@@ -1048,7 +1048,7 @@ pub(crate) fn accept<T: Tx>(
             risk: decision.risk.clone().unwrap_or_default(),
         },
         ResolutionAction::Abandon => Resolve::Abandon,
-        // CAP-04: a consumer task's held dispatch is reconciled from the
+        // A consumer task's held dispatch is reconciled from the
         // consumption result the evaluator looked up in the target; any
         // other task's needs its retained result, which only an operator
         // supplies.

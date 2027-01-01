@@ -1,5 +1,5 @@
 //! Sources, consumers and imported lineage of an engine source, as the
-//! catalog shows them (CAP-06): every source with its polls, every consumer
+//! catalog shows them: every source with its polls, every consumer
 //! with its applications and current counts, every import with its
 //! occurrences and the claims they make. Rows are as stored; nothing here
 //! decides what is pending.

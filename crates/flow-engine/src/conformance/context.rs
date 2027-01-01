@@ -1,4 +1,4 @@
-//! The run context (`run.context`, AU-03): why a run started, stored with
+//! The run context (`run.context`): why a run started, stored with
 //! the run, handed to every admission, and part of the run's identity, so
 //! the same run key with a changed context conflicts (R32-S14, the payload
 //! clause), on every backend.

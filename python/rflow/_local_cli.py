@@ -85,11 +85,11 @@ DELEGATED = (
 
 
 def _delegated_owner(argv):
-    # AU-11: `recovery evaluate --dry-run` runs a body here; every other
+    # `recovery evaluate --dry-run` runs a body here; every other
     # recovery verb is native.
     if argv[:2] == ["recovery", "evaluate"]:
         return "_local_deployment"
-    # CAP-05: `lineage imports` reads a deployment; `lineage emit` is parsed
+    # `lineage imports` reads a deployment; `lineage emit` is parsed
     # here.
     if argv[:2] == ["lineage", "imports"]:
         return "_local_deployment"

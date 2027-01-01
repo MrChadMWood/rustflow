@@ -1,8 +1,8 @@
-//! Trigger conditions over partition slices (AU-06 part b, R32-M4-01
-//! section 6.2; R32-S15 over mapped slices) on every backend.
+//! Trigger conditions over partition slices (R32-S15 over
+//! mapped slices) on every backend.
 //!
 //! A trigger applied from the project whose subjects are bound to the
-//! static domain `regions` is evaluated per candidate slice with PT-07's
+//! static domain `regions` is evaluated per candidate slice with its partition
 //! statuses: it becomes true for the slices whose mapped upstream slices
 //! are materialized and whose own slice is missing or stale, and requests
 //! exactly those partitions, one run each, whose run pins the selection.

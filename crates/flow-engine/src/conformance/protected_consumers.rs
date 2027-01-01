@@ -1,5 +1,5 @@
-//! Protected consumption on every backend (CAP-04 of
-//! `docs/architecture/capture-consumption.md`): a once-only consumer
+//! Protected consumption on every backend
+//! (`docs/architecture/capture-consumption.md`): a once-only consumer
 //! task's applications are its once targets. A lost dispatch is held with
 //! the versions it was given admitted to it, never given to another run,
 //! and the whole target it records reserved; an old completion is stale;

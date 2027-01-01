@@ -1,5 +1,5 @@
 //! `rflow lineage imports list|show|step` and the importer of the
-//! `lineage.import` maintenance job (CAP-05): OpenLineage records read from
+//! `lineage.import` maintenance job: OpenLineage records read from
 //! the locations the applied project's `lineage.imports` names, kept with
 //! their raw bytes and where they were read, then projected. Every answer
 //! is one JSON document; `--json` says so explicitly.

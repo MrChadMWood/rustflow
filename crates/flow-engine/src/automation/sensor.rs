@@ -1,4 +1,4 @@
-//! Sensor evaluation (AU-05): a sensor is an automation whose evaluations
+//! Sensor evaluation: a sensor is an automation whose evaluations
 //! are runs of its one-task evaluator flow. The evaluator body reads the
 //! sensor's cursor and returns requests and a new cursor (an
 //! [`Evaluation`]); the completion transaction that accepts the body's
@@ -28,7 +28,7 @@
 //!   outstanding, the sensor is paused or retired, or its evaluator flow
 //!   cannot run.
 //!
-//! The evaluator kind is general: AU-11's recovery evaluators reuse this
+//! The evaluator kind is general: recovery evaluators reuse this
 //! path with their own [`crate::Evaluator`] kind and result words.
 //!
 //! See "Sensors" in this crate's `ARCHITECTURE.md`.
@@ -658,7 +658,7 @@ pub(crate) fn accept<T: Tx>(
         );
         return Ok(vec![refused, update(next)]);
     }
-    // Membership (PT-08): each domain the evaluation discovers or retires
+    // Membership: each domain the evaluation discovers or retires
     // keys of, locked after the automation and request rows, in name order
     // (lock 9 is a leaf). Accepted with the requests and the cursor, or the
     // whole evaluation is refused and nothing is applied.

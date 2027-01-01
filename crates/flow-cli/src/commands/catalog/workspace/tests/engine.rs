@@ -492,7 +492,7 @@ fn lineage_of(db: &Path) -> crate::commands::catalog::engine_lineage::Export {
     events(&snapshot, None, Options::default()).unwrap()
 }
 
-/// AU-08: a run a schedule started carries `rflow_trigger` and the
+/// A run a schedule started carries `rflow_trigger` and the
 /// standard `nominalTime` on its own events (never on its attempts, whose
 /// parent stays the run); a sensor's evaluator run is left out unless
 /// evaluations are included, and a manual run has neither facet.
@@ -1139,7 +1139,7 @@ fn version_text(value: &Value) -> &str {
     value.as_str().expect("a version ID")
 }
 
-/// AU-08: an engine automation projects into the Automations collection
+/// An engine automation projects into the Automations collection
 /// with its state, definition, next due, evaluations (with explanation) and
 /// requests linked to their runs, and the run it started says so.
 #[test]
@@ -1395,7 +1395,7 @@ fn flow_document(name: &str, values: &[(&str, Value)]) -> read::FlowDocument {
     }
 }
 
-/// PC-09: the catalog and lineage exports apply each registered flow's
+/// The catalog and lineage exports apply each registered flow's
 /// `generate.*` overrides, and carry task source only with
 /// `source-in-exports`: a flow with `lineage.emit: false` and
 /// `catalog.export: false` has no run in either, and a flow with

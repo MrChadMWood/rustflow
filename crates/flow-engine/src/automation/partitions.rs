@@ -1,4 +1,4 @@
-//! A schedule's `partitions:` rule (R32-M4-01 section 6.1, PT-08 part a):
+//! A schedule's `partitions:` rule:
 //! a tick is an instant and a partition a data interval, joined only by
 //! this rule. Each due tick maps to the selection its run carries in
 //! `context.partitions`; the request key stays the tick instant.

@@ -213,7 +213,7 @@ fn due_automations_skip_a_row_another_evaluator_holds() {
     );
 }
 
-/// AU-02: four connections evaluate and dispatch one schedule at once, on
+/// Four connections evaluate and dispatch one schedule at once, on
 /// a frozen clock with three ticks due under `catchup: all`. Each tick ends
 /// with one request and one run `hourly:KEY`, whatever the interleaving of
 /// the row locks and run submissions.

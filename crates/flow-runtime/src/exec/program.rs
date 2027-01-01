@@ -263,7 +263,7 @@ pub enum Outcome {
         checkpoint: Vec<u8>,
         report: AttemptReport,
     },
-    /// An evaluator task's success (a sensor's body, AU-05): its result is
+    /// An evaluator task's success (a sensor's body): its result is
     /// the evaluation the completion applies, not an output.
     Evaluated {
         evaluation: flow_engine::Evaluation,

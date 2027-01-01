@@ -2,8 +2,8 @@
 //! and members, asset bindings, a run's pinned selection, an invocation's
 //! pinned asset inputs, and the evaluation export watermark.
 //!
-//! The model is `evidence/development/r32-partitions-design` section 3. The
-//! engine decides; these are the rows it reads and writes.
+//! The engine's partition model is in `crates/flow-engine/ARCHITECTURE.md`
+//! (Partitions). The engine decides; these are the rows it reads and writes.
 
 use crate::rows::vocabulary;
 

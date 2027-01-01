@@ -1,4 +1,4 @@
-//! One native source of a multi-run workspace catalog (R32-M5-02 / M5-04).
+//! One native source of a multi-run workspace catalog.
 //!
 //! Every invocation and attempt (accepted or not), the worker registry, the
 //! accepted materializations, completed-empty outputs and check proposals of

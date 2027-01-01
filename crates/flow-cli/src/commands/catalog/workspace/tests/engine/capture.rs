@@ -1,4 +1,4 @@
-//! CAP-06 at the read model: a capturing task polls source `orders` and
+//! Capture at the read model: a capturing task polls source `orders` and
 //! lands `sales:orders`; a consumer port applies the versions; an import
 //! holds one imported OpenLineage record. The catalog lists the source with
 //! its polls and schema history, the consumer with its applications, each

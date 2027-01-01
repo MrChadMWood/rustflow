@@ -1,5 +1,5 @@
-//! Consumers on every backend (CAP-02 of
-//! `docs/architecture/capture-consumption.md`): a consumer port selects
+//! Consumers on every backend
+//! (`docs/architecture/capture-consumption.md`): a consumer port selects
 //! the oldest pending versions of an asset at an invocation's first
 //! admission and keeps exactly that selection, with one operation
 //! identity, across a retry and a recovery; an accepted success confirms
@@ -9,7 +9,7 @@
 //! gap and `reprocess` starts a new generation; an `UNCHANGED` slot writes
 //! no materialization; an unconsumed version is kept by retention; a
 //! trigger over `{consumer: NAME, is: pending}` requests a load while
-//! versions are pending, once per pending state (CAP-03).
+//! versions are pending, once per pending state.
 
 use super::*;
 use crate::assets::TaskAssets;
@@ -497,7 +497,7 @@ fn unconsumed_retention<B: Backend>(h: &mut Harness<B>) {
     assert!(!kept(&mut e).contains("unconsumed"), "{}", kept(&mut e));
 }
 
-/// CAP-03 at the engine (R32-W04, R32-P25): a trigger whose `when` is
+/// Consumer triggers at the engine (R32-W04, R32-P25): a trigger whose `when` is
 /// `{consumer: NAME, is: pending}` requests its flow while the consumer
 /// has pending versions. A failed load voids its selection, so the
 /// versions are pending again but the evidence is the same: no second
@@ -662,7 +662,7 @@ fn pending_trigger<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(warnings[0]["pending"], 1);
 }
 
-/// CAP-06 restore: a copy keeps the source and its polls, the consumer and
+/// Capture restore: a copy keeps the source and its polls, the consumer and
 /// its applications; validation finds every application's materialization
 /// and every poll's commit, so the copy activates.
 fn restored_capture<B: Backend>(h: &mut Harness<B>) {

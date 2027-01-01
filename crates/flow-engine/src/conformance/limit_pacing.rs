@@ -1,4 +1,4 @@
-//! Named limits, in-body pacing (R32-M4-02 item L5) on every backend, on
+//! Named limits, in-body pacing on every backend, on
 //! the controlled clock: an admission names the limits its dispatch holds
 //! and how its body may pace itself by an exclusive one; what the body
 //! reports of its last unit moves the limit's one stored time in the

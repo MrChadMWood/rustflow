@@ -1,5 +1,5 @@
 //! `rflow sources list|show|polls|reset`: a deployment's sources, the polls
-//! each accepted and the operator's reset (CAP-01). Every answer is one
+//! each accepted and the operator's reset. Every answer is one
 //! JSON document; `--json` says so explicitly.
 //!
 //! ```text

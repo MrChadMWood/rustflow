@@ -1,4 +1,4 @@
-//! Prune, adoption and drift of project desired state (PC-12), on every
+//! Prune, adoption and drift of project desired state, on every
 //! backend: retired flows finish their runs and refuse new ones, protected
 //! flows fail the plan, hand-published policies are adopted or drifted, and
 //! a retired flow keeps its active-run limit.

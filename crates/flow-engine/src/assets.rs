@@ -12,7 +12,7 @@
 //! is exactly an accepted value in a declared asset slot, and a verdict is
 //! exactly what the task reported. A verdict never decides the outcome.
 //!
-//! Partitions (R32-M4-01, PT-04b). A slot holding a partitioned asset is
+//! Partitions. A slot holding a partitioned asset is
 //! keyed ([`crate::plan::SlotContract::keyed`]): a success carries one
 //! instance `SLOT@KEY` per slice it reports. Each reported slice is one
 //! record, `(asset, key)`, with the slice's `order_key`:

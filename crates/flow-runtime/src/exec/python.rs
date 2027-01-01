@@ -66,7 +66,7 @@
 //! check's asset; its succeeded reply may carry
 //! `"checks": {name: "pass" | "fail" | "error"}`, only for declared names.
 //!
-//! Partitions (R32-M4-01): a keyed slot (one that holds a partitioned asset)
+//! Partitions: a keyed slot (one that holds a partitioned asset)
 //! names the slices its attempt produces in `"slices": {slot: {"asset",
 //! "domain", "reported", "keys": [...], "windows": [[start_s, end_s] |
 //! null, ...]}}`. The succeeded reply then carries `"slices": {slot: {"values":
@@ -88,7 +88,7 @@
 //! select the domain), which `partition_keys` reads outside the task's own
 //! outputs.
 //!
-//! Sources (CAP-01): a task that captures from a source receives
+//! Sources: a task that captures from a source receives
 //! `"source": {"parameter", "name", "revision", "cursor"}` (the cursor
 //! `null` before the first poll), and its succeeded reply must carry
 //! `"capture": {"coverage": "batch" | "empty", "cursor"?, "range"?, "gap"?,
@@ -970,7 +970,7 @@ fn spent_units(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireEvaluation {
-    // AU-11: a recovery evaluator's reply carries `recovery` and no
+    // A recovery evaluator's reply carries `recovery` and no
     // requests or cursor, so both default.
     #[serde(default)]
     requests: Vec<WireRequest>,
@@ -980,16 +980,16 @@ struct WireEvaluation {
     more: bool,
     #[serde(default)]
     recovery: Option<WireRecovery>,
-    /// PT-08: dynamic partition keys found and retired, by domain.
+    /// Dynamic partition keys found and retired, by domain.
     #[serde(default)]
     discoveries: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     retirements: BTreeMap<String, Vec<String>>,
 }
 
-// AU-11 recovery evaluators: `{"action": NAME | null, "reason": TEXT,
+// Recovery evaluators: `{"action": NAME | null, "reason": TEXT,
 // "evidence": TEXT | null, "risk": TEXT | null}`, and for a consumer's
-// `reconcile_completion` (CAP-04) `"receipt": TEXT, "changed_rows": N | null`. Evidence that is not
+// `reconcile_completion` `"receipt": TEXT, "changed_rows": N | null`. Evidence that is not
 // already a digest is recorded as the digest of its UTF-8 text, the form
 // every resolution's evidence takes; an unknown action name is passed on
 // as an invalid decision for the engine to refuse.
@@ -1003,7 +1003,7 @@ struct WireRecovery {
     evidence: Option<String>,
     #[serde(default)]
     risk: Option<String>,
-    /// CAP-04: `reconcile_completion`'s consumption result.
+    /// `reconcile_completion`'s consumption result.
     #[serde(default)]
     receipt: Option<String>,
     #[serde(default)]
@@ -1033,7 +1033,7 @@ impl WireRecovery {
         })
     }
 }
-// End AU-11.
+// End recovery evaluators.
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1041,14 +1041,14 @@ struct WireRequest {
     flow: String,
     key: String,
     params: Value,
-    /// PT-08: the run's partition selection, or `null`.
+    /// The run's partition selection, or `null`.
     #[serde(default)]
     partitions: Value,
 }
 
 impl WireEvaluation {
     /// The engine's evaluation: documents in canonical JSON. `None` when a
-    /// recovery decision names an action the engine does not know (AU-11).
+    /// recovery decision names an action the engine does not know.
     fn evaluation(self) -> Option<Evaluation> {
         let canonical = flow_engine::project::canonical;
         let recovery = match self.recovery {

@@ -1712,7 +1712,7 @@ pub const TABLES: &[Table] = &[
         checks: &[],
         deletable: Deletion::Always,
     },
-    // A source a capturing task polls (CAP-01): its revision, raised by
+    // A source a capturing task polls: its revision, raised by
     // every accepted poll and reset, and the opaque cursor the next poll
     // reads. Written under the source's scope anchor (lock 8). Never
     // deleted.

@@ -1,6 +1,6 @@
-//! Automations as project resources (PC-11, AU-04): `schedules:` entries
-//! and `triggers:` entries (automations of kind `condition`, AU-06)
-//! and sensors (AU-05) planned and applied beside flows.
+//! Automations as project resources: `schedules:` entries
+//! and `triggers:` entries (automations of kind `condition`)
+//! and sensors planned and applied beside flows.
 //!
 //! A trigger takes the same actions and operational columns as a schedule
 //! below, without a calendar: its `when` is checked at plan time
@@ -12,7 +12,7 @@
 //! effective values (path, value, origin, source), as a flow's or a
 //! resource's are, with one derived value the plan adds, `calendar`: the
 //! timezone's offset table pinned at plan time (see [`pin_calendar`]). The
-//! paths are listed in `docs/architecture/project-configuration.md` (PC-11).
+//! paths are listed in `docs/architecture/project-configuration.md`.
 //!
 //! Actions: `create`, `update`, `adopt`, `reactivate` and `retire`. Removing
 //! a schedule from the project retires it by default (`schedules.on-missing:
@@ -32,13 +32,13 @@
 //! A cursor is decimal Unix milliseconds, "evaluated through": ticks in
 //! `(cursor, now]` are due. "now" is the apply transaction's database time.
 //!
-//! A sensor (AU-05) is declared by its `@sensor` code, not a project entry:
+//! A sensor is declared by its `@sensor` code, not a project entry:
 //! its automation is named like its evaluator flow, targets that flow, has
 //! no calendar and starts with no cursor. Apply never moves a sensor's
 //! cursor (only `rflow sensors reset` does), and a sensor no longer in the
 //! code is always retired, whatever `schedules.on-missing` says.
 //!
-//! A recovery evaluator (AU-11) is declared by its `@recovery` code with its
+//! A recovery evaluator is declared by its `@recovery` code with its
 //! `recovery.settings` entry (`allow` is required): its automation is named
 //! like its evaluator flow, targets that flow, has no calendar and no cursor
 //! at first, and its settings are checked against the desired flows at
@@ -72,9 +72,9 @@ const PROJECT_KINDS: &[AutomationKind] = &[
     AutomationKind::Schedule,
     AutomationKind::Condition,
     AutomationKind::Sensor,
-    // AU-11 recovery evaluators: begin
+    // Recovery evaluators: begin
     AutomationKind::Recovery,
-    // AU-11 recovery evaluators: end
+    // Recovery evaluators: end
 ];
 
 /// Most bytes of one zone's TZif data.
@@ -318,7 +318,7 @@ pub(super) fn plan<T: Tx>(
         let mut values = automation.values.clone();
         values.retain(|value| value.path != "calendar");
         if automation.kind == AutomationKind::Condition && fill::is_policy_values(&values) {
-            // An automatic backfill policy (AU-10), derived from a flow's
+            // An automatic backfill policy, derived from a flow's
             // `backfill:` block for one of its schedules.
             let plan = &desired
                 .flows
@@ -345,7 +345,7 @@ pub(super) fn plan<T: Tx>(
                     )
                 })?;
         } else if automation.kind == AutomationKind::Condition {
-            // A trigger (AU-06): its `when` is checked here; it has no
+            // A trigger: its `when` is checked here; it has no
             // calendar.
             let checked = value(&values, "when")
                 .ok_or_else(|| condition::Refused {
@@ -379,15 +379,15 @@ pub(super) fn plan<T: Tx>(
         } else if automation.kind == AutomationKind::Schedule {
             values.push(schedule_calendar(automation, stored.as_ref())?);
         }
-        // AU-11 recovery evaluators: begin
+        // Recovery evaluators: begin
         if automation.kind == AutomationKind::Recovery {
             crate::automation::recovery::check(&automation.name, &values, &desired.flows)?;
         }
-        // AU-11 recovery evaluators: end
+        // Recovery evaluators: end
         let values = sorted(values, &format!("{kind} {}", automation.name))?;
         if automation.kind == AutomationKind::Schedule {
             let definition = checked(&automation.name, &values)?;
-            // The tick-to-partition rule against the flow's plan (PT-08).
+            // The tick-to-partition rule against the flow's plan.
             let plan = &desired
                 .flows
                 .iter()
@@ -445,7 +445,7 @@ pub(super) fn plan<T: Tx>(
                     }
                 });
                 // The project sets `paused` and an operator's pause or resume
-                // disagrees with it: drift (PC-12), shown with the state it
+                // disagrees with it: drift, shown with the state it
                 // restores. A changed value is an `update` anyway.
                 if let Some(want) = want.filter(|want| *want != row.state)
                     && entry.forced.is_none()
@@ -474,7 +474,7 @@ pub(super) fn plan<T: Tx>(
         // the project, or a sensor removed from the code, is always retired
         // (`protect: true` refuses that).
         let on_missing = match row.kind {
-            // AU-11 recovery evaluators: `| AutomationKind::Recovery`.
+            // Recovery evaluators: `| AutomationKind::Recovery`.
             AutomationKind::Condition | AutomationKind::Sensor | AutomationKind::Recovery => {
                 OnMissing::Retire
             }
@@ -706,7 +706,7 @@ pub(super) fn apply<T: Tx>(
                 .ok_or_else(|| refusal("PROJECT_PLAN_DIGEST", "an automation has no flow"))?;
             let cursor = match value(&action.values, "start").and_then(Json::as_str) {
                 // A sensor starts without a cursor: its body decides. A
-                // recovery evaluator's cursor is its scan position (AU-11).
+                // recovery evaluator's cursor is its scan position.
                 _ if matches!(kind, AutomationKind::Sensor | AutomationKind::Recovery) => None,
                 Some(text) => Some(
                     start_ms(text)
@@ -758,7 +758,7 @@ pub(super) fn apply<T: Tx>(
                     row.state = AutomationState::Retired;
                     row.due_at_ms = None;
                 }
-                // AU-11 recovery evaluators: `| AutomationKind::Recovery`.
+                // Recovery evaluators: `| AutomationKind::Recovery`.
                 "reactivate"
                     if matches!(kind, AutomationKind::Sensor | AutomationKind::Recovery) =>
                 {

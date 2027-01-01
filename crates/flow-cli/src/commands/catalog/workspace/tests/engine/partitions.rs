@@ -1,4 +1,4 @@
-//! R32-M4-01 PT-10: a partitioned engine deployment in the read model and
+//! Partition readers: a partitioned engine deployment in the read model and
 //! the OpenLineage export. Records are written per slice through the
 //! engine API (a keyed success), so this covers per-partition records
 //! that the installed route does not write yet.

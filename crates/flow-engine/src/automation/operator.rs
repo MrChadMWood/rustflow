@@ -1,4 +1,4 @@
-//! Operator actions on an automation (AU-04): pause and resume, each one
+//! Operator actions on an automation: pause and resume, each one
 //! short transaction under the automation's row lock, so an evaluator
 //! either sees the state before or after.
 //!
@@ -13,7 +13,7 @@
 //! An ended (`retired`, `completed`, `cancelled`) automation is refused
 //! with [`AUTOMATION_ENDED`]. When the project file sets `paused`, an
 //! operator state that disagrees is shown by the next plan as `drifted`
-//! and restored by its apply (PC-12); otherwise the state is the
+//! and restored by its apply; otherwise the state is the
 //! operator's alone. A schedule's skip of one tick is
 //! [`super::schedule`]'s ([`Engine::skip_tick`]).
 

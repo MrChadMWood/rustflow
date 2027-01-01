@@ -1,6 +1,6 @@
 //! `rflow partitions list|show|add|retire|status`: a deployment's
-//! partition domains, the membership of its dynamic ones (PT-05) and the
-//! status of an asset's slices (PT-07). Every answer is one JSON document;
+//! partition domains, the membership of its dynamic ones and the
+//! status of an asset's slices. Every answer is one JSON document;
 //! `--json` says so explicitly.
 //!
 //! ```text

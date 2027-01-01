@@ -1,4 +1,4 @@
-//! A run's resolved selection, for every task of the run (R32-M4-01).
+//! A run's resolved selection, for every task of the run.
 //!
 //! A task that records a partitioned asset learns its own partitions from
 //! its port slices ([`super::task_slices`]). Every other task of a run that

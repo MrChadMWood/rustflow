@@ -1,4 +1,4 @@
-//! A run's resolved selection on every backend (R32-M4-01): any task of a
+//! A run's resolved selection on every backend: any task of a
 //! partitioned run reads, per domain, the keys the run selected at its
 //! pins (`all` resolved against the membership pinned at submission), and
 //! per partitioned asset those keys within its extent, exactly the slices

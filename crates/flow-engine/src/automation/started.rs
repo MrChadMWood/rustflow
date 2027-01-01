@@ -3,7 +3,7 @@
 //! and history share, general by kind.
 //!
 //! The context is canonical JSON the engine wrote when it created the
-//! request (AU-02 for schedule ticks; each kind writes its own). Fields
+//! request (the schedule evaluation for ticks; each kind writes its own). Fields
 //! read here: `automation`, `kind`, `key`, `scheduled_at`, `interval:
 //! {start, end}` (a tick), `upstream: {flow, run, outcome}` (a run
 //! condition) and, for a sensor's evaluator run, `cursor_revision`. A

@@ -103,7 +103,7 @@ fn hold() -> LossPolicy {
 
 pub const DEFAULT_QUEUE: &str = "default";
 /// A once-only consumer task that also declares once asset scopes: its
-/// once targets are the versions it is given (CAP-04).
+/// once targets are the versions it is given.
 pub const ONCE_CONSUMER_TARGETS: &str = "ONCE_CONSUMER_TARGETS";
 /// Most codec descriptors one plan names, and the longest descriptor text.
 pub const MAX_PLAN_CODECS: usize = 1024;
@@ -247,7 +247,7 @@ pub struct PlanSpec {
     /// so a plan without it keeps its revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluator: Option<Evaluator>,
-    /// Guard 9's gates by task (R32-M4-04): what the task's predecessors'
+    /// Guard 9's gates by task: what the task's predecessors'
     /// facts or an asset's current evidence must show before it runs, and
     /// what it does when they definitively do not
     /// ([`crate::evidence::Gate`], validated by [`crate::order::problem`]).
@@ -271,7 +271,7 @@ pub struct PlanSpec {
         skip_serializing_if = "crate::partition::PlanPartitions::is_empty"
     )]
     pub partitions: crate::partition::PlanPartitions,
-    /// Capturing tasks (CAP-01): the source each polls
+    /// Capturing tasks: the source each polls
     /// ([`crate::sources`]). Submission derives the task's `source` write
     /// scope from it. Absent when no task captures, so other plans keep
     /// their revision.
@@ -287,7 +287,7 @@ pub struct PlanSpec {
 }
 
 /// The kinds of evaluator plan. A sensor's body reads its cursor and
-/// returns requests and a new cursor; a recovery evaluator's body (AU-11)
+/// returns requests and a new cursor; a recovery evaluator's body
 /// reads one hold and returns one resolution action or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -554,7 +554,7 @@ fn context_diagnostic(request: &RunRequest) -> Option<Diagnostic> {
 /// submission.
 pub const MAX_EDGES_PER_TASK: usize = 10_000;
 
-/// Finite limits. Named settings with placeholder defaults (D11), applied to
+/// Finite limits. Named settings with placeholder defaults, applied to
 /// every plan alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
@@ -853,7 +853,7 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
             }
         }
         if task.once {
-            // A consumer task's once targets are its applications (CAP-04):
+            // A consumer task's once targets are its applications:
             // each version it is given is admitted to it at most once.
             let consumes = plan
                 .partitions
@@ -956,7 +956,7 @@ pub fn validate(plan: &PlanSpec, request: &RunRequest, limits: &Limits) -> Vec<D
                     edge.slot.as_ref().is_some_and(slot_known)
                         && edge.parameter.as_deref().is_some_and(valid_key)
                 }
-                // Derived by the engine from an asset input port (PT-04a),
+                // Derived by the engine from an asset input port,
                 // never declared.
                 EdgeKind::Asset => false,
                 // After the producer of an expansion and every child it

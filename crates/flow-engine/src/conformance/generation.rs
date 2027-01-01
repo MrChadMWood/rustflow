@@ -1,4 +1,4 @@
-//! Generation settings an attempt runs under (PC-09), on every backend: the
+//! Generation settings an attempt runs under, on every backend: the
 //! claim reads the applied `generation` resource and the run's flow
 //! overrides, the admission carries them, the attempt's record keeps them
 //! with their project generations, and the completion stores no failure
@@ -255,7 +255,7 @@ fn overrides<B: Backend>(h: &mut Harness<B>) {
     );
 }
 
-/// PC-09 exports: a flow with `history.export: false` is left out of
+/// History exports: a flow with `history.export: false` is left out of
 /// history export on every backend: its outcomes are never reserved, its
 /// finished runs never batched, the pending probes do not count them, and
 /// run retention removes them without waiting for an archive, while

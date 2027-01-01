@@ -1,4 +1,4 @@
-//! Run selections (PT-02): parsing `context.partitions`, canonical JSON,
+//! Run selections: parsing `context.partitions`, canonical JSON,
 //! validation, and lazy paging bounds.
 
 use flow_core::{

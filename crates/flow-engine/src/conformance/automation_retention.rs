@@ -1,4 +1,4 @@
-//! `retention.automation` (AU-08) on every backend: nothing is removed
+//! `retention.automation` on every backend: nothing is removed
 //! without a rule; `evaluations.keep-last` keeps a live automation's latest
 //! evaluation; a schedule's request goes once its run is gone and its id
 //! stays spent from the cursor (`RUN_EXPIRED` without a tombstone); a
@@ -11,7 +11,7 @@
 //! automation's latest evaluation, its members and its row). While a
 //! history destination is applied, an evaluation goes only once the
 //! history export moved its automation's `exported_evaluation` watermark to
-//! or past it (PT-10b); without one the watermark is not read.
+//! or past it; without one the watermark is not read.
 
 use super::automation::{automation, dispatched, evaluation, member, pending, write};
 use super::retention::{engine, finish, rule};
@@ -249,8 +249,8 @@ fn keep_last<B: Backend>(h: &mut Harness<B>) {
     assert!(items.contains(&"evaluation:live:4".to_owned()));
     assert!(items.contains(&"automation:retired".to_owned()));
     // With a history destination applied, no unexported evaluation is
-    // removed: nothing of `more` is exported yet (PT-10b covers the
-    // watermark moving).
+    // removed: nothing of `more` is exported yet (the export retention
+    // cases cover the watermark moving).
     let mut more = automation("more", AutomationKind::Schedule);
     more.evaluation = 3;
     let mut rows = vec![Mutation::InsertAutomation(more)];
@@ -464,7 +464,7 @@ fn schedule_requests<B: Backend>(h: &mut Harness<B>) {
             (PENDING.into(), Some(Keep::Pending)),
         ]
     );
-    // The schedule's automatic backfill policy (AU-10) has considered
+    // The schedule's automatic backfill policy has considered
     // ticks only up to before the older one: a tick without a request is a
     // gap to it, so the request stays until it has considered the tick.
     let fill_cursor =

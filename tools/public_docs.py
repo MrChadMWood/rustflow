@@ -890,21 +890,21 @@ def diagnostics_reference(root):
         if line and not line.startswith("#")
     ]
     header, *records = (line.split("\t") for line in lines)
-    if header != ["code", "phase", "removed_by", "message", "hint"]:
+    if header != ["code", "phase", "lifted_when", "message", "hint"]:
         raise ValueError(f"{REFUSALS}: unexpected columns {header}")
     rows = {phase: [] for phase in REFUSAL_PHASES}
     for record in records:
         if len(record) != 5:
             raise ValueError(f"{REFUSALS}: malformed row {record}")
-        name, phase, removed_by, message, hint = record
+        name, phase, lifted_when, message, hint = record
         if phase not in REFUSAL_PHASES:
             raise ValueError(f"{REFUSALS}: describe phase {phase!r} in REFUSAL_PHASES")
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
             raise ValueError(f"{REFUSALS}: invalid diagnostic code {name!r}")
-        if removed_by.startswith("semantic:"):
+        if lifted_when.startswith("semantic:"):
             status = (
                 "By design. "
-                + inline_markdown(removed_by.removeprefix("semantic:").strip()).strip()
+                + inline_markdown(lifted_when.removeprefix("semantic:").strip()).strip()
             )
         else:
             status = "Planned to be lifted"

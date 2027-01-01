@@ -1,4 +1,4 @@
-//! Partitions on the engine (R32-M4-01): the plan's partition facet
+//! Partitions on the engine: the plan's partition facet
 //! ([`PlanPartitions`]), domain documents and their registration, a run's
 //! pins and each task's port slices. The arithmetic (keys, windows,
 //! selections, mappings, the cycle check) is `flow_core::slices`.
@@ -60,7 +60,7 @@ pub const CONTEXT_FIELD: &str = "partitions";
 /// The run context field that pins a fresh run's domains at earlier
 /// revisions, `{DOMAIN: REVISION}`: a backfill member's run reads the
 /// membership its campaign pinned at creation, so a key retired or
-/// reintroduced since does not change it (R32-S10, S12).
+/// reintroduced since does not change it.
 pub const REVISIONS_FIELD: &str = "partition_revisions";
 
 /// A plan whose partition facet is malformed: a port of an unknown task, a
@@ -1158,7 +1158,7 @@ fn produced<'a>(
     }
 }
 
-/// Derive the `asset` edges (R32-M4-01, 4.2): a task gets one edge of kind
+/// Derive the `asset` edges (4.2): a task gets one edge of kind
 /// `asset` from each other task of the plan that materializes an asset
 /// one of its input ports reads, when the producer's output slices (at
 /// these pins) meet the port's required slices, and the task declares no
