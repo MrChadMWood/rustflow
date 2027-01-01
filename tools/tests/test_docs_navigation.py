@@ -87,7 +87,6 @@ class TestedExamples(unittest.TestCase):
         "guides/author/values.md", "guides/author/yaml.md", "guides/data/partitions.md",
         "guides/data/consumers.md",
         "guides/automate/projects.md", "guides/automate/schedules.md",
-        "guides/deploy/shared-deployment.md", "guides/deploy/retention.md",
     }
 
     def lane(self):

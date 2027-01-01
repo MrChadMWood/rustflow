@@ -4,7 +4,7 @@
 
 A shared deployment is now the engine's own: `rflow deploy init`, `rflow worker`
 and the deployment policy, documented in the
-[shared deployments runbook](../guides/deploy/shared-deployment.md). The earlier
+[Run workers](../guides/deploy/workers.md) guide. The earlier
 operator-preselected `flow-shared-worker`, DB-host registration, launch
 assignment and publication-port fixtures have been removed.
 

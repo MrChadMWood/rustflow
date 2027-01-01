@@ -28,7 +28,7 @@ flowchart LR
   environment is visible to every task that worker runs. Give a worker only
   the variables its tasks need, or run tasks with different secrets on
   different workers
-  ([Run workers on a shared deployment](../guides/deploy/shared-deployment.md#which-worker-runs-which-task)).
+  ([Choose which worker runs a task](../guides/deploy/placement.md)).
 - **No host hardening.** RustFlow does not drop privileges, restrict a
   task's network or lock down the files your tasks create. That is the job of
   the account, container or service manager that runs the worker.
@@ -87,7 +87,7 @@ contains: the names of your runs, tasks and assets, and their lineage.
 - [Trade-offs and when not to use RustFlow](trade-offs.md) puts these
   limits next to the others.
 - [Pass values and store them](../guides/author/values.md) covers codecs.
-- [Run workers on a shared deployment](../guides/deploy/shared-deployment.md#group-roles-owner-and-runtime-logins)
+- [Set up database roles](../guides/deploy/database-roles.md)
   sets up group roles and TLS.
 - [Environment variables](../reference/environment.md) lists what
   RustFlow reads.

@@ -1,150 +1,184 @@
-# Set up a first project target
+# The one scheduled command
 <!-- generated: status scheduled-command -->
 <!-- end generated: status scheduled-command -->
 
-A target names the deployment a project runs on: a SQLite file on one host,
-or one schema of a PostgreSQL database that several hosts share. This page
-sets up the same project on both and shows the one step where they differ:
-who creates the deployment.
+`rflow run --target T` does the due and unfinished work of a target and
+exits, with an exit status your scheduler can act on. Put it in whatever
+already starts jobs on your machines; RustFlow runs no service of its own.
 
-## The project
+## Example
 
-`flows/orders.py`:
+Start from a project with one flow, `orders`, and a target `prod`, here a
+SQLite file on this host:
 
-```python
-from rflow.local import task
-
-
-@task
-def extract():
-    return [1, 2, 3]
-
-
-@task(inputs={"rows": "extract"})
-def load(rows):
-    return len(rows)
+```python title="flows/orders.py"
+--8<-- "examples/guides/scheduled-command/flows/orders.py"
 ```
 
-`rflow_project.yml`, with one target of each kind:
-
-```yaml
-version: 1
-name: sales
-default-target: local
-targets:
-  local:
-    backend: {sqlite: .rflow/local.db}
-  shared:
-    backend:
-      postgres:
-        url: postgresql://rf_sales@db.internal:5432/rflow?sslrootcert=/etc/rustflow/ca.pem
-        schema: sales
-        password: {env: RFLOW_PG_PASSWORD}
+```yaml title="rflow_project.yml"
+--8<-- "examples/guides/scheduled-command/rflow_project.yml"
 ```
 
-The flow is `orders`, named by its file. The PostgreSQL URL holds no
-password; `RFLOW_PG_PASSWORD` does.
+Create the deployment and apply the project once, from CI or by hand. A
+scheduled job never applies a changed file on its own:
 
-## Side by side
+```sh
+rflow deploy init --target prod > /dev/null
+rflow project plan --target prod --out plan.json > /dev/null
+rflow project apply plan.json
+```
 
-| Step | SQLite target `local` | PostgreSQL target `shared` |
+```text title="Output"
+applied generation 1 (18 changes)
+```
+
+This is the line the scheduler runs:
+
+```sh
+rflow run --target prod orders --max-wall 14m
+```
+
+```json title="Output"
+{"action": "started", "run": "run-…", "state": "active"}
+{"event": "registered", "incarnation": "…"}
+{"event": "exited", "exit": "idle", "claimed": 2, "succeeded": 2,
+ "runs": {"started": "run-…", "succeeded": 1, "failed": 0, "unsuccessful": []}}
+```
+
+The command printed three lines: the run it started, the worker it
+registered, and the worker's `exited` event, whose `runs` counts how the
+runs ended. It exited `0`.
+
+## Put it in your scheduler
+
+Each scheduler needs only that one line, started in the project directory
+(or with `--project DIR`). Bound the job below its interval with
+`--max-wall`, so two invocations do not pile up:
+
+=== "cron"
+
+    ```text
+    */15 * * * *  cd /srv/shop && rflow run --target prod orders --max-wall 14m
+    ```
+
+=== "systemd timer"
+
+    ```ini
+    ExecStart=/srv/shop/venv/bin/rflow run --project /srv/shop --target prod orders --max-wall 14m
+    ```
+
+=== "CI schedule"
+
+    ```yaml
+    run: rflow run --project /srv/shop --target prod orders --max-wall 14m
+    ```
+
+=== "Batch or serverless job"
+
+    ```yaml
+    command: ["rflow", "run", "--project", "/srv/shop", "--target", "prod", "orders", "--max-wall", "14m"]
+    ```
+
+The job's compute, its image and its schedule are yours. The image needs
+the `rflow` wheel and the packages your tasks import; see
+[Choose what to install](../../learn/choose-what-to-install.md).
+
+## Run only what is waiting
+
+Without a flow name the command starts nothing new. It runs the
+unfinished work of the target, such as a run submitted earlier or a
+schedule's due tick, and exits. With nothing to do it prints one line and
+writes nothing:
+
+```sh
+rflow run --target prod
+```
+
+```json title="Output"
+{"event": "exited", "exit": "no_work", "registered": false, "claimed": 0}
+```
+
+Use this form on extra nodes, or for a target whose flows run from
+`schedules:` in the project file
+([Run flows on a schedule](../automate/schedules.md)).
+
+## Read the exit status
+
+The status covers the run the command started and every run whose task
+its worker ran:
+
+| Exit | Code on standard error | Meaning |
 | --- | --- | --- |
-| Create the deployment | `rflow deploy init`; optional, because `rflow run --apply` creates a missing file | `rflow deploy init`, as a login with `CREATE` on the database or the owner of an empty schema an administrator created; or set `create-schema: true` (below) |
-| Apply the project and run `orders` | `rflow run --target local orders --apply` | `rflow run --target shared orders --apply` |
-| Submit a run for later | `rflow deploy submit --flow orders ...` | the same, with `--target shared` |
-| Run what is waiting | `rflow run --target local` | `rflow run --target shared`, or a `rflow worker` on any host |
+| `0` | | Each run succeeded or is still active, or there was nothing to do |
+| `1` | `RUN_FAILED` | A run failed |
+| `2` | a refusal, such as `PROJECT_NOT_APPLIED` | Nothing was started |
+| `3` | `RUN_LIMIT_REACHED` | The flow is at its run limit and skips ([Limit concurrent runs of a flow](run-concurrency.md)), or a second signal stopped the worker |
+| `4` | `RUN_BLOCKED` | A run waits for an operator: a held task anywhere on the target, or a paused limit |
+| `5` | `RUN_CANCELLED` | A run was cancelled |
 
-=== "SQLite"
+Each run behind `1`, `4` or `5` is named on standard error with its code,
+so cron's failure mail or your job monitor reports it. A changed project
+file that the target has not applied is refused, and nothing is written.
+Here the change is a run limit for `orders`:
 
-    ```sh
-    rflow deploy init --target local
-    rflow run --target local orders --apply
-    rflow deploy submit --flow orders --run-id orders-2 --target local
-    rflow run --target local
-    rflow deploy inspect --run-id orders-2 --target local
-    ```
-
-=== "PostgreSQL"
-
-    ```sh
-    rflow deploy init --target shared
-    rflow run --target shared orders --apply
-    rflow deploy submit --flow orders --run-id orders-2 --target shared
-    rflow run --target shared
-    rflow deploy inspect --run-id orders-2 --target shared
-    ```
-
-`rflow deploy init` creates the deployment and prints it as JSON.
-`rflow run --target T orders --apply` applies the project (stderr names each
-entry it applied), starts a run of `orders` and runs one worker until
-nothing is left; `rflow run --target T` without `--apply` refuses a project
-that changed since it was applied (`PROJECT_NOT_APPLIED`). `rflow deploy
-submit` only records the run `orders-2`; the next `rflow run --target T`,
-without a flow, runs it, and `rflow deploy inspect` reports it
-`succeeded`.
-
-## Let the PostgreSQL target create its schema
-
-Creating a schema in a shared database is an owner's action, so by default
-RustFlow does not do it on its own. If the schema does not exist,
-`rflow run --target shared orders --apply` is refused and nothing is
-created:
-
-```text
-rflow: DEPLOY_SCHEMA_MISSING: PostgreSQL schema sales does not exist, so there is no deployment to open; nothing was written; create it with `rflow deploy init` ...
+```sh
+printf 'flows:\n  settings:\n    orders:\n      max-active-runs: 1\n' >> rflow_project.yml
+rflow run --target prod orders
 ```
 
-The message names the ways forward: run `rflow deploy init --target shared`
-as a login with `CREATE` on the database (an administrator may run it, or
-grant that privilege), or have an administrator create the schema empty and
-owned by the login, without any privilege on the database:
-
-```sql
-CREATE SCHEMA sales AUTHORIZATION rf_sales;
+```text title="Standard error, exit status 2"
+rflow: PROJECT_NOT_APPLIED: target prod applied project generation 1, and the project changed since (update flow orders); apply it first (`rflow project plan --target prod --out plan.json`, then `rflow project apply plan.json`), or apply it as part of this run with `rflow run --target prod orders --apply`; nothing was written
 ```
 
-`rflow deploy init --target shared` then initialises that schema. Or opt in
-on the target:
+Apply the change (`rflow project plan` and `rflow project apply`), or add
+`--apply` to the scheduled line to apply it as part of the run.
 
-```yaml
-  shared:
-    backend:
-      postgres:
-        url: postgresql://rf_sales@db.internal:5432/rflow?sslrootcert=/etc/rustflow/ca.pem
-        schema: sales
-        password: {env: RFLOW_PG_PASSWORD}
-        create-schema: true
-```
+## Bound the work
 
-With `create-schema: true`, `rflow run --target shared orders --apply`
-creates the schema and its deployment as `rflow deploy init` would (the
-group roles too, when the target sets `roles: true`), says so on stderr,
-then applies and runs:
+| Option | Effect |
+| --- | --- |
+| `--max-wall DURATION` | stop claiming after this long (`90s`, `14m`, `1h`), finish what is held, exit `0` with the run still active |
+| `--max-items N` | stop claiming after N claims |
+| `--idle-exit SECONDS` | wait up to this long for more work, such as the next tick, before exiting |
+| `--role R` | claim only this kind of work, such as `tasks` or `maintenance` |
+| `--run-id RUN` | submit this run id instead of a generated one; the same id again replays |
 
-```text
-rflow: created PostgreSQL schema and the deployment of target shared (create-schema)
-```
+A run the command started is worked until it ends: a retry's backoff or a
+deferred task's wake is waited for. Stopped by `--max-wall` or a signal,
+the command leaves the run active for the next invocation. A
+maintenance-only job on its own schedule is
+`rflow run --target prod --role maintenance --max-wall 5m`
+([Run maintenance](maintenance.md)).
 
-An existing schema that is completely empty and owned by the login is
-initialised the same way, without `CREATE` on the database, and stderr says
-so:
+??? note "Details"
 
-```text
-rflow: created the deployment of target shared in its existing empty PostgreSQL schema (create-schema)
-```
+    - Two invocations at the same moment, on one machine or two, start two
+      runs with distinct ids, and both finish.
+    - The command uses the same worker loop as `rflow worker`; there is no
+      second scheduler. Worker options (`--slots`, `--allow-task`, …) pass
+      through; see [Run workers](workers.md).
+    - The exit is decided from the store, not by a timer: once the tasks
+      it claimed have finished, it exits as soon as a last look finds
+      nothing it may run. Work that becomes ready after that look is left
+      for the next invocation and counted in the `exited` event's
+      `pending`.
+    - The command keeps the target's connection settings in an
+      owner-private temporary directory, `rflow-run-PID-*`, while it runs.
+      One killed with `SIGKILL` leaves it behind; the next `--target`
+      command of the same user removes it.
 
-No other existing schema is changed: a deployment there is used as it is,
-a schema that holds anything else is refused with `DEPLOY_NOT_FOUND`, and an
-empty schema owned by another role is refused with `DEPLOY_NOT_OWNER`, which
-names the owner. To create a missing schema the login needs `CREATE` on the
-database; without it the command is refused with `DEPLOY_PERMISSION` and
-PostgreSQL's reason, and nothing is created. A `{profile: NAME}` target reads the same setting from
-its backend profile, `"create_schema": true`. `rflow project plan` never
-creates anything; plan and apply in two steps after `rflow deploy init`, as
-in [Plan and apply](../automate/plan-apply.md).
+## What can go wrong
 
-## Next
+| Message or code | Cause | What to do |
+| --- | --- | --- |
+| `PROJECT_NOT_APPLIED` (exit 2) | the project file changed since the target applied it | `rflow project plan` and `rflow project apply`, or `--apply` |
+| `DEPLOY_NOT_FOUND` from `rflow project plan` | a SQLite target that does not exist yet | `rflow deploy init --target T`, or `--apply` |
+| exit `4` with a run you did not touch | a task is held somewhere on the target | `rflow recovery list --target T`; [Resolve a held task](../run/held-task.md) |
 
-- [Lay out a project](../automate/projects.md): flows, settings and plans.
-- [Run workers on a shared deployment](shared-deployment.md): workers on
-  several hosts, roles, and pinning the helper packages tasks import.
+## Related
+
+- [`rflow run`](../../reference/cli/run.md) and
+  [Exit statuses](../../reference/exit-status.md)
+- [Create a shared deployment](shared-deployment.md): the same line on
+  PostgreSQL, on several hosts
+- [How a run executes](../../concepts/execution.md)

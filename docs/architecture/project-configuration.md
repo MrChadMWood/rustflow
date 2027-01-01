@@ -614,7 +614,7 @@ include.
 
 The applied `retention_policy` resource `runs` decides which finished runs
 are removed; the operator guide is
-[docs/runbooks/retention.md](../guides/deploy/retention.md) and the code is
+[Keep and remove old runs and values](../guides/deploy/retention.md) and the code is
 `flow_engine::retention`. Only explicitly set rules count, and they are a
 union: a run stays while `runs.keep-for`, `runs.keep-last` (newest finished
 runs of the same registered flow, or of the same plan revision for runs

@@ -60,10 +60,10 @@ artifact store, so use a bucket or a shared directory.
   store can read them.
 - **Clean it up.** Runs and values stay until a retention rule or a
   command removes them; see
-  [Keep and remove old runs, values and artifacts](../guides/deploy/retention.md).
+  [Keep and remove old runs and values](../guides/deploy/retention.md).
 
 ## Related
 
 - [How a run executes](execution.md) shows how workers use the store.
-- [Run workers on a shared deployment](../guides/deploy/shared-deployment.md)
+- [Create a shared deployment](../guides/deploy/shared-deployment.md)
   is the guide for PostgreSQL.

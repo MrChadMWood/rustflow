@@ -3,7 +3,7 @@
 This implements part of the
 [worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md): the pure
 Rust predicate in `flow_core::worker_policy` and its use by the execution
-engine's claims on a [shared deployment](../guides/deploy/shared-deployment.md#which-worker-runs-which-task).
+engine's claims on a shared deployment (see [Choose which worker runs a task](../guides/deploy/placement.md)).
 
 ## Core API
 

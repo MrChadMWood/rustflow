@@ -138,7 +138,7 @@ Two jobs that start at once choose the same run, and each attempt is
 claimed by one worker. A changed source starts a run of the new code. To run
 at most once per period, name the run after it:
 `--run-id "orders-$(date +%F)"`. For schedules that RustFlow keeps itself,
-see [Set up a first project target](../deploy/scheduled-command.md).
+see [The one scheduled command](../deploy/scheduled-command.md).
 
 ## Read each attempt
 

@@ -125,6 +125,23 @@ PAGES = {
     "guides/data/streams.md": "streams",
     # Guides: Deploy and operate
     "guides/deploy/storage.md": "storage",
+    # Deploy and operate
+    "guides/deploy/shared-deployment.md": "shared-deployment",
+    "guides/deploy/workers.md": "workers",
+    "guides/deploy/scheduled-command.md": "scheduled-command",
+    "guides/deploy/run-concurrency.md": "run-concurrency",
+    "guides/deploy/placement.md": "placement",
+    "guides/deploy/database-roles.md": "database-roles",
+    "guides/deploy/maintenance.md": "maintenance",
+    "guides/deploy/retention.md": "retention",
+    "guides/deploy/restore.md": "restore",
+    "guides/automate/recovery-evaluators.md": "recovery-evaluators",
+    # Observe
+    "guides/observe/inspect.md": "inspect",
+    "guides/observe/catalog.md": "catalog",
+    "guides/observe/openlineage.md": "openlineage",
+    "guides/observe/openlineage-import.md": "openlineage-import",
+    "guides/observe/history.md": "history",
 }
 # Pages another installed journey runs, with the journey.
 OTHER_LANES = {
@@ -139,7 +156,6 @@ OTHER_LANES = {
     "guides/run/rerun.md": "guide_examples",
     "guides/run/cancel.md": "guide_examples",
     "guides/run/held-task.md": "guide_examples",
-    "guides/deploy/scheduled-command.md": "first_target",
     "guides/run/external-jobs.md": "external_job",
 }
 # Learn and Guides pages whose commands no journey runs from the page, with
@@ -148,8 +164,6 @@ OTHER_LANES = {
 UNRUN = {
     "learn/install.md": "builds and installs the wheel, which every journey does before it starts",
     f"{TUTORIAL}/index.md": "creates the directory and virtual environment the lane provides",
-    "guides/deploy/shared-deployment.md": "its commands are run by journeys that do not read the page",
-    "guides/deploy/retention.md": "its commands are run by journeys that do not read the page",
 }
 
 

@@ -24,7 +24,7 @@ run only trusted Python and imports. The worker is not a sandbox.
 
 Runs of the execution engine (scalar, JSON and checkpoint DAGs without the
 older per-route features) also accept a `postgresql://` URL in
-`RUSTFLOW_POSTGRES_DSN`, with the same [URL and TLS rules](../guides/deploy/shared-deployment.md#connection-url-and-tls)
+`RUSTFLOW_POSTGRES_DSN`, with the same [URL and TLS rules](../guides/deploy/shared-deployment.md#connect-over-tls-with-a-password)
 as a deployment profile: a TCP host uses verified TLS with `sslrootcert`, and a
 socket-directory host stays local. The URL never holds a password; put it in
 an owner-private file named by `RUSTFLOW_POSTGRES_PASSWORD_FILE`. A route that
@@ -332,7 +332,7 @@ and `work_approved_runs`.
 
 ## Own fixed scheduling domains
 
-Owned task domains are a [shared deployment](../guides/deploy/shared-deployment.md#owned-domains)
+Owned task domains are a [shared deployment](../guides/deploy/placement.md)
 feature: publish the domain in the deployment policy and assign its owner with
 `rflow domains assign`. A `rflow run --postgres` database has no domains.
 

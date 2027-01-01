@@ -22,7 +22,7 @@ minutes.
 stores and filesystems that have been verified.
 
 SQLite is built into the wheel. PostgreSQL is optional; to use it, see
-[shared deployments](../guides/deploy/shared-deployment.md).
+[Create a shared deployment](../guides/deploy/shared-deployment.md).
 
 ## Install a prebuilt wheel
 

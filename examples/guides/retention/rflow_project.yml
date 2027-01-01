@@ -1,0 +1,11 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend: {sqlite: .rflow/prod.db}
+retention:
+  runs:
+    keep-last: 2
+    failed:
+      keep-for: 90d

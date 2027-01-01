@@ -145,4 +145,4 @@ RustFlow keeps run state in a database and larger data in an artifact store.
 Both databases run the same native state machine: each task is claimed on its
 own, its result is accepted in one transaction, and no database transaction
 stays open while your code runs. Start with SQLite; see
-[shared deployments](../guides/deploy/shared-deployment.md) for PostgreSQL.
+[Create a shared deployment](../guides/deploy/shared-deployment.md) for PostgreSQL.

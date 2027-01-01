@@ -1,0 +1,11 @@
+version: 1
+name: shop
+default-target: prod
+targets:
+  prod:
+    backend: {sqlite: .rflow/prod.db}
+recovery:
+  settings:
+    orders.unlock:
+      allow: [established_non_start]
+      every: 5s
