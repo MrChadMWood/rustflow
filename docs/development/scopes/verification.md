@@ -7,14 +7,14 @@ backend runs the engine conformance cases in `crates/flow-engine/src/conformance
 (feature `conformance`).
 
 Verify concrete user behavior and failure boundaries at the source being integrated.
-Current catalogs are static requirements; the supplied workspace ledger is progress.
+The acceptance catalog states requirements; it does not record progress.
 Replace legacy expectations when the current target changes behavior, preserving
 real safety oracles and evidence. A test name, source-string assertion, expected
 refusal or model-only pass is not a full product journey. Use race/fault tests for
 claims, cursor/outbox acceptance, protected recovery, export and retention. Scope
 measurements and use equal durability. Do not restore old mandatory compatibility,
-original-profile campaigns or bespoke proof paperwork. Optional memory and old
-archives are navigation aids only.
+original-profile campaigns or bespoke proof paperwork. Old archives are
+navigation aids only.
 
 ## Reproducible failures through production boundaries
 

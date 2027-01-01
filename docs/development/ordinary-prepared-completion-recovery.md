@@ -1,6 +1,7 @@
 # Ordinary shared prepared-completion recovery (internal)
 
-This is a slice of R32-M2-01 and R32-M3-03 / R32-P03. It covers one ordinary
+This is part of shared environments and remote continuation (acceptance case
+R32-P03). It covers one ordinary
 successful versioned shared return, not general result bundles or a new
 completion command.
 The Linux `flow-local` recovery test module is not selected by the installed

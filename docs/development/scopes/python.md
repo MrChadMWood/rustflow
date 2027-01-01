@@ -374,7 +374,7 @@ with ZipFile(wheel) as archive:
 assert source["commit"] == sys.argv[2], "wheel is from another source cut"
 assert manifest[source["source_archive"]] == source["source_archive_sha256"]
 PY
-scratch=$(mktemp -d /tmp/opencode/rf-science.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-science.XXXXXX)
 export TMPDIR="$scratch"
 "$python" -I -B -m venv "$scratch/venv"
 venv_python="$scratch/venv/bin/python"
@@ -405,7 +405,7 @@ qualification inventory and does not cover shared workers, retry/checkpoint
 re-entry or broader R32-A acceptance. An older source cut's
 result is not evidence for a successor wheel.
 
-### Named ordinary returns: SDK authoring boundary (R32-M4-02)
+### Named ordinary returns: SDK authoring boundary
 
 The graph SDK can already construct a Definition with two required JSON
 slots and bind one exact slot to a consumer keyword. This example is for
@@ -589,7 +589,7 @@ takes the YAML text, the reviewed implementation identity, environment,
 policy and resources, and the independently reviewed Definition-owned
 named-output and input ports. It lowers the binding and DATA edge without
 dropping the slot, checks the bounded named shape, and requires the exact
-checked Definition ID and both typed ports to match the review. The
+checked Definition ID and both typed ports to match the reviewed values. The
 implementation identity describes the selected Python source, not the YAML
 document. The caller still owns authentication of the source and context.
 
@@ -659,7 +659,7 @@ Run with a private target and the exact
 [reviewed interpreter](../../../contracts/python-builder-interpreter.json):
 
 ```sh
-scratch=$(mktemp -d /tmp/opencode/named-yaml.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/named-yaml.XXXXXX)
 CARGO_TARGET_DIR="$scratch/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 \
   cargo build --offline --locked -j 2 -p flow-cli -p flow-runtime -p flow-store \
   --bin rflow --example trusted_builder --example execution_policy
@@ -682,7 +682,7 @@ and the bounded private SQLite journey:
 ```sh
 python3 -B tools/project.py test-tools --module test_named_output_authoring.py
 cargo test --offline --locked -p flow-core --test ordinary_named -- --ignored
-RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python TMPDIR=/tmp/opencode \
+RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python \
   CARGO_BUILD_JOBS=2 python3 -B tools/project.py test-tools --module test_named_plan_construction.py
 ```
 

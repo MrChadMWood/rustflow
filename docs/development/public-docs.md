@@ -1,15 +1,13 @@
-# Build and search the public documentation site
+# Build the public documentation site
 
 The published corpus is an explicit allowlist of user guides, tutorials, the
-roadmap, generated references and contributor pages. The adopted scope
-(`docs/architecture/initial-release.md`), the r3.2 design packet under
-`docs/architecture/r3.2/`, the acceptance overview and the implementation
-status page are internal sources: they stay in the repository and are not
-published. Earlier candidate guides, decision trees, historical archives and
-private state are excluded. No generated site or retrieval hit can override
-the adopted scope or establish product implementation. Rebuild old derived
-indexes before using them; direct canonical-file search is sufficient to
-continue development.
+roadmap, generated references and contributor pages. The initial-release scope
+(`docs/architecture/initial-release.md`), the r3.2 design specification under
+`docs/architecture/r3.2/` and the implementation status page are internal
+sources: they stay in the repository and are not published. Earlier candidate
+guides, decision trees, historical archives and private state are excluded.
+A generated site describes the product; it does not override the
+initial-release scope.
 
 These are contributor tools, not RustFlow runtime or installation requirements.
 Run from the product checkout with `uv` and an installed CPython 3.13.
@@ -31,7 +29,7 @@ The default output root is `$HOME/.cache/rustflow-docs`. Set
   the command needs, what result to expect, and which route limits affect that
   action. Keep recovery and operating details in the relevant runbook.
 - **Reference and design:** distinguish the installed interface and supported
-  boundaries from the adopted target. Label proposed APIs and private
+  boundaries from the target. Label proposed APIs and private
   fixtures so they cannot be mistaken for runnable product examples.
 
 Run changed runnable examples against a matching built artifact, using a fresh
@@ -59,7 +57,7 @@ never its parent, the staged `pages/`, or the canonical mixed documentation
 tree. The command runs Zensical in strict mode and checks local targets and
 anchors across all rendered pages and the search index. External reference
 links are not crawled. The build does not rewrite sources, start a service,
-install the SDK, or require Basic Memory, Node, or an LLM.
+install the SDK, or require Node.
 
 The site is built for a sub-path: `site_url` in `tools/docs_site/zensical.toml`
 (`https://mrchadmwood.github.io/rustflow/`) gives the 404 page, the canonical
@@ -224,38 +222,10 @@ not traverse links to decide what to publish. Replace dependencies on private
 material with self-contained public prose. Do not stage history, qualification,
 task state, or packaging evidence to make the build succeed.
 
-## Optional local retrieval
-
-```sh
-UV_PROJECT_ENVIRONMENT="$out/memory-env" uv --cache-dir "$out/uv" sync \
-  --locked --no-python-downloads --python 3.13 --only-group memory
-index=$("$out/memory-env/bin/python" -B tools/public_docs.py memory-build \
-  --output "$out/memory") && "$out/memory-env/bin/python" -B tools/public_docs.py memory-search \
-  --index "$index" 'task admission'
-```
-
-The isolated Basic Memory project indexes only derived copies of the same
-Markdown pages the site publishes: the maintained public pages and the
-committed generated reference pages. Each copy records its canonical path and
-SHA-256; HTML, private projects, task state, evidence and history are not
-indexed. The wrapper uses local full-text search, not embeddings,
-cloud sync or the user's Basic Memory configuration. A missing or stale index
-is refused; rerun `memory-build` and use the new directory. Already-generated
-directories are disposable and can be removed when no longer in use.
-
-Search hits locate sources, not decisions or task truth. Reopen the full
-canonical Markdown before relying on a hit. If memory is not installed, missing,
-or stale, find the same sources directly:
-
-```sh
-rg -n 'task' docs/architecture/initial-release.md docs/architecture/engine.md
-```
-
 ## Verification and quality tools
 
 ```sh
 "$out/docs-env/bin/python" -B -m unittest tools.docs_site.tests.Site tools.docs_site.tests.Generated tools.docs_site.tests.Boundaries
-"$out/memory-env/bin/python" -B -m unittest tools.docs_site.tests.Memory
 UV_PROJECT_ENVIRONMENT="$out/quality-env" uv --cache-dir "$out/uv" sync \
   --locked --no-python-downloads --python 3.13 --only-group quality
 "$out/quality-env/bin/ruff" check --no-cache tools/public_docs.py tools/docs_site/tests.py

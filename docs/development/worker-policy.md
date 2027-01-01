@@ -1,6 +1,6 @@
 # Task-group and hard worker eligibility
 
-This implements part of the adopted
+This implements part of the
 [worker placement contract](../architecture/r3.2/WORKER-PLACEMENT.md): the pure
 Rust predicate in `flow_core::worker_policy` and its use by the execution
 engine's claims on a [shared deployment](../runbooks/shared-deployments.md#which-worker-runs-which-task).

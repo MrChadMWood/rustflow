@@ -1,4 +1,4 @@
-# PostgreSQL native task commands — M1 slice
+# PostgreSQL native task commands
 
 `flow-store-postgres::PostgresTasks` implements the [native task command
 boundary](native-task-commands.md). Initialize a **dedicated fresh database**
@@ -1044,10 +1044,9 @@ attempt and blocks its dependent without stopping independent progress.
 
 
 This same-host suite does not ship a worker CLI, a production
-profile loader or cross-host/TLS deployment verification. It is not a full
-M1-02 exit: general DAG planning and input selection, automation request
-dispatch, protected scope, artifact promotion and external-effect
-reconciliation are not covered here.
+profile loader or cross-host/TLS deployment verification. General DAG planning
+and input selection, automation request dispatch, protected scope, artifact
+promotion and external-effect reconciliation are not covered here.
 
 The `restore_postgres` fixture seeds a disposable source, waits for the seeder
 to exit, takes a `pg_dump` cut, disables source connections, and loads a

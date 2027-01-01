@@ -5,11 +5,10 @@ command route onto the execution engine before beta: **source capture** (a
 task advances a source's progress and lands what it read), **confirmed
 consumption** (a task applies landed versions to a destination and the
 deployment records exactly which versions were applied) and **observation**
-(schema history, and OpenLineage events read from storage). It is a design
-only: nothing here is implemented yet. Work item `R32-M4-03` and part of
-`R32-M5-01` are delivered by the port plan at the end.
+(schema history, and OpenLineage events read from storage). The port plan at
+the end lists the steps and notes the ones that have landed.
 
-Three kinds of progress stay separate throughout, as the release authority
+Three kinds of progress stay separate throughout, as the initial-release scope
 requires ([initial-release.md](initial-release.md), "Portable microbatch
 processing"): the **trigger cursor** (a schedule tick or a sensor's cursor;
 exists on the engine), the **source checkpoint** (what has been read from the
@@ -20,15 +19,15 @@ consumer has applied; new here).
 
 | Promise | Source | Cases |
 | --- | --- | --- |
-| A source checkpoint, the exact batch references or an explicit completed-empty result, the schema observation and the task's completion are accepted in one transaction. A stale loser cannot advance capture. | [PROTOCOLS](r3.2/PROTOCOLS.md) 4.1; [WORKFLOW-CASE-STUDY](r3.2/WORKFLOW-CASE-STUDY.md) 5; `R32-M4-03` exit 1 | W01, W08, P23, P24 |
+| A source checkpoint, the exact batch references or an explicit completed-empty result, the schema observation and the task's completion are accepted in one transaction. A stale loser cannot advance capture. | [PROTOCOLS](r3.2/PROTOCOLS.md) 4.1; [WORKFLOW-CASE-STUDY](r3.2/WORKFLOW-CASE-STUDY.md) 5 | W01, W08, P23, P24 |
 | Success, "no change", materialization, logical change and consumption are different facts. An empty poll is a success that covers its window and creates no materialization. | WORKFLOW-CASE-STUDY 2; [REVISED-PLAN](r3.2/REVISED-PLAN.md) 6.4 | W01, W04, P23, P25 |
-| A consumer selects a bounded set of accepted, unconsumed materialization identities at a recorded cut. Selection is by identity, never by a time watermark, so sparse partitions (P1 and P3 without P2), late versions and corrected versions are selected exactly. | PROTOCOLS 4.2; REVISED-PLAN 7.4, 8.3; WORKFLOW-CASE-STUDY 6; exit 2 | W05, W09, W12, W23 |
-| A newer empty poll does not hide an older unconsumed batch. Landed versions that a consumer still needs are kept, or their expiry is reported as a gap. | WORKFLOW-CASE-STUDY 5 and 6; exit 3 | W04, P25 |
-| Consumption is confirmed only after the destination applied (or deduplicated) the selection. A load that changes zero rows still confirms, without a new target materialization or data version. | PROTOCOLS 4.2; WORKFLOW-CASE-STUDY 6 "Destination commit and recovery"; exit 4 | W10, W11, P26, R32-F, P05 |
+| A consumer selects a bounded set of accepted, unconsumed materialization identities at a recorded cut. Selection is by identity, never by a time watermark, so sparse partitions (P1 and P3 without P2), late versions and corrected versions are selected exactly. | PROTOCOLS 4.2; REVISED-PLAN 7.4, 8.3; WORKFLOW-CASE-STUDY 6 | W05, W09, W12, W23 |
+| A newer empty poll does not hide an older unconsumed batch. Landed versions that a consumer still needs are kept, or their expiry is reported as a gap. | WORKFLOW-CASE-STUDY 5 and 6 | W04, P25 |
+| Consumption is confirmed only after the destination applied (or deduplicated) the selection. A load that changes zero rows still confirms, without a new target materialization or data version. | PROTOCOLS 4.2; WORKFLOW-CASE-STUDY 6 "Destination commit and recovery" | W10, W11, P26, R32-F, P05 |
 | Each consumer has its own progress; a target rebuild is a separate, explicit event. Consumer and application identities survive restart, re-entry and regrouping. | PROTOCOLS 4.2, 4.4, 4.5; REVISED-PLAN 8.4 | W14, W19, W20, W25, W26, P29 to P34 |
-| Schema identity is evidence bound to the source, the batch and the reader separately; a schema change is not a data change and gives no DDL authority. | REVISED-PLAN 8.7; WORKFLOW-CASE-STUDY 4; exit 5 | W06, W07 |
-| OpenLineage events are read from local or S3 storage; the raw event is kept, accepted progress is atomic or replay-safe, and an imported `COMPLETE` grants no completion or publication authority. | REVISED-PLAN 10 and "Ingestion contract"; `R32-M5-01` | R32-G, S20, S21, S23, P20, W17 |
-| All of it is part of the ordinary installed lifecycle. Ordinary success needs no external receipt. | initial-release.md; exit 6 | R32-J |
+| Schema identity is evidence bound to the source, the batch and the reader separately; a schema change is not a data change and gives no DDL authority. | REVISED-PLAN 8.7; WORKFLOW-CASE-STUDY 4 | W06, W07 |
+| OpenLineage events are read from local or S3 storage; the raw event is kept, accepted progress is atomic or replay-safe, and an imported `COMPLETE` grants no completion or publication authority. | REVISED-PLAN 10 and "Ingestion contract" | R32-G, S20, S21, S23, P20, W17 |
+| All of it is part of the ordinary installed lifecycle. Ordinary success needs no external receipt. | initial-release.md | R32-J |
 
 ## 2. What the earlier route implements
 
@@ -76,7 +75,7 @@ W14, W17, W26).
 Divergence from the spec, in short: the semantics of sections 4.1 and 4.2
 are implemented, but not for user code, not for user destinations, not on a
 deployment (no workers, roles, schedules, sensors, partitions, retention or
-history of the engine) and not in the wheel's ordinary lifecycle (exit 6).
+history of the engine) and not in the wheel's ordinary lifecycle.
 The size of this route is about 78,000 lines in `crates/` (95 files matching
 capture or inbox, 19 consumption, 42 observation, 12 fixed "orders" files),
 17 installed journeys and 11 documentation pages.
@@ -395,11 +394,10 @@ Retired with their last bound case: every `rflow capture` and
 
 ## 4. Port plan
 
-One worker per item. Items 1, 2 and 5 can start now; 3 depends on 1 and 2;
+Items 1, 2 and 5 are independent; 3 depends on 1 and 2;
 4 on 2 and on once scopes, loss policy and asset write scopes being lowered;
 6 on 1, 2 and 5; 7 is last.
-Each item moves `current_binding.route` of its cases to `engine` and leaves
-`verification_status` to the gate.
+Each item moves the binding route of its cases to `engine`.
 
 | Item | Boundary | Cases rebound | Deleted | Command forms retired |
 | --- | --- | --- | --- | --- |

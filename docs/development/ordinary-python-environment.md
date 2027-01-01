@@ -50,7 +50,7 @@ platform. Child exit or cancellation would not establish that a descendant or
 external effect stopped. Packaging, CLI/SDK integration, cross-host artifact
 reachability and protected/remote execution are outside this slice.
 
-## R32-M2-01: provisioned Linux caller/task role probe
+## Provisioned Linux caller/task role probe
 
 This is a developer launch proof, not an installed feature or an alternative
 execution path. It does not touch native uploads, stores, or acceptance.
@@ -119,12 +119,12 @@ not defaults. No listener, service, credential, sudo, or machine setup is needed
 by the probe.
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tools/probe_provider_role_launch.py \
+python3 -B tools/probe_provider_role_launch.py \
   --task-uid 100000 --task-gid 100000
 ```
 
 On Linux `6.18.48-gentoo-dist-bin`, util-linux `2.42.2`, CPython `3.14.7`,
-from the `e3cda47cdb443605c004e1cdffbf8f653ec9db91` worktree plus this probe,
+at commit `e3cda47cdb443605c004e1cdffbf8f653ec9db91` plus this probe,
 both `PASS exit` and `PASS cancel` were observed. The caller reads both synthetic
 files and the original proc stage path. After exec, the task resolves those
 same files but cannot open either; it cannot reopen the stage by either proc
@@ -137,4 +137,4 @@ normal task exit and when killing the same-UID `unshare --kill-child` wrapper.
 In a throwaway negative control, adding `control` to the bootstrap's task
 `pass_fds` tuple failed at the expected post-exec FD census.
 This is a regression oracle for that fixture tree, not a general quiescence
-proof, production activation, or installed R32-M2-01 qualification.
+proof, production activation, or installed shared-environment support.

@@ -1,10 +1,9 @@
-"""Run Site with the docs group and Memory with the optional memory group."""
+"""Run with the docs contributor group, which provides Zensical."""
 
 import ast
 from functools import partial
 from html import unescape
 from http.server import HTTPServer, SimpleHTTPRequestHandler
-import json
 from pathlib import Path
 import re
 import shutil
@@ -48,6 +47,8 @@ class Fixture(unittest.TestCase):
         self.engine = self.root / "docs/architecture/engine.md"
         self.root.mkdir()
         shutil.copyfile(public_docs.ROOT / "README.md", self.root / "README.md")
+        # The legacy-facets region of AGENTS.md is checked with the others.
+        shutil.copyfile(public_docs.ROOT / "AGENTS.md", self.root / "AGENTS.md")
         for relative in (
             *public_docs.PUBLIC_PAGES.values(),
             *public_docs.PUBLIC_ASSETS,
@@ -84,12 +85,12 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 class SourceReferences(Fixture):
     def test_design_authority_and_status_pages_stay_internal(self):
-        # The adopted scope, the r3.2 design packet and delivery bookkeeping are
-        # contributor sources, not published pages; the roadmap replaces them.
+        # The initial-release scope, the r3.2 design specification and the
+        # implementation map are contributor sources, not published pages; the
+        # roadmap replaces them.
         for relative in (
             "architecture/initial-release.md",
             "reference/current-implementation.md",
-            "reference/acceptance-overview.md",
             "architecture/r3.2/WORKER-PLACEMENT.md",
         ):
             file = self.root / "docs" / relative
@@ -100,21 +101,19 @@ class SourceReferences(Fixture):
         for relative in (
             "architecture/initial-release.md",
             "reference/current-implementation.md",
-            "reference/acceptance-overview.md",
             "architecture/r3.2/WORKER-PLACEMENT.md",
             "runbooks/local-candidate-quickstart.md",
         ):
             self.assertNotIn(relative, set(sources))
         self.assertFalse(any(PRIVATE in data for data in sources.values()))
 
-    def test_nested_private_markdown_asset_refuses_before_index(self):
+    def test_nested_private_markdown_asset_refuses_before_staging(self):
         self.engine.write_bytes(
             self.engine.read_bytes() + b"\n![private](../../qualification/result.md)\n"
         )
-        run = self.run_dir("private-asset")
+        sources = public_docs.site_sources(self.root)
         with self.assertRaisesRegex(ValueError, "reference outside public sources"):
-            public_docs.build_memory(self.root, run)
-        self.assertEqual(list(run.iterdir()), [])
+            public_docs.check_public_source_references(sources)
 
 
 class SiteFixture(Fixture):
@@ -314,68 +313,6 @@ class Generated(SiteFixture):
             file.write('\n```text\n--8<-- "todo.md"\n```\n')
         with self.assertRaisesRegex(ValueError, "snippets come only from examples/"):
             public_docs.build_site(self.root, self.run_dir("snippet"))
-
-
-class Memory(Fixture):
-    def search(self, run, query):
-        code = (
-            "from pathlib import Path; import sys; "
-            "from tools.public_docs import search_memory; "
-            "search_memory(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])"
-        )
-        result = subprocess.run(
-            [sys.executable, "-B", "-c", code, self.root, run, query],
-            cwd=public_docs.ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return json.loads(result.stdout)["results"]
-
-    def test_missing_stale_rebuild_and_isolated_full_text_search(self):
-        canonical_before = public_docs.public_sources(self.root)
-        before = self.adr.read_bytes()
-        run = self.run_dir("memory")
-        with self.assertRaisesRegex(ValueError, "missing Basic Memory index"):
-            public_docs.search_memory(self.root, run, PUBLIC.decode())
-        # Complete local fallback before an index exists.
-        fallback = subprocess.run(
-            ["rg", "-l", PUBLIC.decode(), "docs/adr", "docs/architecture"],
-            cwd=self.root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertEqual(fallback.stdout.strip(), "docs/adr/native-acceptance.md")
-        public_docs.build_memory(self.root, run)
-        hits = self.search(run, PUBLIC.decode())
-        self.assertEqual(
-            [hit["file_path"] for hit in hits], ["docs/adr/native-acceptance.md"]
-        )
-        self.assertIn(
-            "Canonical source: `docs/adr/native-acceptance.md`", hits[0]["content"]
-        )
-        hashes = json.loads((run / "sources.json").read_text())
-        self.assertEqual(hashes, public_docs.source_hashes(canonical_before))
-        self.assertEqual(
-            set(hashes),
-            {
-                str(file.relative_to(run / "corpus"))
-                for file in (run / "corpus").rglob("*.md")
-            },
-        )
-        self.assertIn(hashes["docs/adr/native-acceptance.md"], hits[0]["content"])
-        self.assertEqual(self.search(run, PRIVATE.decode()), [])
-        self.assertEqual(public_docs.public_sources(self.root), canonical_before)
-
-        after = before.replace(PUBLIC, b"rustflowlatestmarker")
-        self.adr.write_bytes(after)
-        with self.assertRaisesRegex(ValueError, "stale Basic Memory index"):
-            public_docs.search_memory(self.root, run, PUBLIC.decode())
-        refreshed = public_docs.build_memory(self.root, self.run_dir("refreshed"))
-        self.assertEqual(self.search(refreshed, PUBLIC.decode()), [])
-        self.assertEqual(len(self.search(refreshed, "rustflowlatestmarker")), 1)
-        self.assertEqual(self.adr.read_bytes(), after)
 
 
 class Boundaries(Fixture):

@@ -1,4 +1,4 @@
-# Named return from an admitted executable origin (R32-M4-02)
+# Named return from an admitted executable origin
 
 The private Linux/SQLite fixtures run a named producer through fenced
 acceptance, then run its consumer from the exact accepted slot. The installed
@@ -470,7 +470,7 @@ clean source cut (`python3 -B tools/build_local_preview.py --offline --jobs 2
 --out-dir /absolute/output/directory`) and run:
 
 ```sh
-TMPDIR=/tmp/opencode CARGO_BUILD_JOBS=2 \
+CARGO_BUILD_JOBS=2 \
   RF_NAMED_OPERATOR_WHEEL=/absolute/path/to/exact.whl \
   RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 \
   PYTHONPATH=python:tools/tests python3 -B -m unittest \
@@ -496,7 +496,7 @@ the reviewed CPython:
 CARGO_TARGET_DIR="$private_target" CARGO_PROFILE_DEV_DEBUG=0 \
   cargo build --locked --offline --jobs 2 -p flow-cli -p flow-runtime -p flow-store \
   --bin flow-local --bin rflow --example trusted_builder --example execution_policy
-TMPDIR=/tmp/opencode RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
+RF_NAMED_STATUS_SOURCE_BIN_DIR="$private_target/debug" \
   RF_NAMED_PLAN_PYTHON=/absolute/path/to/reviewed/python3.13 \
   PYTHONPATH=python:tools/tests python3 -B -m unittest \
   test_named_installed_operator.NamedSourceStatus
@@ -854,8 +854,7 @@ The installed wheel supplies only codec bytes, not the example or CLI under
 test. Neither test requires the historical builder to execute either body.
 
 ```sh
-export TMPDIR=/tmp/opencode
-export CARGO_TARGET_DIR="$(mktemp -d /tmp/opencode/named-decoder-isolation.XXXXXX)"
+export CARGO_TARGET_DIR="$(mktemp -d "${TMPDIR:-/tmp}"/named-decoder-isolation.XXXXXX)"
 export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --offline --locked -j1 -p flow-store -p flow-runtime --lib
 cargo build --offline --locked -j1 -p flow-cli -p flow-runtime -p flow-store \

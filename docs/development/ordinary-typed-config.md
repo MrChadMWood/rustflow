@@ -1,6 +1,6 @@
 # Ordinary nonsecret typed configuration on SQLite
 
-The [M2-02](../../contracts/work-items.json) CLI and SDK accept a checked
+The CLI and SDK accept a checked
 nonsecret snapshot on `run` and `resume`. Both use the
 [ordinary task lifecycle](../architecture/r3.2/REVISED-PLAN.md#61-one-task-lifecycle),
 not a configuration service or a separate scheduler.
@@ -232,13 +232,13 @@ value is stored inline in the engine database, not in the artifact root.
 python3 -B tools/project.py test-tools --module test_local_typed_config.py
 
 # Verify the matching wheel/source manifest first. Use its stock CPython ABI.
-TMPDIR=/tmp/opencode /path/to/python -E -s -B \
+/path/to/python -E -s -B \
   tests/installed/ordinary_typed_config_cli.py /absolute/path/to/preview.whl
-TMPDIR=/tmp/opencode /path/to/python -E -s -B \
+/path/to/python -E -s -B \
   tests/installed/ordinary_typed_config_sdk.py /absolute/path/to/preview.whl
 # The handoff uses this checkout's SDK for the source-side authoring step only.
 # Its fresh installed subprocesses use -I and never import that SDK.
-TMPDIR=/tmp/opencode /path/to/python -E -s -B \
+/path/to/python -E -s -B \
   tests/installed/ordinary_definition_handoff.py /absolute/path/to/preview.whl
 ```
 

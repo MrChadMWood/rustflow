@@ -41,6 +41,6 @@ two packages and remains untouched. The successor
 earlier source/license/advisory observations and their timestamps, binding only
 the exact inspected additions above. Its rebind does not renew advisory, legal,
 distribution, platform or release clearance. Existing LF-T010 receipts/readers
-retain the old inventory scope. This is implementing-agent input review; the
+retain the old inventory scope. This is a self-review of the input, not independent release review; the
 new transfer/loader boundary also requires independent critical review and
 gated-worker integration before LF-DX003 can close.

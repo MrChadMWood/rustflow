@@ -1,4 +1,4 @@
-# Private exact-version provider read (R32-M2-01 development seam)
+# Private exact-version provider read (development seam)
 
 `tools/provider_upload_ipc.py` adds a read operation to the existing [private
 provider IPC](provider-upload-ipc.md). `serve_provider_once` dispatches one
@@ -63,7 +63,7 @@ sealed body of the right length can contain wrong bytes.
 ## Offline S3 composition
 
 `tools.s3_provider_ipc.S3ProviderIPC(client, binding)` accepts only a dedicated,
-preconfigured trusted Botocore client and one [storage binding](artifact-references.md#uninstalled-botocore-provider-core-r32-m2-01-slice).
+preconfigured trusted Botocore client and one [storage binding](artifact-references.md#uninstalled-botocore-provider-core).
 It neither creates the client nor provisions a listener. Call `serve_once`
 serially on already accepted connections with trusted role UIDs and a trusted
 absolute deadline. The binding supplies the workspace, bucket, expected owner

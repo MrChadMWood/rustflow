@@ -1,6 +1,6 @@
 # Stale access across dedicated PostgreSQL maintenance
 
-R32-M2-01 / R32-M3-03. This is the access-lifecycle plan for the [finite installed shared
+This is the access-lifecycle plan for the [finite installed shared
 profile](provider-deadline.md#first-installed-shared-deployment). It is a stop/start
 of the **same dedicated persistent cluster, database and native incarnation**.
 The service generation changes; native history and the original attempt/commit
@@ -165,7 +165,7 @@ R32-P03/P22 policy evidence with a shared-access boundary relevant to R32-WP05.
 Run only with the dedicated local fixture slot available:
 
 ```sh
-TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
+RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
   python3 -B -m unittest -v \
   tools.tests.test_postgres_maintenance_observer.PostgresMaintenanceObserver
 ```
@@ -258,7 +258,7 @@ In addition to the peer observer permissions above, Docker must allow copying
 that file into the fresh fixture container. On the reserved local service slot run:
 
 ```sh
-TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
+RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
   RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY=/absolute/path/to/flow_local-test-binary \
   python3 -B -m unittest -v \
   tools.tests.test_postgres_maintenance_observer.PostgresMaintenanceObserver.test_native_receipt_replays_after_old_backend_stop
@@ -296,7 +296,7 @@ unrun on this cut. Its minimum live invocation (with the previously built
 container-compatible test binary) is:
 
 ```sh
-TMPDIR=/tmp/opencode RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
+RUSTFLOW_TEST_SQL_EPOCH_OBSERVER=1 \
   RUSTFLOW_TEST_SQL_EPOCH_TLS=1 \
   RUSTFLOW_TEST_SQL_EPOCH_NATIVE_BINARY=/absolute/path/to/flow_local-test-binary \
   python3 -B -m unittest -v \

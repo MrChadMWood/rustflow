@@ -1,6 +1,6 @@
 # Native receipt replay under disposable PostgreSQL saturation
 
-Offline preflight (from the assigned fixture checkout; no service or network):
+Offline preflight (from the fixture checkout; no service or network):
 
 ```sh
 python3 -B -m tools.tests.native_recovery_reserve
@@ -54,12 +54,12 @@ oracle, not a new production replay refusal API. Neither outcome permits
 repetition, another provider exchange, or a capacity refund based on a
 missing session.
 
-## Coordinator-only live command
+## Live command
 
-Use the exact reviewed fixture commit as `RF_M201_SOURCE` in the
+Use the fixture commit under test as `RF_M201_SOURCE` in the
 [installed successor build and artifact preflight](provider-deadline.md).
-Prepare independently approved SDK, worker and publication-owner inputs in a
-fresh allocation as described there. In addition, put a provisioned stock
+Prepare the SDK, worker and publication-owner inputs in a fresh scratch
+directory as described there. In addition, put a provisioned stock
 `psql` with TLS/SCRAM channel binding (and stock `stdbuf`) on `PATH`; the
 offline worker environment does not provide `psql`. This is a client input,
 not another service or a new runtime dependency. With the documented
@@ -74,8 +74,8 @@ RF_M201_NATIVE_RECOVERY_RESERVE=1 \
 
 The opt-in variant stops after the producer and recovery cases, without the
 normal consumer run. Keep the producer/issuer, TLS/HTTPS and teardown
-requirements of the owning fixture. Confirm that the disposable allocation
-was retired and retain its output; local process exit does not refund native
+requirements of the owning fixture. Confirm that the disposable containers
+were removed and keep their output; local process exit does not refund native
 starts. The offline checks exercise argument and scheduling contracts only.
 No native saturation result or release qualification transfers from either
 of the predecessor cuts.

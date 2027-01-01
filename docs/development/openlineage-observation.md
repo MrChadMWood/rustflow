@@ -432,7 +432,7 @@ the no-service test substitutes only the deployment connection and does not
 qualify those provisioned boundaries. No arbitrary S3 keys, latest fallback,
 or installed live result for this private caller are implied.
 
-#### Disposable installed verification (coordinator run)
+#### Disposable installed verification
 
 `tools.tests.installed_observation_reader` supplies the fixture launcher and
 setup. It reuses the stock HTTPS MinIO fixture and supervised provider callback.
@@ -446,17 +446,16 @@ the same bytes in a separately registered local directory; an installed CLI
 turn ingests them into the same observation catalog before the sealed turn.
 No PostgreSQL, worker, wheel or task execution is needed.
 
-Use a clean assigned checkout, a dedicated run directory, absolute CPython 3.14
+Use a clean checkout, a dedicated run directory, absolute CPython 3.14
 and provisioned Botocore **1.44.10** with dependencies. Offline preflight
 requires a nonroot Linux launcher with mapped subordinate IDs and a private
 network namespace (`unshare --user --map-root-user --map-auto --net`).
 It needs no Docker, OpenSSL, external connection, credentials or builds if the
 three executables are already available.
 
-Build/stage once on the exact assigned composition in coordinator-authorized
-build capacity. If already staged, skip the build block and export the same
-inputs from the trusted build record. Set `RF_M501_SOURCE` independently to
-the assigned full Git revision. Keep `RF_M501_BUILD_SOURCE` (full build HEAD),
+Build and stage once on the exact commit under test. If already staged, skip
+the build block and export the same inputs from the trusted build record. Set
+`RF_M501_SOURCE` independently to that full Git revision. Keep `RF_M501_BUILD_SOURCE` (full build HEAD),
 build commands/toolchain, executable paths and their build-time digests
 together. Don't derive the comparison digests from unknown files at verification
 time or relabel retained binaries as built from a new cut. The preflight checks
@@ -466,14 +465,14 @@ build revision from an executable or authenticate a forged build record.
 ```sh
 set -eu
 unset PYTHONPATH PYTHONHOME PYTHONOPTIMIZE DOCKER_HOST DOCKER_CONTEXT
-: "${RF_M501_SOURCE:?supply the assigned full fixture commit}"
+: "${RF_M501_SOURCE:?supply the full fixture commit}"
 : "${NATIVE_PROVIDER_FIXTURE_DEPS:?supply the provisioned Botocore package directory}"
 : "${PYTHON:?supply the absolute CPython 3.14 executable}"
 export RF_M501_SOURCE NATIVE_PROVIDER_FIXTURE_DEPS
 export RF_M501_BUILD_SOURCE=$(git rev-parse HEAD)
 test "$RF_M501_BUILD_SOURCE" = "$RF_M501_SOURCE"
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
-r=$(mktemp -d /tmp/opencode/m501-installed-build.XXXXXX)
+r=$(mktemp -d "${TMPDIR:-/tmp}"/m501-installed-build.XXXXXX)
 mkdir "$r/tmp"
 export TMPDIR="$r/tmp" CARGO_TARGET_DIR="$r/target" CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
@@ -521,11 +520,10 @@ the provider process exits and the socket, config, CA and payload are removed.
 The public CLI reads the same retained metadata without a provider. This does
 not verify MinIO access controls, TLS, live version listings or build provenance.
 
-**First live step:** after coordinator authorization and release of the needed
-resource capacity, run `fixture --live` with the same pins. This repeats
-preflight on the very copies it will use, then inspects the approved cached
-Linux/amd64 MinIO image through `/var/run/docker.sock`. It requires the
-[retained image ID](combined-store-fixtures.md)
+**First live step:** with local Docker and loopback capacity available, run
+`fixture --live` with the same pins. This repeats
+preflight on the very copies it will use, then inspects the cached
+Linux/amd64 MinIO image through `/var/run/docker.sock`. It requires the image ID
 `sha256:6f23072e3e222e64fe6f86b31a7f7aca971e5129e55cbccef649b109b8e651a1`
 (`minio/minio:RELEASE.2024-08-17T01-24-54Z`), not just that tag. The first
 service allocation is a disposable container by that ID with `--pull=never`,
@@ -533,7 +531,7 @@ a fresh loopback HTTPS port, tmpfs data and an OpenSSL-generated private CA.
 If the image, local Docker/loopback capacity or OpenSSL is missing, stop; don't
 pull an image or substitute a running service. The fixture creates independent
 one-use producer, reader and provisioning-admin credentials in its scratch;
-don't supply or reuse existing credentials or qualification resources.
+don't supply or reuse existing credentials or gate resources.
 
 The fixture checks bucket versioning as administrator before upload, then
 proves that only the second version is latest. The supervised reader makes one
@@ -730,13 +728,12 @@ an accepted receipt needs no provider. Neither the `COMPLETE` event nor its
 receipt can satisfy a native dependency, publish a materialization, or authorize
 a task; any future trusted readiness policy must be a separate declared path.
 
-**Ownership and integration.** R32-M5-01 owns the enrollment and seal contract
-and its composition with `ProviderSource` and the observation journal. The
-deployment controls the credentials, private pipe and passive reader access.
-R32-M5-02/M5-04 own the static integration and its separate observation cut.
-The earlier installed evidence at `04670f9a` covers the private reader journey;
-the changed upload-to-seal fixture needs composed installed verification on
-its own exact cut.
+**Ownership and integration.** The observation reader owns the enrollment and
+seal contract and its composition with `ProviderSource` and the observation
+journal. The deployment controls the credentials, private pipe and passive
+reader access. The static catalog owns its integration and its separate
+observation cut. The upload-to-seal fixture needs installed verification on
+the exact commit under test.
 
 The disposable installed recipe above includes its own offline preflight.
 For separate development regressions, the retained HTTP substitute and the
@@ -754,7 +751,7 @@ cargo test --offline --locked --jobs 1 -p flow-runtime --lib \
 The private reader regression exercises frame validation, exact-version IPC and
 receipt replay with an in-process provider peer. Before claiming installed
 support for this composition, run the disposable installed recipe on the exact
-integrated source with the authorized, separately provisioned HTTPS roles and
+integrated source with separately provisioned HTTPS roles and
 a newer version at the sealed key. The proof must run the same public CLI
 inspection and replay after removing the provider; the mocked HTTP case and
 prior private-reader results do not qualify that provider service or the full

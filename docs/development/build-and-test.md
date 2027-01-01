@@ -82,12 +82,11 @@ python3 -B tests/workspace_postgres_test.py WHEEL --evidence /tmp/rf-evidence/po
 
 ```sh
 python3 -B tools/project.py check-contracts
-python3 -B tools/project.py task R32-M1-01 --tests
 python3 -B tools/project.py test-tools --list
 python3 -B tools/project.py test-native --list
 ```
 
-The first two inspect static current contracts. The last two enumerate existing
+The first validates the acceptance catalog. The other two enumerate existing
 source checks and prerequisites. None establishes product behavior by itself.
 Run an exact Python method with `test-tools --case module.Class.test_method` or
 a bounded module with `--module test_name.py`; `--durations FILE` with
@@ -284,8 +283,8 @@ retired profile solely to reproduce an old exit condition.
 Use `tools/qualify_local_preview.py` at a composed integration boundary, not as
 the default for focused development. Run it from a clean, dedicated checkout of
 the full cut containing this tool and all installed journeys in its inventory.
-A missing journey is rejected before running native checks. Do not edit or
-reuse an already registered checkout to run the maintained gate.
+A missing journey is rejected before running native checks. Do not edit the
+checkout while the gate runs.
 
 Both release-gate wheel lanes exercise the daily queue, exact sparse backfill,
 and scheduled batch-then-empty capture through the existing installed
@@ -417,8 +416,8 @@ What to run in each situation:
 | When | Run |
 | --- | --- |
 | Local edit | the owning focused test (see Select tests) and, for qualifier changes, `test-tools --module test_qualify_local_preview.py` |
-| Worker exit | focused tests, `--rehearse` of each changed or added lane (`--rehearse all` after adding, moving or rebinding lanes; see Rehearse gate lanes), `test_acceptance_bindings.py` and `check-contracts` |
-| Pre-merge | the same as worker exit, on the integrated branch |
+| Change ready for review | focused tests, `--rehearse` of each changed or added lane (`--rehearse all` after adding, moving or rebinding lanes; see Rehearse gate lanes), `test_acceptance_bindings.py` and `check-contracts` |
+| Pre-merge | the same as a change ready for review, on the integrated branch |
 | Release gate | the exact-cut command above (blocking tier), with `--local-hij-browser` and `--installed-supplements` |
 | Nightly or asynchronous | `--tier scale` (or `--tier nightly`) on the same exact cut, and its results recorded beside the gate's |
 | Pre-publication | the passed release gate on the publication cut, plus the latest scale result for it |
@@ -921,7 +920,7 @@ verify the retained artifact manifest before and after. Use the matching ABI:
 
 ```sh
 (cd "$ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)
-TMPDIR=/tmp/opencode python3.14 -B tests/installed/ordinary_postgres_json.py \
+python3.14 -B tests/installed/ordinary_postgres_json.py \
   /absolute/path/to/verified-cp314.whl --image postgres:16.4
 (cd "$ARTIFACT_DIR" && sha256sum --strict --check SHA256SUMS)
 ```
@@ -982,7 +981,7 @@ drift from what runs. `--guide NAME` runs one guide; the held task guide takes a
 seconds because it waits for lost leases to end:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/guide_examples.py /absolute/path/to/preview.whl
+python3 -B tests/installed/guide_examples.py /absolute/path/to/preview.whl
 ```
 
 ### Control task order
@@ -992,8 +991,8 @@ For the [control task order guide](../runbooks/control-dag.md):
 Run these from the matching checkout with a wheel built outside it:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl
-TMPDIR=/tmp/opencode python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl
+python3 -B tests/installed/control_dag.py /absolute/path/to/preview.whl --postgres
 ```
 
 Set `TMPDIR` to an existing short path outside the checkout. Each invocation
@@ -1010,8 +1009,8 @@ failed control branch blocks the join and its downstream task after reopen.
 For the [asset roles guide](../runbooks/asset-roles.md):
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl
-TMPDIR=/tmp/opencode python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl --postgres
+python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl
+python3 -B tests/installed/structural_columns.py /absolute/path/to/preview.whl --postgres
 ```
 
 The journey runs the same roles declared in Python and in a YAML manifest with
@@ -1140,7 +1139,7 @@ and original A receipts and refuses missing or crossed sealed pins.
 For a focused offline source check of the managed JSON journey without a wheel:
 
 ```sh
-scratch=$(mktemp -d /tmp/opencode/flow-linked-json.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/flow-linked-json.XXXXXX)
 export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target"
 export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --offline --locked -p flow-cli --bin flow-local
@@ -1176,27 +1175,8 @@ deployment incarnations, attempts and `b` commits in the same logical run.
 The markers live only in the private fixture working directory; this is not a
 user task coordination API.
 
-**Installed evidence (2026-12-04):** the full `ordinary_linked_json.py` journey,
-including this overlap, passed with Linux x86-64 CPython 3.14.7 in a fresh
-offline venv, using the prebuilt
-`rustflow_local_preview-0.1.0.dev0+g2e7c1480984ca4fd1da5db9a60d8159b8f5d1891-cp314-none-linux_x86_64.whl`.
-The wheel SHA-256 is
-`aeb65f71ec41a68f6931a8f9861c3b89bab6b05c3a52b0350fb2f21a0fc9e706`.
-Both the wheel and source archive matched the supplied `SHA256SUMS` before
-and after execution. Use the verified wheel outside the checkout with:
-
-```sh
-TMPDIR=/tmp/opencode python3.14 -B tests/installed/ordinary_linked_json.py /absolute/path/to/verified-cp314.whl
-```
-
-The installed SDK and native binary are from `2e7c1480984ca4fd1da5db9a60d8159b8f5d1891`.
-The test-only overlay is based on `f878c2d41b6453c4381f5bdac7403668f1d037bb`;
-it does not qualify that newer production tree. This case covers a completed
-original parent, two distinct linked SQLite targets, and one private local CAS
-with built-in JSON. It does not exercise shared storage, cross-host access,
-other codecs, or other wheel/interpreter variants. The next check covers a rerun
-sourced from a still-running original that recomputes the producer, on SQLite
-and PostgreSQL.
+The next check covers a rerun sourced from a still-running original that
+recomputes the producer, on SQLite and PostgreSQL.
 
 #### Recompute a producer while the original still consumes it
 
@@ -1233,8 +1213,8 @@ uses separate parent, target and refusal databases on the dedicated Unix-socket
 server:
 
 ```sh
-TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
-TMPDIR=/tmp/opencode python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl
+python3 -B tests/installed/ordinary_linked_json.py /absolute/path/to/preview.whl --postgres --image postgres:16.4
 ```
 
 The markers are private fixture files, not a coordination API. This covers one
@@ -1305,8 +1285,8 @@ python3 -B tests/installed/ordinary_postgres_named_json.py /absolute/path/to/pre
 ## Documentation and state checks
 
 Catalog validation, generated-handoff checks and the bounded public source/link
-checks need no product runtime. Optional Zensical/Basic Memory contributor tools
-build/search the current allowlist. Source-derived API listings describe existing
+checks need no product runtime. The optional Zensical contributor tool builds
+the current allowlist. Source-derived API listings describe existing
 exports; they do not mean the proposed SDK is delivered. Keep unknown runtime
 results explicit in status and reports.
 

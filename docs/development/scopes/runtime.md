@@ -1080,8 +1080,8 @@ Neither run adds an effect or advances consumer progress; the source checkpoint
 also stays unchanged. This fault models a lost native acceptance boundary,
 not a power-loss test or an adapter for arbitrary writes.
 
-This is a bounded example for R32-M4-03/M4-04 (notably W04, W09, W10, W23
-and P25), not the full exits. With no installed-engine override,
+This is a bounded example for capture, consumption and ordered admission
+(notably acceptance cases W04, W09, W10, W23 and P25), not complete support. With no installed-engine override,
 `cargo test --offline --locked -j 1 -p flow-cli --test local_capture_inbox`
 runs the source-built operator. The ignored
 `wheel_installed_ordered_capture_and_read_only_resolution` case runs the same

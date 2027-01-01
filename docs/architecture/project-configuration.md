@@ -1,9 +1,8 @@
 # Project configuration
 
-Adopted by [initial-release.md](initial-release.md), "Project configuration,
-data lifecycle and worker roles (24 December 2026)". The design is
-`evidence/development/r32-project-config-research/REPORT.md` section 6; the
-user reference is [docs/formats/project-file.md](../formats/project-file.md).
+Part of the [initial-release scope](initial-release.md), "Project configuration,
+data lifecycle and worker roles (24 December 2026)". The user reference is
+[docs/formats/project-file.md](../formats/project-file.md).
 
 ## PC-01 project file and effective configuration
 
@@ -227,7 +226,6 @@ than a flow or a schedule missing from the project is only warned about
 
 ## PC-11 schedules, sensors and automation: store (AU-01)
 
-Design: `evidence/development/r32-automation-design/REPORT.md` (R32-M4-05).
 AU-01 lands its store in store format 216; AU-02 evaluates schedule rows
 and dispatches their requests on workers (below); AU-04 writes schedule
 rows from the project file (PC-11 schedules as project resources).
@@ -356,7 +354,7 @@ committed). Unset, the hook costs one environment read per process.
 
 ## PC-11 run context (AU-03)
 
-Design: the same report, sections 2.2 and 5.3. A run carries the reason it
+A run carries the reason it
 started as `run.context` (format 216; no format change):
 
 - `RunRequest.context` is canonical JSON of an object, at most 4096 bytes
@@ -904,8 +902,7 @@ catalog's removable list) and writes nothing.
 
 ## PC-11 schedules as project resources (AU-04)
 
-Design: `evidence/development/r32-automation-design/REPORT.md` sections 6,
-7 and 9. AU-04 makes `schedules.NAME` a project resource in store format
+AU-04 makes `schedules.NAME` a project resource in store format
 216 (no format change): `rflow project plan` and `apply` create, update,
 retire, reactivate and adopt `automation` rows of kind `schedule`, `rflow
 schedules list` and `show` read them, and `pause`, `resume` and `skip` are
@@ -1043,8 +1040,7 @@ The schedules runbook is [`docs/runbooks/schedules.md`](../runbooks/schedules.md
 
 ## PC-11 triggers: conditions over runs, assets and slices (AU-06)
 
-Design: `evidence/development/r32-automation-design/REPORT.md` sections
-2.1, 2.4 and 2.8. AU-06 part a makes `triggers.NAME` a project resource
+AU-06 part a makes `triggers.NAME` a project resource
 (its own section, not a `schedules:` field) and evaluates it on the
 automation pass, in store format 216 (no format change). The fields and
 the condition grammar are in
@@ -1073,7 +1069,7 @@ watched flow's finished runs, each asset's newest materialization and, for
 a `checked` subject, the check results of that materialization's own
 commit (`Tx::load_asset_records`). The grammar, the evaluation and the
 explanation are the pure evidence kernel `flow_engine::evidence`, which
-the gates of claim guard 9 share (R32-M4-04); the trigger keeps where
+the gates of claim guard 9 share; the trigger keeps where
 a run predicate stands, the cursor, the candidates and admission.
 
 - Facts: `materialized` is true while the asset has a whole-asset
@@ -1106,7 +1102,7 @@ a run predicate stands, the cursor, the candidates and admission.
 - Unknown: a watched flow that is not registered (`flow_not_registered`)
   or, read whole, an asset materialized by partition (`partitioned`).
   Unknown never requests.
-- Slices (part b, R32-M4-01 section 6.2,
+- Slices (part b,
   `flow_engine::automation::slice_condition`): a trigger without a run
   predicate whose subjects are bound to a partition domain is evaluated
   per candidate slice. A read transaction before the evaluation's write
@@ -1161,8 +1157,8 @@ their cut); `rflow triggers pause|resume --target T NAME` change the
 state (`TRIGGER_NOT_FOUND`, a retired one `TRIGGER_ENDED`). `resume
 --catch-up latest` (default) moves the start to the newest candidate
 finished while paused, `all` keeps it, `none` moves it to now and absorbs
-every asset's current materialization. Plural command names follow the
-user's decision for every automation kind.
+every asset's current materialization. Command names are plural for every
+automation kind.
 
 Not yet: the triggers runbook, and `group: one-run` (one run selecting
 every true slice of an evaluation), which the design names and part b
@@ -1249,7 +1245,7 @@ attempted and the explanation.
 
 ## PC-11 backfills (AU-07)
 
-Design: the automation design report, sections 2.7 and 2.8. A backfill is
+A backfill is
 an operator campaign, not a project resource: `rflow backfills create`
 writes one `automation` row of kind `backfill` (format 216; no format
 change) that the same worker pass evaluates (AU-02). Its definition is a
@@ -1337,8 +1333,7 @@ scope blocks a member like any run (PC11-14).
 
 ## PC-11 sensors (AU-05)
 
-Design: `evidence/development/r32-automation-design/REPORT.md` sections
-2.1, 2.4, 2.5 and 2.8. Store format 216 (no format change): a sensor is an
+Store format 216 (no format change): a sensor is an
 `automation` row of kind `sensor` whose evaluations are runs of its
 evaluator flow.
 
@@ -1419,7 +1414,7 @@ also reports which keys would replay, recovery evaluators (AU-11 reuses
 
 ## PC-11 automatic backfill (AU-10)
 
-Design: the automation design report, sections 8.1, 8.6 and 9. Automatic
+Automatic
 backfill is opt-in per flow: `flows.settings.FLOW.backfill` with a required
 `lookback` (a date, an instant, or a rolling duration such as `30d`) and
 the campaign bounds (`max-active`, `max-members`, `order`, `on-failure`;
@@ -1456,8 +1451,7 @@ or the schedule retires it.
 
 ## PC-11 recovery evaluators (AU-11)
 
-Design: `evidence/development/r32-automation-design/REPORT.md` sections
-8.0 and 8.2 to 8.5 and 9. Store format 216 (no format change): a recovery
+Store format 216 (no format change): a recovery
 evaluator is an `automation` row of kind `recovery` whose evaluations are
 runs of its evaluator flow and whose actions are ordinary
 `task_resolution` rows with actor `evaluator:NAME`.
@@ -1511,7 +1505,7 @@ Operator surface: `rflow recovery evaluators [--evaluator NAME
 
 ## PC-15 a run refuses an unapplied project
 
-User decision of 25 December 2026: a run never applies the project file on
+Decided 25 December 2026: a run never applies the project file on
 its own, on any backend, SQLite included. By default `rflow run --target T
 [FLOW]` is refused when the target has not applied the project as it is;
 the opt-in `--apply` applies it as part of the run. The `auto-apply` target
@@ -1558,7 +1552,7 @@ whole `rflow run --target T FLOW` (most of it the worker's idle exit) and
 
 ## AZ-01 owner and runtime logins (replaces PC-13)
 
-User decision of 25 December 2026: AZ-01 replaces PC-13 (owner and runtime
+Decided 25 December 2026: AZ-01 replaces PC-13 (owner and runtime
 credentials). It is opt-in: without the setting nothing changes, and the
 password and authentication method stay the user's choice (the profile
 password is optional). RustFlow never creates a login, sets a password or
@@ -1753,10 +1747,9 @@ runtime into run, maintain and admin roles; `<prefix>_read` keeps its name.
 | PT09-5 partition necessity of automatic backfill | For a flow whose outputs use one partition domain, its `backfill:` policy starts one partition campaign (`reprocess: missing`) over the missing partitions inside the lookback, never a partition a scheduled run failed to write, and stops before a partition in progress; a later evaluation goes on after it (AU-12). Over a multi domain, the partitions are the combinations of its dimensions' partitions, examined in dimension order beyond the frontier its cursor records, so a new dynamic member is caught up along time |
 | PT09-6 reprocess failed over partitions | `rflow backfills create FLOW --partitions ... --reprocess failed` reads the earlier campaigns of the flow over the same domain: a partition whose newest member run failed runs again unless a record of every judged asset of it was accepted after that run ended (as `rflow partitions status` reads it, such as one an ordinary run wrote since), one whose newest member run succeeded does not, even if an older member failed, and one no earlier campaign ran is run when it is missing; `show` counts the partitions not run as `succeeded`, a failed one written since among them |
 
-## PT-05 partition domains as project resources (R32-M4-01)
+## PT-05 partition domains as project resources
 
-Design: `evidence/development/r32-partitions-design/REPORT.md` sections
-2.1, 3, 5.3 and 5.4. PT-05 makes partition domains project resources on
+PT-05 makes partition domains project resources on
 the format 217 rows (no format change beyond one read,
 `Tx::load_partition_max_ordinal`): `rflow project plan` and `apply`
 create, update, retire, reactivate and adopt `partition_domain` rows,

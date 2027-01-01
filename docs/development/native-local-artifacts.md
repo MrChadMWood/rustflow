@@ -1,4 +1,4 @@
-# Native local artifact storage (R32-M1-03 slice)
+# Native local artifact storage
 
 `flow_store::native_artifacts::LocalArtifacts` installs and reads managed local
 bytes without a SQLite connection, candidate profile, or workspace owner lock.

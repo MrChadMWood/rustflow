@@ -452,14 +452,13 @@ script and consumes its returned selector. It compares the exact evaluation,
 request, cut, and root against an independently reopened SQLite store. It checks
 duplicate wakes, invalid or mismatched inputs, refusal of a crossed selector,
 inconclusive resolution after cancellation frees the slot, and exact admission
-read-back after a discarded reply to a later explicit wake. View the maintained
-R32-E, R32-S16, R32-P10 and R32-P11 bindings with
-`python3 -B tools/project.py task R32-M4-05 --tests`. These register the focused
-public check; catalog lookup doesn't execute it or qualify the source cut.
+read-back after a discarded reply to a later explicit wake. The R32-E,
+R32-S16, R32-P10 and R32-P11 bindings in `contracts/acceptance.json` register
+this focused public check; reading the catalog doesn't execute it.
 
 #### Installed designated one-shot timer handoff
 
-Use the adopted [schedule semantics](../architecture/r3.2/SEMANTIC-DETAILS.md#7-sensors-schedules-and-declarative-automation)
+Use the [schedule semantics](../architecture/r3.2/SEMANTIC-DETAILS.md#7-sensors-schedules-and-declarative-automation)
 and [durable discovery semantics](../architecture/r3.2/PROTOCOLS.md#46-discovery-cancellation-and-fair-progress):
 the timer provides an opportunity, not an occurrence, a delivery receipt, or
 authority to execute a task. For this slice, designate **one trusted local
@@ -625,7 +624,7 @@ explicit discovery seek started at a newer page.
 provide the absolute path of CPython 3.13+ on Linux:
 
 ```sh
-SCRATCH=$(mktemp -d /tmp/opencode/rf-schedule-restart.XXXXXXXX)
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}"/rf-schedule-restart.XXXXXXXX)
 export TMPDIR="$SCRATCH/tmp" CARGO_TARGET_DIR="$SCRATCH/target"
 mkdir -m 700 "$TMPDIR"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
@@ -683,10 +682,9 @@ uses the same installed schedule commands and ordinary worker.
 
 #### Exact-wheel checks for schedule restart, manual wakes, and ordered inboxes
 
-After the coordinator allocates capacity, use a clean checkout of the chosen
-composition **including these harnesses** and set `SOURCE` independently to
-its full commit. Use a new, empty, mode-0700 `SCRATCH` outside that checkout,
-under trusted Linux directories (for example `mktemp -d /tmp/opencode/rf-operators.XXXXXXXX`).
+Use a clean checkout of the commit under test **including these harnesses**
+and set `SOURCE` independently to its full commit. Use a new, empty, mode-0700 `SCRATCH` outside that checkout,
+under trusted Linux directories (for example `mktemp -d "${TMPDIR:-/tmp}"/rf-operators.XXXXXXXX`).
 Use standard CPython 3.13 with `venv` and `pip` available (3.14 is also
 supported). The offline wheel builder needs the cached locked Rust inputs.
 The wheel supplies the SDK. No PostgreSQL, MinIO, socket service or external

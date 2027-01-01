@@ -1,4 +1,4 @@
-# Private provider upload IPC (R32-M2-01 development seam)
+# Private provider upload IPC (development seam)
 
 `tools/provider_upload_ipc.py` implements one local upload exchange on a
 connected Linux Unix `SOCK_SEQPACKET` socket. It is not installed, wired to the
@@ -145,4 +145,4 @@ they do not show that the runtime enforces them for real tasks, imports or codec
 or that a deployed task cannot access credentials or inherit fds. They do not
 establish a backend I/O deadline, qualify a live provider or fenced acceptance,
 or exercise installed cross-host PostgreSQL and storage. This is local boundary
-evidence, not R32-M2-01 completion.
+evidence, not complete shared-environment support.

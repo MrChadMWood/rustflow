@@ -8,7 +8,7 @@
 # Native candidate incorporation review
 
 Scope: LF-T002, D02/D20; internal Linux x86_64 builds authorized by the user.
-Reviewer: OpenCode implementation agent (not independent release review).
+Reviewer: self-review, not independent release review.
 
 ## Selection and minimized features
 

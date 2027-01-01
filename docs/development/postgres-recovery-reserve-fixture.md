@@ -1,8 +1,8 @@
 # Offline plan: PostgreSQL recovery reserve
 
-This disposable R32-M2-01 fixture isolates a connection-admission question
-from worker allowances, native replay, and product recovery. Print the full
-setup and ordered probe plan from the fixture tooling checkout:
+This disposable fixture isolates a connection-admission question from worker
+allowances, native replay, and product recovery. Print the full setup and
+ordered probe plan from the checkout that holds the fixture driver:
 
 ```sh
 python3 -I -B tools/recovery_reserve_fixture.py --ordinary-slots 2
@@ -10,7 +10,7 @@ python3 -I -B tools/recovery_reserve_fixture.py --ordinary-slots 2
 
 This command emits JSON and has no service, filesystem, Docker, or network
 side effects. `--ordinary-slots` accepts 2–12. Choose a cached stock
-`postgres:16.4` image, local Docker, a new private allocation, and capacity
+`postgres:16.4` image, local Docker, a new private scratch directory, and capacity
 for 1 CPU, 320 MiB of container memory and a 128 MiB PGDATA tmpfs. Do not
 pull an image, publish a port, or reuse an existing cluster. The fixture is
 socket-only inside a container with `--network=none`. Use separate fresh
@@ -57,10 +57,10 @@ provisioning, permission to repeat work, or release qualification. Absence
 from `pg_stat_activity`, loss of a connection, and a missing receipt are
 not release or rollback evidence.
 
-## Coordinator-only live command
+## Live command
 
-From a fresh clean checkout at the exact fixture tooling commit selected by
-the coordinator, with `FIXTURE_SOURCE` set to that full SHA:
+`--run-authorized` starts the container. Run it from a fresh clean checkout at
+the fixture commit under test, with `FIXTURE_SOURCE` set to that full SHA:
 
 ```sh
 set -eu
@@ -71,7 +71,7 @@ env -u DOCKER_HOST -u DOCKER_CONTEXT python3 -I -B tools/recovery_reserve_fixtur
 ```
 
 The driver resolves the **local** cached image ID before `--pull=never`
-launch, retains a private `/tmp/opencode/rf-recovery-reserve-*` allocation,
+launch, retains a private `rf-recovery-reserve-*` scratch directory,
 and provisions separate in-container SCRAM files readable only by their
 assigned numeric UIDs (or the fixture operator/root). Setup uses its own
 peer-admin start. The readiness poll uses the container socket file and
@@ -83,10 +83,10 @@ status, not a structured SQLSTATE: require exit 2 and the specific reserved
 band diagnostic, not just any failure. SQL ACL probes on established
 sessions check their exact SQLSTATE.
 
-Retain the printed root, pinned image ID, probe output and cleanup result.
+Keep the printed root, pinned image ID, probe output and cleanup result.
 The runner reaps started clients and then removes only the captured full
 container ID, retaining the primary failure if cleanup also fails. If
 Docker does not return a valid ID, do not guess which resource to remove.
-Inspect the generated allocation name and any persisted `container-id`
+Inspect the generated directory name and any persisted `container-id`
 on `unix:///var/run/docker.sock`; confirm ownership before removing
 anything. A teardown error after successful probes still fails the run.

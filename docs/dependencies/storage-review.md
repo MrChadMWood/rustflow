@@ -8,7 +8,7 @@
 # LF-T005 storage dependency delta — 2026-10-16
 
 Internal candidate development under `docs/decisions/dependency-preparation.md`.
-Reviewer: OpenCode implementation agent; self-review, not release clearance.
+Reviewer: self-review, not independent release review.
 
 rustix 1.1.5 (`fs`, `process`, default `std`) provides safe owned-descriptor
 openat/mkdirat/rename/sync/stat and effective-UID operations. This keeps original

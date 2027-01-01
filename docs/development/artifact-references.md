@@ -1,4 +1,4 @@
-# Managed artifact references (R32-M1-03 slice)
+# Managed artifact references
 
 `flow_model::artifact_ref::ArtifactRef` names exact managed bytes independently of
 the SQL coordination backend. It is not a fetch grant, staging receipt, result
@@ -72,9 +72,9 @@ it uploads, reads the returned version back and verifies it before fenced
 acceptance, and records `rustflow/pg-configured-s3/v1` as the object plan's
 storage tag. There is no power-loss test, resource fencing, or garbage
 collection here.
-This is not an R32-M1-03 exit result.
+This is not complete artifact support.
 
-## Uninstalled Botocore provider core (R32-M2-01 slice)
+## Uninstalled Botocore provider core
 
 `tools/s3_provider.py` is a deployment-side prototype, not a helper executable,
 worker or SDK API, or an installed dependency. It accepts a dedicated, explicitly
