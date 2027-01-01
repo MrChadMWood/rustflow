@@ -8,7 +8,7 @@
       "enum": ["declared", "supplied", "accepted", "observed"]
     },
     "RflowAttemptRunFacet": {
-      "description": "One RustFlow task attempt as the deployment recorded it. The run's inputs are the values supplied to it; on its accepted terminal event the outputs are the accepted values of one commit.",
+      "description": "One RustFlow task attempt as the deployment recorded it, or the last of the attempts that continued a checkpoint. The run's inputs are the values supplied to it; on its accepted terminal event the outputs are the accepted values of one commit.",
       "allOf": [
         {
           "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunFacet"
@@ -31,9 +31,20 @@
               "minimum": 1
             },
             "state": {
-              "description": "The attempt state when the snapshot was read.",
+              "description": "The attempt state when the snapshot was read. An attempt that ended as a checkpoint (deferred) ends no run: the attempts that continue it belong to the same run, whose terminal event is the last attempt's.",
               "type": "string",
-              "enum": ["running", "succeeded", "failed", "expired", "held"]
+              "enum": ["running", "succeeded", "failed", "expired", "held", "deferred"]
+            },
+            "resumed": {
+              "description": "Present on the terminal event of a run whose earlier attempts ended as checkpoints: the run's first attempt, whose ID the run ID is derived from, and how many attempts ended as checkpoints before this one.",
+              "type": "object",
+              "properties": {
+                "attempt": { "description": "The native ID of the run's first attempt.", "type": "string" },
+                "epoch": { "description": "The first attempt's dispatch number.", "type": "integer", "minimum": 1 },
+                "checkpoints": { "description": "The attempts of the run that ended as checkpoints.", "type": "integer", "minimum": 1 }
+              },
+              "required": ["attempt", "epoch", "checkpoints"],
+              "additionalProperties": false
             },
             "inputs": {
               "description": "Present when the event lists inputs: each is a value supplied to the attempt.",

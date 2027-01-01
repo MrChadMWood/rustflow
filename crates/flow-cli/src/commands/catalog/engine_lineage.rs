@@ -3,7 +3,11 @@
 //! A deterministic function of one v2 reader snapshot and of the facts
 //! [`plan_facts::facts`] derives from it (no second store reader). Each
 //! attempt is an OpenLineage run (`START`, then `COMPLETE`, `FAIL` or
-//! `ABORT` once its dispatch ended) of the job `DAG.TASK`, whose parent and
+//! `ABORT` once its dispatch ended) of the job `DAG.TASK`, except that an
+//! attempt that ended as a checkpoint (`deferred`) ends no run: it and the
+//! attempts that continue it are one run, under the first attempt's run ID,
+//! whose terminal event is the last attempt's (`ABORT` at the checkpoint
+//! when the invocation is cancelled while it waits). A task run's parent and
 //! root is the RustFlow run of the job `DAG` (`START`, and a terminal event
 //! once every invocation is terminal). `DAG` is the run's registered flow,
 //! else its plan's module, else (a plan without code) the run ID. Named
@@ -85,7 +89,7 @@ use flow_model::native_task::OutcomeStatus;
 use flow_model::observation::{Budget, event::parse_standard};
 use flow_store::native_task::{CatalogWorkspaceFacts, CatalogWorkspaceTask};
 use flow_store_api::read::Snapshot;
-use flow_store_api::{AttemptState, EdgeKind, InvocationState};
+use flow_store_api::{AttemptRow, AttemptState, EdgeKind, InvocationState};
 use serde_json::{Map, Value, json};
 
 mod consumed;
@@ -94,6 +98,60 @@ mod physical;
 mod slices;
 
 const UNAVAILABLE: flow_model::Error = flow_model::Error("CATALOG_SELECTION_UNAVAILABLE");
+/// An ended attempt in a state the export has no event for.
+const UNEXPORTABLE: flow_model::Error = flow_model::Error("LINEAGE_ATTEMPT_UNEXPORTABLE");
+
+/// Why [`events`] exported nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The snapshot or a plan it names cannot be read.
+    Unavailable(flow_model::Error),
+    /// An ended attempt whose state has no OpenLineage event.
+    Unexportable {
+        run: String,
+        task: String,
+        attempt: String,
+        state: &'static str,
+    },
+}
+
+impl From<flow_model::Error> for Failure {
+    fn from(error: flow_model::Error) -> Self {
+        Self::Unavailable(error)
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(error) => write!(f, "{error}"),
+            Self::Unexportable {
+                run,
+                task,
+                attempt,
+                state,
+            } => write!(
+                f,
+                "{UNEXPORTABLE}: run {run}, task {task}: attempt {attempt} ended in state \
+                 {state}, which has no OpenLineage event"
+            ),
+        }
+    }
+}
+
+impl Failure {
+    /// The command's error code. An unexportable attempt is named on
+    /// standard error first: the code alone does not say which it is.
+    fn reported(self) -> flow_model::Error {
+        match self {
+            Self::Unavailable(error) => error,
+            Self::Unexportable { .. } => {
+                eprintln!("rflow: {self}");
+                UNEXPORTABLE
+            }
+        }
+    }
+}
 /// The producer of every event and facet, versioned with the product.
 pub(crate) const PRODUCER: &str = concat!("urn:rustflow:flow-engine:", env!("CARGO_PKG_VERSION"));
 const SCHEMA: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent";
@@ -326,7 +384,7 @@ pub(crate) fn export(
         include_evaluations,
         source,
     };
-    let export = events(snapshot, run, options)?;
+    let export = events(snapshot, run, options).map_err(Failure::reported)?;
     Ok((
         export.namespace.jobs(),
         export.declared,
@@ -363,7 +421,7 @@ pub(crate) fn emission(
         include_evaluations,
         source,
     };
-    let export = events(snapshot, None, options)?;
+    let export = events(snapshot, None, options).map_err(Failure::reported)?;
     let entries = terminal_last(&export.entries)
         .into_iter()
         .map(|entry| {
@@ -697,7 +755,7 @@ pub(crate) fn events(
     snapshot: &Snapshot,
     run: Option<&str>,
     options: Options,
-) -> Result<Export, flow_model::Error> {
+) -> Result<Export, Failure> {
     // What the flows' overrides leave out of lineage, then the rest.
     let flows = FlowExports::of_documents(&snapshot.flows).map_err(|_| UNAVAILABLE)?;
     let view = flows.view(snapshot, GeneratedExport::Lineage);
@@ -851,10 +909,19 @@ pub(crate) fn events(
                 })
                 .collect();
             let decisions = snapshot.decisions_of(&r.run, task);
-            for a in snapshot.attempts_of(&r.run, task) {
-                let id = run_id(&[&ns.id, &a.id]);
-                let gate = gate_facet(&units, decisions, a.epoch)?;
-                let facets = |extra: Option<(&str, Value)>, outputs: Option<&str>| {
+            let attempts = snapshot.attempts_of(&r.run, task);
+            // The first attempt of the OpenLineage run in progress and the
+            // checkpoints it has ended with so far: an attempt that ended
+            // as a checkpoint and the attempts that continue it, to the
+            // first that ends otherwise, are one run.
+            let mut resuming: Option<(&AttemptRow, usize)> = None;
+            for (index, a) in attempts.iter().enumerate() {
+                let (first, checkpoints) = resuming.take().unwrap_or((a, 0));
+                let id = run_id(&[&ns.id, &first.id]);
+                let facets = |a: &AttemptRow,
+                              extra: Option<(&str, Value)>,
+                              outputs: Option<&str>|
+                 -> Result<Value, flow_model::Error> {
                     let mut attempt = json!({"level":"observed","attempt":a.id,
                         "epoch":a.epoch,"state":a.state.as_str()});
                     if !inputs.is_null() {
@@ -863,37 +930,54 @@ pub(crate) fn events(
                     if let Some(commit) = outputs {
                         attempt["outputs"] = json!({"level":"accepted","commit":commit});
                     }
+                    if checkpoints > 0 && a.id != first.id {
+                        attempt["resumed"] = json!({"attempt":first.id,"epoch":first.epoch,
+                            "checkpoints":checkpoints});
+                    }
                     let mut f = json!({
                         "parent":standard(PARENT, json!({"run":{"runId":parent_id},
                             "job":parent_job,
                             "root":{"run":{"runId":parent_id},"job":parent_job}})),
                         "rflow_attempt":standard(RFLOW_ATTEMPT, attempt)});
-                    if let Some(gate) = &gate {
-                        f["rflow_gate"] = gate.clone();
+                    if let Some(gate) = gate_facet(&units, decisions, a.epoch)? {
+                        f["rflow_gate"] = gate;
                     }
                     if let Some((key, value)) = extra {
                         f[key] = value;
                     }
-                    f
+                    Ok(f)
                 };
-                let key = format!("{}\0{task}\0{:020}", r.run, a.epoch);
-                out.push((
-                    a.started_at_ms,
-                    format!("{key}\0start"),
-                    event(
-                        "START",
+                if checkpoints == 0 {
+                    let key = format!("{}\0{task}\0{:020}", r.run, a.epoch);
+                    out.push((
                         a.started_at_ms,
-                        json!({"runId":id,"facets":facets(None, None)}),
-                        job.clone(),
-                        (inputs.clone(), Value::Null),
-                    )?,
-                    Skip::Run([json!(r.run), json!(task), json!(a.id)]),
-                ));
+                        format!("{key}\0start"),
+                        event(
+                            "START",
+                            a.started_at_ms,
+                            json!({"runId":id,"facets":facets(a, None, None)?}),
+                            job.clone(),
+                            (inputs.clone(), Value::Null),
+                        )?,
+                        Skip::Run([json!(r.run), json!(task), json!(a.id)]),
+                    ));
+                }
                 let Some(ended) = a.ended_at_ms else {
                     continue;
                 };
+                let key = format!("{}\0{task}\0{:020}", r.run, a.epoch);
                 let this = accepted.filter(|c| c.attempt == a.id);
                 let (kind, extra, outputs, commit) = match (a.state, this) {
+                    // A checkpoint ends no run: the next attempt continues
+                    // it. Only an invocation that ended while it waited
+                    // (a cancelled run) aborts it, at the checkpoint.
+                    (AttemptState::Deferred, _) => {
+                        if index + 1 < attempts.len() || !i.state.is_terminal() {
+                            resuming = Some((first, checkpoints + 1));
+                            continue;
+                        }
+                        ("ABORT", None, Value::Null, None)
+                    }
                     (AttemptState::Succeeded, Some(c)) => {
                         // A slice of a partitioned asset is one record of
                         // that asset's output dataset, after the others.
@@ -954,7 +1038,14 @@ pub(crate) fn events(
                     (AttemptState::Expired | AttemptState::Held, _) => {
                         ("ABORT", None, Value::Null, None)
                     }
-                    _ => return Err(UNAVAILABLE),
+                    (state, _) => {
+                        return Err(Failure::Unexportable {
+                            run: r.run.clone(),
+                            task: task.to_owned(),
+                            attempt: a.id.clone(),
+                            state: state.as_str(),
+                        });
+                    }
                 };
                 out.push((
                     ended,
@@ -962,7 +1053,7 @@ pub(crate) fn events(
                     event(
                         kind,
                         ended,
-                        json!({"runId":id,"facets":facets(extra, commit)}),
+                        json!({"runId":id,"facets":facets(a, extra, commit)?}),
                         job.clone(),
                         (inputs.clone(), outputs),
                     )?,

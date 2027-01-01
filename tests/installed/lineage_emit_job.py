@@ -46,7 +46,15 @@ project with one two-task flow (``etl.orders``) is planned and applied with
    ``rflow lineage emit`` has acknowledged its terminal event the next
    ``maintenance run`` removes it, and no ``lineage_event`` row of a removed
    run remains (read-only SQL), while every lineage batch does;
-6. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
+6. deferred checkpoint attempts in lineage export: a flow whose root
+   defers once and then returns (two attempts, the first ending as a
+   checkpoint) and a later ordinary run: the emission, stopped after
+   writing its batch and then resumed, writes exactly the exported events,
+   each once; the root is one OpenLineage run (one ``START``, one
+   ``COMPLETE`` with its accepted output, which its dependant reads) and
+   the ordinary run keeps every event; once emitted, run retention removes
+   the deferring run by ``keep_last`` alone;
+7. (R32-G06-2) with ``generate.lineage.emit: false`` and the destination
    still declared, the job is not due and a worker emits nothing.
 """
 
@@ -91,6 +99,22 @@ def extract():
 @task(inputs={"rows": "extract"})
 def orders(rows):
     return len(rows)
+"""
+# A root that ends its first attempt as a checkpoint, then returns.
+POLL = """\
+from rflow.local import defer, task
+
+
+@task(deferral="checkpoint_v1")
+def poll(*, checkpoint):
+    if checkpoint is None:
+        return defer(delay_ms=200, checkpoint=b"cursor")
+    return 7
+
+
+@task(inputs={"value": "poll"})
+def report(value):
+    return value + 1
 """
 DESTINATIONS = """\
 destinations:
@@ -190,10 +214,10 @@ class Case:
         lineage = settings["generate"]["lineage"]
         return lineage["emit"], lineage["events"]
 
-    def submit(self):
-        run_id = f"orders-{len(self.runs) + 1}"
+    def submit(self, flow="etl.orders"):
+        run_id = f"{flow.rpartition('.')[2]}-{len(self.runs) + 1}"
         self.runs.append(run_id)
-        self.command(f"submit {run_id}", "deploy", "submit", "--flow", "etl.orders", "--run-id",
+        self.command(f"submit {run_id}", "deploy", "submit", "--flow", flow, "--run-id",
                      run_id, "--profile", self.profile)
         return run_id
 
@@ -477,8 +501,75 @@ def retained(case):
     require(batches() == before + len(emitted["batches"]), "a lineage batch was removed")
 
 
+def deferred(case):
+    # 6. A checkpointed root is one OpenLineage run; nothing else is lost.
+    (case.project / "flows" / "etl" / "poll.py").write_text(POLL)
+    case.apply(RETAIN + case.destinations)
+    polled, plain, later = case.submit("etl.poll"), case.submit(), case.submit("etl.poll")
+    tasks = case.worker("--role", "tasks")
+    require(tasks["succeeded"] == 6 and not steps(tasks), f"tasks-only worker: {tasks}")
+    explained = case.explain()
+    require(explained[polled] == ("kept", ["unemitted_lineage"]),
+            f"explain before the emission: {explained}")
+    before = files(case.destination)
+    case.emit(env={**case.env, CRASH: "after-write"}, code=86)
+    resumed = case.emit()
+    require(len(resumed["batches"]) == 1 and resumed["open_batch"] is None, f"resumed: {resumed}")
+    require(case.emit()["batches"] == [], "the deferring runs were emitted again")
+    new = [json.loads(line) for path, data in files(case.destination).items()
+           if path.startswith("segments/") and path not in before
+           for line in data.decode().splitlines()]
+    # Every event of the deployment is emitted once; the destination also
+    # holds the events of the runs retention removed, and a declared event
+    # keeps the time of the first run of its revision it was emitted with.
+    export, every = case.exported(), emitted(case.destination)
+    run_events = set(canonical(export["events"]))
+    missing = run_events - set(canonical(every))
+    require(not missing and set(canonical(e for e in new if "run" in e)) <= run_events
+            and {declared_key(e) for e in export["declared"]}
+            <= {declared_key(e) for e in every if "run" not in e},
+            f"the deployment's events are not each emitted once: {sorted(missing)[:2]}")
+    dags = [(e["job"]["name"], e["run"]["runId"]) for e in new
+            if e.get("eventType") == "START" and e["job"]["name"] in ("etl.poll", "etl.orders")]
+    require(sorted(name for name, _ in dags) == ["etl.orders", "etl.poll", "etl.poll"],
+            f"the new runs: {dags}")
+    for dag, run_id in dags:
+        under = [e for e in new if "run" in e and (
+            e["run"]["runId"] == run_id
+            or e["run"].get("facets", {}).get("parent", {}).get("run", {}).get("runId") == run_id)]
+        own = [e["eventType"] for e in under if e["job"]["name"] == dag]
+        require(own == ["START", "COMPLETE"], f"{dag}: {own}")
+        if dag == "etl.orders":
+            ordinary = sorted(e["eventType"] for e in under if e["job"]["name"] != dag)
+            require(ordinary == ["COMPLETE", "COMPLETE", "START", "START"],
+                    f"the ordinary run's task events: {ordinary}")
+            continue
+        root = [e for e in under if e["job"]["name"] == "etl.poll.poll"]
+        require([e["eventType"] for e in root] == ["START", "COMPLETE"]
+                and len({e["run"]["runId"] for e in root}) == 1, f"the deferring root: {root}")
+        started, completed = (e["run"]["facets"]["rflow_attempt"] for e in root)
+        require((started["epoch"], started["state"]) == (1, "deferred")
+                and (completed["epoch"], completed["state"]) == (2, "succeeded")
+                and completed["resumed"] == {"attempt": started["attempt"], "epoch": 1,
+                                             "checkpoints": 1}
+                and completed["outputs"]["level"] == "accepted", f"attempts: {started} {completed}")
+        [output] = root[1]["outputs"]
+        [read] = [e for e in under
+                  if e["job"]["name"] == "etl.poll.report" and e["eventType"] == "COMPLETE"]
+        require(read["inputs"][0]["name"] == output["name"]
+                and read["inputs"][0]["facets"]["version"] == output["facets"]["version"],
+                f"the dependant's input: {read['inputs']} {output}")
+    explained = case.explain()
+    require(explained[polled] == ("due", ["keep_last"]), f"explain after the emission: {explained}")
+    case.maintain()
+    explained = case.explain()
+    require(explained.get(polled, ("removed",))[0] == "removed"
+            and explained[plain][0] == explained[later][0] == "kept",
+            f"after the maintenance run: {explained}")
+
+
 def switched_off(case):
-    # 6. Emission off with the destination kept: no job, nothing written.
+    # 7. Emission off with the destination kept: no job, nothing written.
     case.apply(case.destinations + OFF)
     emit, _ = case.show()
     require(emit["value"] is False and emit["origin"] == "explicit", f"emit: {emit}")
@@ -499,6 +590,7 @@ def run(journey, postgres, minio=None):
     exits_after_tasks(case)
     crash(case)
     retained(case)
+    deferred(case)
     switched_off(case)
 
 

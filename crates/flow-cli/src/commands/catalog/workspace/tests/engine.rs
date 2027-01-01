@@ -13,6 +13,7 @@ use flow_store_api::{EdgeKind, Intent, TriggerRule};
 mod assets;
 mod capture;
 mod declared;
+mod deferred;
 mod observed;
 mod partitions;
 
