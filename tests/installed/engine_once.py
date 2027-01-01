@@ -5,15 +5,16 @@
 A fresh venv installs only the wheel. One Python DAG declares three
 ``once=`` targets (``export`` and ``other`` write two days of
 ``wh:orders``, ``refund`` one day of ``wh:refunds``) and a ``child`` that
-reads ``export``'s value. Through the installed ``rflow`` on a fresh SQLite
-database or (``--postgres``) a fresh database of a disposable socket-only
-PostgreSQL 16 server:
+reads ``export``'s value; ``export`` declares a retry policy. Through the
+installed ``rflow`` on a fresh SQLite database or (``--postgres``) a fresh
+database of a disposable socket-only PostgreSQL 16 server:
 
 1. The native engine is SIGKILLed while the ``export`` and ``refund`` bodies
    are inside their attempts, after ``other`` completed. ``rflow resume``
    holds both lost attempts (``prior_dispatch_unresolved``) and runs
-   nothing again; ``rflow recovery list`` and ``inspect`` show the holds,
-   the admitted once scopes and the held reservations.
+   nothing again, whatever ``export``'s retry policy allows; ``rflow
+   recovery list`` and ``inspect`` show the holds, the admitted once scopes
+   and the held reservations.
 2. Nothing bypasses a hold or a completed admission: a further resume, a new
    run (also of an edited source) and a rerun of the held task leave every
    body unstarted. The new run settles blocked instead of waiting forever.
@@ -23,7 +24,8 @@ PostgreSQL 16 server:
    value 7 without a second ``export`` body. ``refund``'s exclusion is
    released without a repeat (``release-exclusion``): the resumed run
    still holds it and starts nothing. ``authorise-repeat`` with the risk
-   label then lets the resume run ``refund`` exactly once more.
+   label, recorded as a resolution of its own beside the release, then
+   lets the resume run ``refund`` exactly once more.
 4. The completed admissions stay retained: the new run is still blocked
    and a rerun from ``export`` is refused, while a rerun from ``child``
    reruns it alone.
@@ -69,7 +71,8 @@ def lose(name):
     mark(name + "_late")
 
 
-@task(once={"asset": "wh:orders", "partition": "2026-12-01"})
+# A retry policy with its retry unused: it never bypasses the hold.
+@task(once={"asset": "wh:orders", "partition": "2026-12-01"}, retry={"delay_ms": 1})
 def export():
     mark("export")
     lose("export")
@@ -225,6 +228,9 @@ def lose(case):
             and [(r["name"], r["state"]) for r in held["reservations"]]
             == [("wh:orders", "held")], f"lose: inspect {held}")
     require(case.effects() == lost, f"lose: the resume ran a body: {case.effects()}")
+    # export's retry policy has its retry left, yet no second attempt exists.
+    require([a[:2] for a in case.attempts("first") if a[0] == "export"] == [("export", 1)],
+            f"lose: export retried: {case.attempts('first')}")
     return lost
 
 
@@ -277,6 +283,10 @@ def resolve(case, lost):
             f"resolve: the reconciled export or the released refund ran: {case.effects()}")
     repeat = case.resolve("refund", "authorise-repeat", "--risk", RISK)
     require(repeat["resolution"]["action"] == "authorise_repeat", f"resolve: repeat {repeat}")
+    recorded = case.recovery("inspect", "--run", "first", "--task", "refund",
+                             "--epoch", "1")["resolutions"]
+    require(sorted(r["action"] for r in recorded) == ["authorise_repeat", "release_exclusion"],
+            f"resolve: recorded {recorded}")
     report = case.execute("resume", "first")
     require(report["state"] == "succeeded" and report["tasks"]["refund"]["value"] == 2,
             f"resolve: repeated {report}")

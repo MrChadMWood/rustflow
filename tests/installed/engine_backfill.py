@@ -29,7 +29,9 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    ``BACKFILL_BLOCKED``, naming the repair); ``rflow backfills repair``
    reruns only that member as a linked rerun of its failed run; the
    members behind it then run and ``rflow backfills wait`` exits 0 with
-   the campaign completed.
+   the campaign completed. The same keys with ``--on-failure skip`` go on
+   past the failed member: it fails, the three others succeed (step 9
+   shows ``--on-failure fail`` skipping the rest ``predecessor_failed``).
 4. (PT-09: the S10 and S12 campaign clauses, R32-M4-01 section 6.3)
    partition campaigns: ``rflow backfills create stores --partitions all``
    over a dynamic domain pins its revision; while its first member's body
@@ -464,6 +466,48 @@ class Case:
         finally:
             connection.close()
 
+    def lose(self, run, task, marker, stall, name):
+        """SIGKILL a worker inside `run`'s `task` body, which stalls while
+        `stall` exists; return the hold a live worker then records."""
+        doomed = Worker(self, name, "--lease-ms", "1000")
+
+        def holds():
+            return [h for h in self.flow("recovery", "list")["holds"] if h["run"] == run]
+
+        # Under load the short lease may lapse before the body starts; the
+        # attempt is then held just as if it had been killed inside its body.
+        self.wait(f"the {run} body", lambda: marker.exists() or holds(), doomed)
+        doomed.kill()
+        stall.unlink()
+        recovered = []
+
+        def recover():
+            found = holds()
+            if found:
+                return found
+            recovered.append(Worker(self, f"{name}-recover{len(recovered)}", "--idle-exit", "1"))
+            recovered[-1].exited()
+            return None
+
+        (hold,) = self.wait(f"the {run} hold", recover)
+        require(hold["task"] == task, f"hold: {hold}")
+        return hold
+
+    def waits(self, runs, task, name):
+        """{run: the waits of `task` in `run`} as ``tasks explain`` gives
+        them for one live worker started as `name`."""
+        def found(run):
+            explained = self.flow("tasks", "explain", "--run-id", run, "--task", task)
+            return [w["verdict"]["wait"] for w in explained["workers"]
+                    if w["verdict"]["verdict"] == "wait"]
+
+        live = Worker(self, name, "--idle-exit", "15")
+        try:
+            return {run: self.wait(f"{run} explained", lambda run=run: found(run), live)
+                    for run in runs}
+        finally:
+            live.exited()
+
     def stop_all(self):
         for worker in self.started:
             if worker.process.poll() is None:
@@ -587,6 +631,16 @@ def repaired(case):
     require(sorted((r["key"], r["outcome"]) for r in shown["requests"])
             == [("bad", "failed"), ("good", "succeeded")], f"wait: {shown['requests']}")
     case.backfills("repair", "listed", "good", code=2, error="BACKFILL_NOT_REPAIRABLE")
+    # With on-failure skip the members behind the failed one go on.
+    case.backfills("create", "fragile", "--keys", keys.name, "--order", "sequential",
+                   "--on-failure", "skip", "--reprocess", "all", "--name", "skipping",
+                   cwd=case.root)
+    went_on = case.await_campaign("skipping", code=1, error="BACKFILL_FAILED")[-1]
+    require(went_on["state"] == "completed" and went_on["coverage"]["failed"] == 1
+            and went_on["coverage"]["succeeded"] == 3, f"skip: {went_on}")
+    require(sorted((r["key"], r["outcome"]) for r in case.show("skipping")["requests"])
+            == [("bad", "failed"), ("good", "succeeded"), ("last", "succeeded"),
+                ("later", "succeeded")], f"skip: {case.show('skipping')['requests']}")
     (case.root / "fixed").touch()
     repair = case.backfills("repair", "listed", "bad")
     require(repair["parent"] == "listed:bad" and repair["run"] == "listed:bad.r1"

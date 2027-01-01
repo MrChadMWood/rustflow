@@ -31,7 +31,8 @@ SQLite deployment or (``--postgres``) a disposable socket-only PostgreSQL
 9. ``rflow deploy submit --flow NAME`` works from an empty directory;
 10. no plan file holds a password or an environment value;
 11. after ``maintenance.strict`` and a worker profile are applied, a worker
-    with the default roles claims no maintenance job and ``workers inspect``
+    with the default roles claims no maintenance job, though one is due (a
+    ``--role maintenance`` worker then claims it), and ``workers inspect``
     says why; ``rflow worker --profile-name`` starts from the applied
     profile, an unknown name is refused and a flag that would widen the
     profile is refused with ``WORKER_PROFILE_WIDENED``.
@@ -372,11 +373,25 @@ def run(journey, postgres):
                     and action["action"] == "create" for action in joined["actions"]),
             f"profile plan: {changed(joined)}")
     case.apply(plan_h)
+
+    def epochs():
+        status = case.deploy("maintenance status", "maintenance", "status", "--json")
+        return {job["kind"]: job["epoch"] for job in status["jobs"]}
+
+    # An on-demand retention.runs step with the test-only 1 ms interval
+    # leaves that job due for the next workers, whatever ran before.
+    case.deploy("maintenance run", "maintenance", "run", "--job", "retention.runs",
+                "--retention-interval-ms", "1", "--json")
+    before = epochs()
     event = case.worker()
     require(event["maintenance"] == [], f"a default worker under strict: {event}")
+    require(epochs() == before, f"a default worker under strict claimed a job: {before}")
     inspected = case.deploy("inspect default", "workers", "inspect", event["incarnation"])
     require({kind["reason"]["code"] for kind in inspected["maintenance_kinds"]}
             == {"strict_requires_declared_role"}, f"strict: {inspected['maintenance_kinds']}")
+    case.worker("--role", "maintenance")
+    require(epochs()["retention.runs"] > before["retention.runs"],
+            f"the due job was not claimable: {before} {epochs()}")
     case.worker("--profile-name", "nobody", code=2, error="WORKER_PROFILE")
     case.worker("--profile-name", "loader", "--role", "maintenance", code=2,
                 error="WORKER_PROFILE_WIDENED")
