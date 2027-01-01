@@ -505,9 +505,9 @@ def deferred(case):
     # 6. A checkpointed root is one OpenLineage run; nothing else is lost.
     (case.project / "flows" / "etl" / "poll.py").write_text(POLL)
     case.apply(RETAIN + case.destinations)
-    polled, plain = case.submit("etl.poll"), case.submit()
+    polled, plain, later = case.submit("etl.poll"), case.submit(), case.submit("etl.poll")
     tasks = case.worker("--role", "tasks")
-    require(tasks["succeeded"] == 4 and not steps(tasks), f"tasks-only worker: {tasks}")
+    require(tasks["succeeded"] == 6 and not steps(tasks), f"tasks-only worker: {tasks}")
     explained = case.explain()
     require(explained[polled] == ("kept", ["unemitted_lineage"]),
             f"explain before the emission: {explained}")
@@ -515,43 +515,56 @@ def deferred(case):
     case.emit(env={**case.env, CRASH: "after-write"}, code=86)
     resumed = case.emit()
     require(len(resumed["batches"]) == 1 and resumed["open_batch"] is None, f"resumed: {resumed}")
-    require(case.emit()["batches"] == [], "the deferring run was emitted again")
-    require(canonical(emitted(case.destination)) == canonical(everything(case.exported())),
-            "the deployment's events are not each emitted once")
+    require(case.emit()["batches"] == [], "the deferring runs were emitted again")
     new = [json.loads(line) for path, data in files(case.destination).items()
            if path.startswith("segments/") and path not in before
            for line in data.decode().splitlines()]
-    runs = {e["job"]["name"]: e["run"]["runId"] for e in new
-            if e.get("eventType") == "START" and e["job"]["name"] in ("etl.poll", "etl.orders")}
-    under = lambda dag: [e for e in new if "run" in e and e["run"]["facets"].get("parent", {})
-                         .get("run", {}).get("runId") == runs[dag]]
-    root = [e for e in under("etl.poll") if e["job"]["name"] == "etl.poll.poll"]
-    require([e["eventType"] for e in root] == ["START", "COMPLETE"]
-            and len({e["run"]["runId"] for e in root}) == 1, f"the deferring root: {root}")
-    started, completed = (e["run"]["facets"]["rflow_attempt"] for e in root)
-    require((started["epoch"], started["state"]) == (1, "deferred")
-            and (completed["epoch"], completed["state"]) == (2, "succeeded")
-            and completed["resumed"] == {"attempt": started["attempt"], "epoch": 1,
-                                         "checkpoints": 1}
-            and completed["outputs"]["level"] == "accepted", f"attempts: {started} {completed}")
-    [output] = root[1]["outputs"]
-    [read] = [e for e in under("etl.poll")
-              if e["job"]["name"] == "etl.poll.report" and e["eventType"] == "COMPLETE"]
-    require(read["inputs"][0]["name"] == output["name"]
-            and read["inputs"][0]["facets"]["version"] == output["facets"]["version"],
-            f"the dependant's input: {read['inputs']} {output}")
-    ordinary = sorted(e["eventType"] for e in under("etl.orders"))
-    require(ordinary == ["COMPLETE", "COMPLETE", "START", "START"],
-            f"the ordinary run's task events: {ordinary}")
-    dags = sorted((e["job"]["name"], e["eventType"]) for e in new
-                  if e.get("job", {}).get("name") in runs and "run" in e)
-    require(dags == [("etl.orders", "COMPLETE"), ("etl.orders", "START"),
-                     ("etl.poll", "COMPLETE"), ("etl.poll", "START")], f"the runs' events: {dags}")
+    # Every event of the deployment is emitted once; the destination also
+    # holds the events of the runs retention removed, and a declared event
+    # keeps the time of the first run of its revision it was emitted with.
+    export, every = case.exported(), emitted(case.destination)
+    run_events = set(canonical(export["events"]))
+    missing = run_events - set(canonical(every))
+    require(not missing and set(canonical(e for e in new if "run" in e)) <= run_events
+            and {declared_key(e) for e in export["declared"]}
+            <= {declared_key(e) for e in every if "run" not in e},
+            f"the deployment's events are not each emitted once: {sorted(missing)[:2]}")
+    dags = [(e["job"]["name"], e["run"]["runId"]) for e in new
+            if e.get("eventType") == "START" and e["job"]["name"] in ("etl.poll", "etl.orders")]
+    require(sorted(name for name, _ in dags) == ["etl.orders", "etl.poll", "etl.poll"],
+            f"the new runs: {dags}")
+    for dag, run_id in dags:
+        under = [e for e in new if "run" in e and (
+            e["run"]["runId"] == run_id
+            or e["run"].get("facets", {}).get("parent", {}).get("run", {}).get("runId") == run_id)]
+        own = [e["eventType"] for e in under if e["job"]["name"] == dag]
+        require(own == ["START", "COMPLETE"], f"{dag}: {own}")
+        if dag == "etl.orders":
+            ordinary = sorted(e["eventType"] for e in under if e["job"]["name"] != dag)
+            require(ordinary == ["COMPLETE", "COMPLETE", "START", "START"],
+                    f"the ordinary run's task events: {ordinary}")
+            continue
+        root = [e for e in under if e["job"]["name"] == "etl.poll.poll"]
+        require([e["eventType"] for e in root] == ["START", "COMPLETE"]
+                and len({e["run"]["runId"] for e in root}) == 1, f"the deferring root: {root}")
+        started, completed = (e["run"]["facets"]["rflow_attempt"] for e in root)
+        require((started["epoch"], started["state"]) == (1, "deferred")
+                and (completed["epoch"], completed["state"]) == (2, "succeeded")
+                and completed["resumed"] == {"attempt": started["attempt"], "epoch": 1,
+                                             "checkpoints": 1}
+                and completed["outputs"]["level"] == "accepted", f"attempts: {started} {completed}")
+        [output] = root[1]["outputs"]
+        [read] = [e for e in under
+                  if e["job"]["name"] == "etl.poll.report" and e["eventType"] == "COMPLETE"]
+        require(read["inputs"][0]["name"] == output["name"]
+                and read["inputs"][0]["facets"]["version"] == output["facets"]["version"],
+                f"the dependant's input: {read['inputs']} {output}")
     explained = case.explain()
     require(explained[polled] == ("due", ["keep_last"]), f"explain after the emission: {explained}")
     case.maintain()
     explained = case.explain()
-    require(explained.get(polled, ("removed",))[0] == "removed" and explained[plain][0] == "kept",
+    require(explained.get(polled, ("removed",))[0] == "removed"
+            and explained[plain][0] == explained[later][0] == "kept",
             f"after the maintenance run: {explained}")
 
 
