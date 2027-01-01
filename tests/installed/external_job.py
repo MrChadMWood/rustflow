@@ -22,8 +22,8 @@ The project file is the guide's, with the journey's SQLite or
    before the receipt checkpoint committed. A new ``rflow run --target dev
    nightly --run-id receipt`` re-enters ``transform`` from the intent
    checkpoint, finds the job by its key, polls it and succeeds: exactly one
-   acceptance, no hold, no resolution, and the dispatches log the lost
-   submission and the lookup that found it.
+   acceptance, no open hold, and the dispatches log, in order, the intent,
+   the lost submission and the lookup that found it, then the polls.
 2. Lost first dispatch: run ``start``'s worker is SIGKILLed, with its body,
    inside ``transform``'s first dispatch, before the intent commits. The
    next run command, with the ``tasks`` role only, holds ``transform``
@@ -38,6 +38,14 @@ The project file is the guide's, with the journey's SQLite or
    acceptance are what the page says.
 
 Each wait blocks on a FIFO or a process, never on a time.
+
+The one-second lease of the killed commands can end before a dispatch's
+body reaches its first hook, when a store commit takes longer than that (a
+busy host). Such a dispatch logs nothing and is recovered as
+``docs/runbooks/shared-deployments.md`` and the guide say: a re-entry gets a
+new attempt, and a lost first dispatch is held and closed by the evaluator,
+whose resolution moves the epoch on. Its attempt number is then missing from
+the log; the order of the logged steps is what each case checks.
 """
 
 import argparse
@@ -246,10 +254,17 @@ def lost_receipt(case):
     require(case.json("recovery", "list")["holds"] == [], "a hold after re-entry")
     log = case.dispatches("receipt")
     transform = [(attempt, point) for task, attempt, point in log if task == "transform"]
-    # Epoch 1 named the job, 2 submitted it and was lost after the
-    # acceptance, 3 re-entered from the intent and found it; then polls.
-    require(transform[:4] == [(1, "intent"), (2, "submit"), (2, "accepted"), (3, "found")]
-            and all(point == "poll" for _, point in transform[4:]) and len(transform) > 4,
+    # One dispatch named the job, a later one submitted it and was lost after
+    # the acceptance, a later one re-entered from the intent and found it;
+    # then polls, each a later dispatch (attempt numbers a lost dispatch left
+    # unlogged are skipped: see the module docstring).
+    points = [point for _, point in transform]
+    # "accepted" is logged by the submitting dispatch itself.
+    dispatched = [attempt for attempt, point in transform if point != "accepted"]
+    require(points[:4] == ["intent", "submit", "accepted", "found"]
+            and all(point == "poll" for point in points[4:]) and len(transform) > 4
+            and transform[1][0] == transform[2][0]
+            and all(a < b for a, b in zip(dispatched, dispatched[1:])),
             f"receipt dispatches: {log}")
     require(report["tasks"]["transform"]["attempts"] == transform[-1][0],
             f"receipt attempts: {report['tasks']['transform']}")
@@ -287,8 +302,9 @@ def lost_start(case):
     succeeded(case, "start", "start.transform")
     transform = [(attempt, point) for task, attempt, point in case.dispatches("start")
                  if task == "transform"]
-    require(transform[0] == (1, "intent") and transform[1][1] == "intent"
-            and transform[2][1] == "submit", f"start dispatches: {transform}")
+    require([point for _, point in transform[:3]] == ["intent", "intent", "submit"]
+            and transform[0][0] < transform[1][0] < transform[2][0],
+            f"start dispatches: {transform}")
 
 
 def as_written(journey):
