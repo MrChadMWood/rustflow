@@ -341,6 +341,10 @@ pub struct Engine<S> {
     /// A transaction of this engine committed a run-end wake of a backfill
     /// (`automation::wake`) since [`Engine::take_woken`] last read it.
     woken: bool,
+    /// A claim scan of this engine passed a task whose admission another
+    /// transaction was deciding, since [`Engine::take_contended`] last
+    /// read it.
+    contended: bool,
 }
 
 /// Verifies an external value where it lives: `true` only when the store
@@ -405,6 +409,7 @@ impl<S: Store> Engine<S> {
             artifacts: None,
             maintenance: MaintenanceSettings::default(),
             woken: false,
+            contended: false,
         })
     }
 
@@ -414,6 +419,16 @@ impl<S: Store> Engine<S> {
     /// pass at once instead of at its next probe.
     pub fn take_woken(&mut self) -> bool {
         std::mem::take(&mut self.woken)
+    }
+
+    /// Whether a claim scan of this engine passed a task because another
+    /// transaction was deciding its flow's active-run admission, one of its
+    /// named limits or one of its scopes at that moment
+    /// ([`decide::Wait::RunLimitBusy`], `LimitBusy`, `ScopeBusy`), since
+    /// the last call. A scan that found nothing then proves nothing about
+    /// that task: a worker looks again before it exits idle.
+    pub fn take_contended(&mut self) -> bool {
+        std::mem::take(&mut self.contended)
     }
 
     /// Give the engine the means to verify external values. Linked runs
@@ -1625,9 +1640,10 @@ impl<S: Store> Engine<S> {
                 // task key is never `~`, which sorts after every key byte).
                 // It counts with the waits passed in place, not toward
                 // `claim_scan`, so waiting runs never fill the scan.
-                ClaimDecision::Wait(Wait::RunLimit { .. } | Wait::RunLimitBusy)
+                ClaimDecision::Wait(wait @ (Wait::RunLimit { .. } | Wait::RunLimitBusy))
                     if selector.only.is_none() =>
                 {
+                    self.contended |= matches!(wait, Wait::RunLimitBusy);
                     skipped += 1;
                     selector.after = Some(ClaimCursor {
                         not_before_ms: ctx.invocation.not_before_ms,
@@ -1635,6 +1651,11 @@ impl<S: Store> Engine<S> {
                         task: "~".to_owned(),
                     });
                     continue;
+                }
+                // Another transaction is deciding a limit or a scope of
+                // this task: the task may be claimable once it commits.
+                ClaimDecision::Wait(Wait::LimitBusy | Wait::ScopeBusy) => {
+                    self.contended = true;
                 }
                 ClaimDecision::Wait(_) => {}
             }

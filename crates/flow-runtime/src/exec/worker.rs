@@ -2008,6 +2008,9 @@ impl<S: Store> Worker<'_, S> {
             Ok(Some(admission)) => trace::end(span, "claim", Some(&admission.fence.attempt)),
             _ => trace::end(span, "claim_none", None),
         }
+        // A scan that passed a task another transaction was deciding
+        // (its flow's admission, a limit or a scope) proves nothing about it.
+        self.unsure |= self.engine.take_contended();
         let admission = match claimed {
             Ok(Some(admission)) => admission,
             Ok(None) => return Ok(false),

@@ -33,6 +33,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             paged_claim_scan,
         ),
         (
+            "a_claim_that_passes_a_contended_run_admission_says_so",
+            contended_admission,
+        ),
+        (
             "a_started_run_keeps_running_and_a_held_run_counts_as_active",
             started_and_held,
         ),
@@ -599,4 +603,25 @@ fn started_and_held<B: Backend>(h: &mut Harness<B>) {
     // Without a limit the third run is admitted at once.
     apply(&mut e, &plan, None);
     assert!(claim(&mut e, &replacement, &id(&third, "a")).is_some());
+}
+
+/// A claim scan that passes a run because another transaction holds its
+/// flow's admission anchor finds nothing, and says so: its "nothing" is
+/// not a proof that nothing is claimable, so a worker looks again before
+/// an idle exit.
+fn contended_admission<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let plan = plan_of(vec![task("a")]);
+    apply(&mut e, &plan, Some((1, "wait")));
+    let run = e.submit_as(&plan, &request("first"), FLOW).unwrap();
+    let worker = e.register_worker("worker", "host").unwrap();
+    assert!(!e.take_contended());
+    h.controls.admission_busy_once();
+    assert!(any(&mut e, &worker).is_none());
+    assert!(e.take_contended(), "the contended scan is reported");
+    assert!(!e.take_contended(), "and read once");
+    // Looked at again, the run is claimable, and nothing was contended.
+    let a = any(&mut e, &worker).expect("the run's task is claimable");
+    assert_eq!(a.invocation.id, id(&run, "a"));
+    assert!(!e.take_contended());
 }
