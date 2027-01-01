@@ -572,7 +572,7 @@ reader of the store.
 | DAG (a run's job) | job `DAG` in namespace `rflow://ID` |
 | Task | job `DAG.TASK`, whose `parent` and `root` are the RustFlow run of job `DAG` |
 | RustFlow run | run ID derived from `ID` and the run ID |
-| Attempt | run ID derived from `ID` and the attempt ID |
+| Attempt | run ID derived from `ID` and the attempt ID; an attempt that ended as a checkpoint (`deferred`) and the attempts that continue it are one run, with the first attempt's run ID, its `START` when the first started and one terminal event when the last ended (`ABORT` at the checkpoint when the invocation is cancelled while it waits) |
 | Value | dataset `DAG/TASK/SLOT` in namespace `rflow-value://ID`; the accepted value's keyed version ID is its `version` |
 | Asset of the plan's structure (bound, or produced and declaring a description, owners, tags or dataset) | dataset named by its asset key (`dw:dim_customer`) in the job namespace `rflow://ID`: exactly one `DatasetEvent` per plan revision, in declared events only |
 | Asset materialization | an output of the producing attempt's `COMPLETE`, named by its asset key in the job namespace `rflow://ID` instead of its value dataset (format 212); its value's keyed version ID is its `version` |
@@ -583,7 +583,10 @@ reader of the store.
 fan_in.py`), else, for a plan without code, the run ID; `rflow_task.dagSource`
 says which (`flow`, `module`, `run`). Every run of one workflow therefore
 reports to the same jobs and value datasets, and each run and attempt has
-its own run ID.
+its own run ID, except that the attempts continuing a checkpoint share their
+first attempt's. An ended attempt in a state that has no event fails the
+export with `LINEAGE_ATTEMPT_UNEXPORTABLE`, after naming its run, task,
+attempt and state on standard error.
 
 **Namespace.** `ID` is 32 lowercase hexadecimal digits: the first 16 bytes
 of SHA-256 over `rustflow/openlineage-namespace/v1`, NUL, the deployment
@@ -633,7 +636,7 @@ or `observed` (the deployment recorded it).
 | `rflow_partitions` | the DAG run of a partitioned run (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_partitions:1-0-0` (`RflowPartitionsRunFacet-1-0-0.json`) | `level: pinned`; `selections`, each domain the plan uses as pinned at submission: `domain`, `kind`, `revision`, `selection` (`{"keys": [..]}`, `{"range": [F, L]}`, or null when unselected) and `count` | `pinned` |
 | `rflow_slices` | a partitioned asset: the task's `COMPLETE` output (level `accepted`), its input (level `pinned`), and the declared task job's input and output (level `declared`) | `urn:rustflow:openlineage:facet:rflow_slices:1-0-0` (`RflowSlicesDatasetFacet-1-0-0.json`) | `asset`, `domain`; accepted: `count` and `slices` (`partition`, `state` `value` or `empty`, `materialization`, `slot` and `version` for a value, each declared check's verdict); pinned: `slices` (`parameter`, `partition`, `state` `bound`, `empty`, `missing` or `out_of_range`, `materialization`, `commit`, `sourceRun`); declared: `ports` (`parameter` and `mapping` or `inferred`, `missing` for an input; `mapping` and `reported` for an output). Above 64 slices, `slices` is replaced by `first`, `last` and the `digest` of the full list, so an event stays bounded; the full list is in the catalog and history | `accepted`, `pinned`, `declared` |
 | `rflow_consumed` | a consuming attempt: its input dataset per consumed asset (START and terminal event) | `urn:rustflow:openlineage:facet:rflow_consumed:1-0-0` (`RflowConsumedDatasetFacet-1-0-0.json`) | `level: pinned`; `consumer`, `generation`, `count` and `versions` (`commit`, `materialization`, `partition`, `state` `admitted`, `confirmed`, `skipped` or `void`, `reason`), the versions given at the first admission; above 64 versions, `versions` is replaced by `first`, `last` and the `digest` of the full list. Imported events are never re-emitted | `pinned` |
-| `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state`; `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE` | `observed`, with `supplied` inputs and `accepted` outputs |
+| `rflow_attempt` | every attempt run | `urn:rustflow:openlineage:facet:rflow_attempt:1-0-0` (`RflowAttemptRunFacet-1-0-0.json`) | `attempt` ID, `epoch`, `state` (the first attempt's on `START`, the last one's on the terminal event); `inputs: {level: supplied}` when the event lists inputs; `outputs: {level: accepted, commit}` on the accepted attempt's `COMPLETE`; `resumed: {attempt, epoch, checkpoints}` on the terminal event of a run whose earlier attempts ended as checkpoints: its first attempt and how many ended so | `observed`, with `supplied` inputs and `accepted` outputs |
 
 An event carries names, digests, numbers and times only: no host or worker
 name, local path, parameter value, value byte, source text or (by default)
