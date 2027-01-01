@@ -338,6 +338,10 @@ _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` co
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
 
+_BI_DEVOPS = ('the standing regression of a user\'s proof of concept (user feedback W13): '
+              'its graph shapes, schedules, external jobs, lost workers and concurrent first '
+              'applies on the merged fixes; no r3.2 acceptance case states the proof of concept')
+
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
 # case binding it. A new blocking lane must be bound by a case or added here,
@@ -347,6 +351,9 @@ UNBOUND_LANES = {
     'installed/postgres-ordinary_scheduled_reentry': _SCHEDULED,
     'installed/first_target': _FIRST_TARGET,
     'installed/postgres-first_target': _FIRST_TARGET,
+    **{f'installed/{prefix}bi_devops_{name}': _BI_DEVOPS
+       for prefix in ('', 'postgres-') for name in ('graphs', 'external', 'history')},
+    'installed/postgres-bi_devops_concurrent_apply': _BI_DEVOPS,
     'native/format': _LINT,
     'native/clippy': _LINT,
     'native/clippy-aarch64': _LINT,
