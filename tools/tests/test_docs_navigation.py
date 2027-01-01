@@ -72,7 +72,7 @@ class TestedExamples(unittest.TestCase):
     UNRUN = {
         "learn/install.md", "learn/tutorial/index.md", "guides/author/tasks.md",
         "guides/author/values.md", "guides/author/yaml.md", "guides/data/partitions.md",
-        "guides/data/consumers.md", "guides/run/external-jobs.md",
+        "guides/data/consumers.md",
         "guides/automate/projects.md", "guides/automate/schedules.md",
         "guides/deploy/shared-deployment.md", "guides/deploy/retention.md",
     }

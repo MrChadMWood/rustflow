@@ -101,6 +101,7 @@ OTHER_LANES = {
     "guides/run/cancel.md": "guide_examples",
     "guides/run/held-task.md": "guide_examples",
     "guides/deploy/scheduled-command.md": "first_target",
+    "guides/run/external-jobs.md": "external_job",
 }
 # Learn and Guides pages whose commands no journey runs from the page, with
 # the reason. A new page does not belong here: give it an example this lane
@@ -113,7 +114,6 @@ UNRUN = {
     "guides/author/yaml.md": "its commands are run by journeys that do not read the page",
     "guides/data/partitions.md": "its commands are run by journeys that do not read the page",
     "guides/data/consumers.md": "its commands are run by journeys that do not read the page",
-    "guides/run/external-jobs.md": "its commands are run by journeys that do not read the page",
     "guides/automate/projects.md": "its commands are run by journeys that do not read the page",
     "guides/automate/schedules.md": "its commands are run by journeys that do not read the page",
     "guides/deploy/shared-deployment.md": "its commands are run by journeys that do not read the page",

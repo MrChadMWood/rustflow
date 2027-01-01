@@ -3,7 +3,7 @@
     python3 -B tests/installed/external_job.py WHEEL [--postgres]
 
 A fresh venv installs only the wheel. The flow is the guide's
-``examples/guides/external-job/flows/nightly.py`` (``docs/runbooks/
+``examples/guides/external-job/flows/nightly.py`` (``docs/guides/run/
 external-jobs.md``): ``extract`` -> ``transform`` -> ``publish``, where
 ``transform`` names its job by ``run_context()``'s ``run`` and ``task`` in
 an intent checkpoint, submits it on re-entry unless ``lookup`` finds it,
@@ -82,7 +82,7 @@ GATE_LANES = {
 }
 
 EXAMPLE = ROOT / "examples/guides/external-job"
-PAGE = "external-jobs.md"
+PAGE = "run/external-jobs.md"
 SCHEMA = "rf_external"
 DATABASE = "external"
 # The guide's backend line, which the journey's copy replaces.
@@ -330,7 +330,7 @@ def as_written(journey):
     require(report["state"] == "succeeded" and tasks["transform"]["value"] == [1, 2, 3]
             and tasks["transform"]["attempts"] == 4
             and tasks["publish"]["value"] == {"published": 3}, f"guide run: {report}")
-    page = (ROOT / "docs/runbooks" / PAGE).read_text()
+    page = (ROOT / "docs/guides" / PAGE).read_text()
     for shown in ('"value":[1,2,3]', '"value":{"published":3}', "four attempts",
                   "nightly-1.transform"):
         require(shown in page, f"{PAGE} does not show {shown}")
