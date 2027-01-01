@@ -172,45 +172,49 @@ pub(crate) fn named_python(name: &str) -> bool {
     name.len() <= 64
         && !name.contains('.')
         && flow_model::prepared_project::python_module(name)
-        && !matches!(
-            name,
-            "False"
-                | "None"
-                | "True"
-                | "and"
-                | "as"
-                | "assert"
-                | "async"
-                | "await"
-                | "break"
-                | "class"
-                | "continue"
-                | "def"
-                | "del"
-                | "elif"
-                | "else"
-                | "except"
-                | "finally"
-                | "for"
-                | "from"
-                | "global"
-                | "if"
-                | "import"
-                | "in"
-                | "is"
-                | "lambda"
-                | "nonlocal"
-                | "not"
-                | "or"
-                | "pass"
-                | "raise"
-                | "return"
-                | "try"
-                | "while"
-                | "with"
-                | "yield"
-                | "__debug__"
-        )
+        && !python_keyword(name)
+}
+
+fn python_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "False"
+            | "None"
+            | "True"
+            | "and"
+            | "as"
+            | "assert"
+            | "async"
+            | "await"
+            | "break"
+            | "class"
+            | "continue"
+            | "def"
+            | "del"
+            | "elif"
+            | "else"
+            | "except"
+            | "finally"
+            | "for"
+            | "from"
+            | "global"
+            | "if"
+            | "import"
+            | "in"
+            | "is"
+            | "lambda"
+            | "nonlocal"
+            | "not"
+            | "or"
+            | "pass"
+            | "raise"
+            | "return"
+            | "try"
+            | "while"
+            | "with"
+            | "yield"
+            | "__debug__"
+    )
 }
 
 /// Longest retry delay and delay cap: the execution engine's 30 days.
@@ -230,6 +234,7 @@ pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
             "backoff",
             "max_delay_ms",
             "jitter",
+            "on",
         ],
         &["delay_ms"],
     )?;
@@ -284,7 +289,45 @@ pub(crate) fn retry_policy(node: &Node) -> Result<Value, Error> {
             policy["jitter"] = json!(fraction);
         }
     }
+    if let Some(on) = fields.get("on") {
+        // Shape only, sorted as the Python declaration parser writes it;
+        // the SDK refuses a bare name that is no builtin exception.
+        let names = match &on.node.kind {
+            Kind::List(items) => items
+                .iter()
+                .map(|item| match &item.kind {
+                    Kind::Scalar(Scalar::Text(name)) if valid_error_name(name) => {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Option<std::collections::BTreeSet<_>>>()
+                .filter(|names| {
+                    (1..=MAX_RETRY_ERRORS).contains(&names.len()) && names.len() == items.len()
+                }),
+            _ => None,
+        }
+        .ok_or_else(|| asset_authoring::fail(&on.node, "RETRY_ON_NAME"))?;
+        policy["on"] = json!(names);
+    }
     Ok(policy)
+}
+
+/// Most exception types a retry's `on` list names: the engine's class bound.
+pub(crate) const MAX_RETRY_ERRORS: usize = 32;
+
+/// A retry `on` name's shape: dotted ASCII identifiers, at most 128 bytes,
+/// not spelled through `builtins` (a builtin is named bare).
+fn valid_error_name(name: &str) -> bool {
+    name.len() <= 128
+        && !name.starts_with("builtins.")
+        && name.split('.').all(|part| {
+            part.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && !python_keyword(part)
+        })
 }
 
 /// Thousandths of a jitter fraction from 0 to 1 in steps of 0.001; the

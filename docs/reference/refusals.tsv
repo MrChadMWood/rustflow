@@ -58,6 +58,7 @@ RETRY_MAX_RETRIES_RANGE	wire	semantic: A retry budget outside the engine's range
 RETRY_DELAY_RANGE	wire	semantic: A retry delay outside the engine's range cannot be applied.	retry delay_ms is an integer from 1 to 2592000000 (30 days)	set delay_ms from 1 to 2592000000
 RETRY_MAX_DELAY_RANGE	wire	semantic: A delay cap outside the engine's range cannot be applied.	retry max_delay_ms is an integer from 1 to 2592000000 (30 days)	set max_delay_ms from 1 to 2592000000, or omit it
 RETRY_JITTER_RANGE	wire	semantic: Jitter outside the engine's range cannot be applied.	retry jitter is a number from 0 to 1 in steps of 0.001	set jitter from 0 to 1, such as 0.25, or omit it
+RETRY_ON_NAME	wire	semantic: An exception type the worker cannot match by name cannot classify a failure.	retry on lists 1 to 32 distinct exception types, each a builtin's bare name or a qualified module.Name	name each exception by its builtin name, such as TimeoutError, or by a dotted module path to its class, such as requests.exceptions.ConnectionError
 ASSETS_PER_TASK	wire	semantic: A task declares at most 16 assets, each with a valid key.	a task declares at most 16 valid asset keys	split the task or correct the asset key
 ASSET_PRODUCERS	wire	stage 6	a plan declares at most 64 assets	split the plan
 OVERLAPPING_PRODUCERS	wire	semantic: Each asset has exactly one producer.	two tasks (or one task twice) declare the same asset	give each asset one producer

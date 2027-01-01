@@ -97,7 +97,9 @@ Reopening or resuming early, or a runner that stops during a delay of hours,
 does not consume a retry or recalculate that time. Once the budget is
 exhausted, another `RetryTask` is a definitive failure. Each key out of range
 is refused with its own code (`RETRY_DELAY_RANGE`, `RETRY_MAX_RETRIES_RANGE`,
-`RETRY_MAX_DELAY_RANGE`, `RETRY_JITTER_RANGE`).
+`RETRY_MAX_DELAY_RANGE`, `RETRY_JITTER_RANGE`). `on` also retries the
+exception types it names ([how names match](retry.md#retry-on-named-exception-types);
+`RETRY_ON_NAME`).
 
 Managed-object plans use the same scheduler. A retry can take already accepted
 objects as arguments or accept a new managed return using the retained codec.

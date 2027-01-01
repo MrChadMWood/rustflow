@@ -24,7 +24,8 @@
 //! and encodes each returned slot once into the file the request names. The
 //! request is `{"version":1,"code":...,"task":...,"inputs":{parameter:
 //! {"file","codec"} | null},"outputs":{slot: {"file","codec"}},"dir":...,
-//! "trusted":bool,"retry":bool}`; the reply's status is `"succeeded"`,
+//! "trusted":bool,"retry":bool}`, plus `"retry_on":[NAME,...]` when the
+//! retry names raised exception types; the reply's status is `"succeeded"`,
 //! `"failed"`, `"retryable"`, `"unavailable"`, `"rflow_missing"` (the
 //! bootstrap found no `rflow` package; no task code ran), `"input_codec"`,
 //! `"output_codec"`, `"untrusted"`, or one of the resource lifecycle
@@ -658,9 +659,12 @@ impl PythonPrograms {
 }
 
 /// What the child needs to know about one task beyond its inputs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct TaskFacts {
     retry: bool,
+    /// The retry's raised exception types (`RetryPolicy::errors`), which
+    /// the child reports as `"retryable"` beside `RetryTask`.
+    retry_on: Vec<String>,
     resumable: bool,
     /// The plan is an evaluator of this kind: the child returns an
     /// evaluation, not an output.
@@ -734,6 +738,11 @@ impl Programs for PythonPrograms {
                     task.task.clone(),
                     TaskFacts {
                         retry: task.retry.is_some(),
+                        retry_on: task
+                            .retry
+                            .as_ref()
+                            .map(|retry| retry.errors.clone())
+                            .unwrap_or_default(),
                         resumable: task.checkpoint.is_some(),
                         evaluator: plan.evaluator,
                     },
@@ -1283,7 +1292,7 @@ impl PythonTasks {
         let template = flow_engine::expansion::template_of(attempt.task())
             .and_then(|template| self.templates.get_key_value(template));
         let name = template.map_or(attempt.task(), |(template, _)| template.as_str());
-        let Some(facts) = self.tasks.get(name).copied() else {
+        let Some(facts) = self.tasks.get(name).cloned() else {
             return Outcome::not_started(
                 class::PROGRAM_UNAVAILABLE,
                 "the plan's code does not name this task",
@@ -1429,6 +1438,9 @@ impl PythonTasks {
             "task": name, "inputs": inputs, "outputs": outputs,
             "dir": dir_text, "trusted": self.trusted, "retry": facts.retry,
         });
+        if !facts.retry_on.is_empty() {
+            request["retry_on"] = json!(facts.retry_on);
+        }
         if let Some(function) = self.functions.get(name) {
             request["function"] = Value::String(function.clone());
         }

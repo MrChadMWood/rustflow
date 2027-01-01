@@ -166,6 +166,7 @@ pub fn on_throttle() -> RetryPolicy {
         max_delay_ms: Some(3_600_000),
         jitter_permille: 250,
         retry_on: RetryOn::Any,
+        errors: Vec::new(),
     }
 }
 

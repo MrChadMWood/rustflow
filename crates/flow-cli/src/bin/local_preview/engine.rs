@@ -293,10 +293,11 @@ fn task_assets(task: &wire::Task) -> flow_engine::TaskAssets {
 }
 
 /// The engine policy of an authored retry, which the admission table
-/// already held to the engine's range; it retries only `RetryTask`,
-/// `Throttled` and, on a task that `captures` from a source, a poll a
-/// source reset superseded (which wrote nothing). Only a capturing task
-/// can fail `source_superseded`, so no other stored policy names it.
+/// already held to the engine's range; it retries only `RetryTask` (and
+/// the exception types of its `on` list, which the worker reports under the
+/// same class), `Throttled` and, on a task that `captures` from a source, a
+/// poll a source reset superseded (which wrote nothing). Only a capturing
+/// task can fail `source_superseded`, so no other stored policy names it.
 pub fn retry_policy(retry: wire::TaskRetry, captures: bool) -> Result<RetryPolicy> {
     let mut classes = vec![RETRY_CLASS.to_owned(), THROTTLED_CLASS.to_owned()];
     if captures {
@@ -312,6 +313,7 @@ pub fn retry_policy(retry: wire::TaskRetry, captures: bool) -> Result<RetryPolic
         max_delay_ms: retry.max_delay_ms,
         jitter_permille: retry.jitter_permille().ok_or(Error::Contract)?,
         retry_on: RetryOn::Only(classes),
+        errors: retry.on,
     };
     if policy.is_valid() {
         Ok(policy)
@@ -469,6 +471,7 @@ pub fn lower(plan: &Plan, run: Option<&str>) -> Result<Lowered> {
             trigger_rule,
             retry: task
                 .retry
+                .clone()
                 .map(|retry| retry_policy(retry, task.source.is_some()))
                 .transpose()?,
             deadline_at_ms: task.deadline_at_ms,

@@ -539,6 +539,46 @@ fn projects_the_engine_retry_range_canonically() {
     );
 }
 
+/// `retry: {'on': [...]}` projects its names sorted; a list that is empty,
+/// repeats a name or holds a non-name is `RETRY_ON_NAME` at the field. The
+/// key is quoted: a bare `on` is a YAML 1.1 boolean.
+#[test]
+fn projects_retry_on_names_sorted_and_refuses_malformed_lists() {
+    let source = format!(
+        "{HEADER}  seed: {{callable: tasks.seed, retry: {{delay_ms: 1, 'on': [requests.exceptions.Timeout, ConnectionError]}}}}\n"
+    );
+    let report: Value = serde_json::from_str(&validate_ordinary_yaml(&source).unwrap()).unwrap();
+    assert_eq!(
+        report["tasks"][0]["retry"],
+        json!({"delay_ms": 1, "on": ["ConnectionError", "requests.exceptions.Timeout"]})
+    );
+    for token in [
+        "[]",
+        "TimeoutError",
+        "[E, E]",
+        "[1]",
+        "['a b']",
+        "[a..b]",
+        "[pkg.class]",
+        "[builtins.TimeoutError]",
+        "[[E]]",
+    ] {
+        assert_rejected(
+            &format!(
+                "{HEADER}  seed: {{callable: tasks.seed, retry: {{delay_ms: 1, 'on': {token}}}}}\n"
+            ),
+            "RETRY_ON_NAME",
+            "/producers/seed/retry/on",
+            // A flow sequence is located by its key.
+            if token.starts_with('[') {
+                "'on'"
+            } else {
+                token
+            },
+        );
+    }
+}
+
 #[test]
 fn projects_literal_deadline_with_retry_on_the_scalar_profile_only() {
     let source = format!(

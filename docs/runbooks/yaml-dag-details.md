@@ -435,7 +435,8 @@ be safely repeated:
 
 Keep `summarize` undecorated. Its Python body may import and raise the exact
 `rflow.local.RetryTask` exception to request a retry. Other exceptions
-(including subclasses) and `RetryTask` without a policy fail without a retry.
+(including subclasses of `RetryTask`, unless the policy's `"on"` names
+them) and `RetryTask` without a policy fail without a retry.
 This is not permission to repeat uncertain effects.
 
 Use an integer `delay_ms` from 1 to 2,592,000,000 (30 days). The defaults are
@@ -444,7 +445,8 @@ one retry after the initial attempt and `fixed` backoff. The policy also takes
 successive retry), `max_delay_ms` (1 ms to 30 days) to cap the delay and
 `jitter` (0 to 1 in steps of 0.001) to take up to that fraction off each
 delay, as the [Python declaration](retry.md#allow-more-retries-longer-delays-and-jitter)
-does; the same policy gives the same plan. `rflow plan --json` includes the
+does, and `"on"` (quoted: a bare `on` is a YAML boolean), a list of
+[exception types](retry.md#retry-on-named-exception-types) that also retry; the same policy gives the same plan. `rflow plan --json` includes the
 normalized policy; `rflow list` still lists names and direct dependencies.
 Neither executes Python.
 

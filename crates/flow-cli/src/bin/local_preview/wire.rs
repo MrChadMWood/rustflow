@@ -504,7 +504,7 @@ fn is_no_jitter(value: &f64) -> bool {
 /// decoded wide so the admission table can name the key that is out of
 /// range. A plan an old route takes is held to that route's bounds
 /// ([`TaskRetry::legacy`], `RETRY_ROUTE_RANGE`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskRetry {
     pub delay_ms: u64,
@@ -517,6 +517,29 @@ pub struct TaskRetry {
     /// Up to this fraction of each delay is subtracted, in steps of 0.001.
     #[serde(default, skip_serializing_if = "is_no_jitter")]
     pub jitter: f64,
+    /// Raised exception types the worker classifies as retryable beside
+    /// `RetryTask` ([`valid_error_name`]); strictly ascending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
+}
+
+/// Most names in a retry's `on` list: the engine's class bound.
+pub const MAX_RETRY_ERRORS: usize = flow_engine::retry::MAX_CLASSES;
+
+/// A raised exception type a retry may name: a builtin's bare name, or a
+/// class's defining module and qualified name joined by dots
+/// (`requests.exceptions.ConnectionError`), ASCII identifiers only, at most
+/// 128 bytes, and a builtin never through `builtins.`. Whether it names a
+/// class is decided when an attempt raises.
+pub fn valid_error_name(name: &str) -> bool {
+    name.len() <= 128
+        && !name.starts_with("builtins.")
+        && name.split('.').all(|part| {
+            part.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 impl TaskRetry {
@@ -545,22 +568,34 @@ impl TaskRetry {
             .then_some(permille as u16)
     }
 
+    /// One to [`MAX_RETRY_ERRORS`] valid names, strictly ascending, or none.
+    pub fn on_valid(&self) -> bool {
+        self.on.len() <= MAX_RETRY_ERRORS
+            && self.on.iter().all(|name| valid_error_name(name))
+            && self.on.windows(2).all(|pair| pair[0] < pair[1])
+    }
+
     pub fn is_valid(&self) -> bool {
         self.max_retries_valid()
             && self.delay_valid()
             && self.max_delay_valid()
             && self.jitter_permille().is_some()
+            && self.on_valid()
     }
 
     /// The same policy on an old route, which takes one to three retries
-    /// of at most 60 s each, without a cap or jitter.
-    pub fn legacy(self) -> Option<RetryPolicy> {
+    /// of at most 60 s each, without a cap, jitter or named exceptions.
+    pub fn legacy(&self) -> Option<RetryPolicy> {
         let policy = RetryPolicy {
             delay_ms: u32::try_from(self.delay_ms).ok()?,
             max_retries: u8::try_from(self.max_retries).ok()?,
             backoff: self.backoff,
         };
-        (policy.is_valid() && self.max_delay_ms.is_none() && self.jitter == 0.0).then_some(policy)
+        (policy.is_valid()
+            && self.max_delay_ms.is_none()
+            && self.jitter == 0.0
+            && self.on.is_empty())
+        .then_some(policy)
     }
 
     /// More than one fixed retry of at most 60 s.
@@ -1472,7 +1507,7 @@ impl Plan {
     pub fn has_extended_retry(&self) -> bool {
         self.tasks
             .iter()
-            .any(|task| task.retry.is_some_and(|retry| retry.is_extended()))
+            .any(|task| task.retry.as_ref().is_some_and(|retry| retry.is_extended()))
     }
 
     pub fn asset_producers(&self) -> Result<BTreeMap<&str, &str>> {

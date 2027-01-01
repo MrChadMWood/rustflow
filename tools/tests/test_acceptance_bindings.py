@@ -341,6 +341,10 @@ _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` co
 _BI_DEVOPS = ('the standing regression of a user\'s proof of concept (user feedback W13): '
               'its graph shapes, schedules, external jobs, lost workers and concurrent first '
               'applies on the merged fixes; no r3.2 acceptance case states the proof of concept')
+_RETRY_ON = ('retry on named exception types (user feedback W11, decision D6): a raised listed '
+             'type or subclass retries, an unlisted one fails at once, a lost attempt is still '
+             'held; the r3.2 review asks for retryable error classification in RetryPolicy but '
+             'no acceptance case states how a raised exception is classified')
 
 # Blocking gate lanes no acceptance case binds, each with its reason: the
 # behaviour the lane proves (an installed journey's own summary) without a
@@ -354,6 +358,8 @@ UNBOUND_LANES = {
     **{f'installed/{prefix}bi_devops_{name}': _BI_DEVOPS
        for prefix in ('', 'postgres-') for name in ('graphs', 'external', 'history')},
     'installed/postgres-bi_devops_concurrent_apply': _BI_DEVOPS,
+    'installed/engine_retry_on': _RETRY_ON,
+    'installed/postgres-engine_retry_on': _RETRY_ON,
     'native/format': _LINT,
     'native/clippy': _LINT,
     'native/clippy-aarch64': _LINT,

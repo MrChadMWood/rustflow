@@ -524,6 +524,108 @@ fn python_tasks_run_through_the_same_child_path() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const RETRY_ON_SOURCE: &str = r#"
+from pathlib import Path
+
+from rflow.local import task
+
+MARKS = Path(MARKS_DIR)
+
+
+def first(name):
+    mark = MARKS / name
+    if mark.exists():
+        return False
+    mark.touch()
+    return True
+
+
+def connect():
+    raise ConnectionResetError("reset by peer")
+
+
+@task(retry={"delay_ms": 10, "max_retries": 2, "on": ["ConnectionError"]})
+def named():
+    if first("named"):
+        connect()
+    return 7
+
+
+@task(retry={"delay_ms": 10, "max_retries": 2, "on": ["ConnectionError"]})
+def unlisted():
+    raise ValueError("token=hunter2 rejected")
+"#;
+
+/// A policy's `errors` reach the child as `"retry_on"`: a raised subclass of
+/// a listed type, from a nested call, is the retryable class and spends a
+/// retry; an unlisted exception is a final task failure on its first
+/// attempt, whose message names its class but not its text.
+#[test]
+fn a_python_body_retries_the_exception_types_its_policy_names() {
+    let dir = std::env::temp_dir().join(format!("flow-exec-retry-on-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let marks = dir.join("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let python = PythonPrograms::new(python(&dir));
+    let policy = RetryPolicy {
+        retry_on: flow_engine::retry::RetryOn::Only(vec![class::RETRYABLE.into()]),
+        errors: vec!["ConnectionError".into()],
+        ..RetryPolicy::fixed(2, 10)
+    };
+    let mut named = task("named");
+    named.retry = Some(policy.clone());
+    let mut unlisted = task("unlisted");
+    unlisted.retry = Some(policy);
+    let source = RETRY_ON_SOURCE.replace("MARKS_DIR", &format!("{:?}", marks.to_str().unwrap()));
+    let plan = PlanSpec {
+        code: Some(bundle_code("retry_on_plan", &source)),
+        ..plan(vec![named, unlisted])
+    };
+    let memory = TickingMemory::initialize();
+    let mut engine = Engine::open(memory.store.clone()).unwrap();
+    let (report, outcomes) = run_recorded(&mut engine, &python, &plan, "retry-on", 2);
+    assert_eq!(report.status.state, RunState::Failed, "{outcomes:?}");
+    let of = |task: &str| -> Vec<&Outcome> {
+        outcomes
+            .iter()
+            .filter(|(name, _)| name == task)
+            .map(|(_, outcome)| outcome)
+            .collect()
+    };
+    match of("named")[..] {
+        [
+            Outcome::Failed {
+                class: retried,
+                report,
+                ..
+            },
+            Outcome::Succeeded { outputs, .. },
+        ] => {
+            assert_eq!(retried, class::RETRYABLE);
+            let message = report.failure_message.as_deref().unwrap();
+            assert!(message.contains("ConnectionResetError"), "{message}");
+            assert_eq!(outputs[0].1, b"7");
+        }
+        ref other => panic!("named: {other:?}"),
+    }
+    match of("unlisted")[..] {
+        [
+            Outcome::Failed {
+                class: found,
+                report,
+                ..
+            },
+        ] => {
+            assert_eq!(found, class::TASK);
+            let message = report.failure_message.as_deref().unwrap();
+            assert!(message.contains("ValueError"), "{message}");
+            assert!(!message.contains("hunter2"), "{message}");
+        }
+        ref other => panic!("unlisted: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Runs `plan` as run `run` with `programs`, recording each attempt's outcome.
 fn run_recorded(
     engine: &mut Engine<flow_store_api::memory::MemoryStore>,

@@ -1411,6 +1411,7 @@ fn retry_cap_and_jitter<B: Backend>(h: &mut Harness<B>) {
         max_delay_ms: Some(3 * DELAY as u64),
         jitter_permille: 0,
         retry_on: RetryOn::Any,
+        errors: Vec::new(),
     };
     let jitter_policy = RetryPolicy {
         max_retries: 10_000,
@@ -1419,6 +1420,7 @@ fn retry_cap_and_jitter<B: Backend>(h: &mut Harness<B>) {
         max_delay_ms: Some(15 * DELAY as u64),
         jitter_permille: 500,
         retry_on: RetryOn::Any,
+        errors: Vec::new(),
     };
     let mut capped = task("a-capped");
     capped.retry = Some(capped_policy.clone());
@@ -2173,8 +2175,14 @@ fn output_contract<B: Backend>(h: &mut Harness<B>) {
 fn plan_and_summary<B: Backend>(h: &mut Harness<B>) {
     let mut e = h.engine();
     let w = e.register_worker("w", "host").unwrap();
+    // The exception types a retry names are stored with the revision.
+    let mut named = task("a");
+    named.retry = Some(RetryPolicy {
+        errors: vec!["TimeoutError".into(), "pkg.errors.Transient".into()],
+        ..RetryPolicy::fixed(2, 1)
+    });
     let mut plan = plan_of(vec![
-        task("a"),
+        named,
         after("b", TriggerRule::AllSuccess, &["a"]),
         after("c", TriggerRule::AllSuccess, &["a"]),
     ]);
@@ -2184,6 +2192,13 @@ fn plan_and_summary<B: Backend>(h: &mut Harness<B>) {
         plan.revision(),
         bare.revision(),
         "code is part of the revision"
+    );
+    let mut unnamed = plan.clone();
+    unnamed.tasks[0].retry.as_mut().unwrap().errors.clear();
+    assert_ne!(
+        plan.revision(),
+        unnamed.revision(),
+        "retry errors are part of the revision"
     );
     let run = e.submit(&plan, &request("r")).unwrap();
     let other = e.submit(&bare, &request("other")).unwrap();

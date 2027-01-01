@@ -247,6 +247,7 @@ fn superseded<B: Backend>(h: &mut Harness<B>) {
         max_delay_ms: None,
         jitter_permille: 0,
         retry_on: Default::default(),
+        errors: Vec::new(),
     });
     let second = e.submit(&retried, &request("second")).unwrap();
     let admitted = admit(&mut e, &worker, &id(&second, "extract"));

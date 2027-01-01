@@ -287,7 +287,7 @@ fn task_at<'a>(
 }
 
 fn has_extended_retry(task: &Task) -> bool {
-    task.retry.is_some_and(|retry| retry.is_extended())
+    task.retry.as_ref().is_some_and(|retry| retry.is_extended())
 }
 
 // ---- Wire helpers (the former `validate_deferral` and keyed shapes) ----
@@ -2176,7 +2176,9 @@ pub static RULES: &[Rule] = &[
         hint: "set max_retries from 1 to 10000",
         check: |i| {
             task_at(i.plan, "retry/max_retries", |task| {
-                task.retry.is_some_and(|retry| !retry.max_retries_valid())
+                task.retry
+                    .as_ref()
+                    .is_some_and(|retry| !retry.max_retries_valid())
             })
         },
     },
@@ -2189,7 +2191,9 @@ pub static RULES: &[Rule] = &[
         hint: "set delay_ms from 1 to 2592000000",
         check: |i| {
             task_at(i.plan, "retry/delay_ms", |task| {
-                task.retry.is_some_and(|retry| !retry.delay_valid())
+                task.retry
+                    .as_ref()
+                    .is_some_and(|retry| !retry.delay_valid())
             })
         },
     },
@@ -2202,7 +2206,9 @@ pub static RULES: &[Rule] = &[
         hint: "set max_delay_ms from 1 to 2592000000, or omit it",
         check: |i| {
             task_at(i.plan, "retry/max_delay_ms", |task| {
-                task.retry.is_some_and(|retry| !retry.max_delay_valid())
+                task.retry
+                    .as_ref()
+                    .is_some_and(|retry| !retry.max_delay_valid())
             })
         },
     },
@@ -2216,7 +2222,23 @@ pub static RULES: &[Rule] = &[
         check: |i| {
             task_at(i.plan, "retry/jitter", |task| {
                 task.retry
+                    .as_ref()
                     .is_some_and(|retry| retry.jitter_permille().is_none())
+            })
+        },
+    },
+    Rule {
+        code: "RETRY_ON_NAME",
+        phase: Phase::Wire,
+        kind: Kind::Contract,
+        removal: Removal::Semantic(
+            "An exception type the worker cannot match by name cannot classify a failure.",
+        ),
+        message: "retry on lists 1 to 32 distinct exception types, each a builtin's bare name or a qualified module.Name",
+        hint: "name each exception by its builtin name, such as TimeoutError, or by a dotted module path to its class, such as requests.exceptions.ConnectionError",
+        check: |i| {
+            task_at(i.plan, "retry/on", |task| {
+                task.retry.as_ref().is_some_and(|retry| !retry.on_valid())
             })
         },
     },
@@ -2226,11 +2248,12 @@ pub static RULES: &[Rule] = &[
         phase: Phase::Wire,
         kind: Kind::Contract,
         removal: Removal::Stage(2),
-        message: "retry beyond delay_ms 60000 and max_retries 3, and max_delay_ms and jitter, run only on the execution engine",
+        message: "retry beyond delay_ms 60000 and max_retries 3, and max_delay_ms, jitter and on, run only on the execution engine",
         hint: "narrow the retry policy, or run the plan on the execution engine (remove the features it does not run yet)",
         check: |i| {
             task_at(i.plan, "retry", |task| {
                 task.retry
+                    .as_ref()
                     .is_some_and(|retry| retry.is_valid() && retry.legacy().is_none())
             })
         },
