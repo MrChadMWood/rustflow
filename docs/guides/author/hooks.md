@@ -108,15 +108,14 @@ task is `upstream_failed` and the run fails.
 A hook takes no data inputs. To act on a value, have the hook read what
 its parent wrote, as `alert` could read the load's log.
 
-In YAML, the same keys go on the producer:
-`{callable: tasks.alert, after: [load], trigger_rule: on_failure}`.
+A hook can follow any task, including one that declares assets or an
+`output_codec`, in Python and in YAML. In YAML, the same keys go on the
+producer: `{callable: tasks.alert, after: [load], trigger_rule: on_failure}`.
 
 ## What can go wrong
 
 | What you see | Cause | What to do |
 | --- | --- | --- |
-| `output_codec plans support only the all_done trigger rule`, exit `2` | a task of the plan declares `output_codec` or `outputs`, and another is a hook | use the default codec, or run the hook's work in an `all_done` task |
-| `hooks require a plan without asset declarations`, exit `2` | a YAML manifest declares assets and a hook | declare the flow in Python, where the two combine |
 | `ENGINE_RESUME_MISMATCH`, exit `2` | resuming after a hook's rule changed | start a new run |
 
 ## Related

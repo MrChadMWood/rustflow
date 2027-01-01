@@ -83,6 +83,17 @@ The journey checks that:
    --parent RUN --asset t:a`` re-executes ``totals``, the task declaring
    the key, and binds the rest from the first run; an undeclared key is
    refused with ``RERUN_UNKNOWN_ASSET``.
+8. a gate skip is no failure of the run. In a sixth store, ``load``
+   records ``shop:orders`` with an error-severity check and ``publish``
+   is gated on it (``is: checked``, ``otherwise: skip``); ``regions``
+   (subsettable ``shop:eu`` and ``shop:us``) reads ``shop:totals``
+   through ``.data()``. With the check failing, ``rflow run`` reports the
+   run ``succeeded`` with ``load`` succeeded (the verdict does not fail
+   it) and ``publish`` skipped with ``gate_unsatisfied``, and exits 0, as
+   ``rflow run --target`` does for the same state.
+   ``rflow materialize --asset shop:eu --dry-run`` shows ``regions``
+   with the one output port ``shop:eu`` it would produce, and its input
+   port ``shop:totals``.
 """
 
 import argparse
@@ -259,6 +270,29 @@ def produce():
 @task(inputs={"n": "produce"})
 def consume(n):
     return n + 1
+"""
+
+
+GATED = """\
+from rflow.local import AssetResult, asset, task
+
+totals = asset("shop:totals")
+
+
+@task(assets=["shop:orders", "shop:totals"], checks={"positive": "shop:orders"})
+def load():
+    return AssetResult({"shop:orders": [-1], "shop:totals": {"eu": 1, "us": 2}},
+                       checks={"positive": False})
+
+
+@task(after=["load"], gate={"asset": "shop:orders", "is": "checked", "otherwise": "skip"})
+def publish():
+    return "published"
+
+
+@task(assets=["shop:eu", "shop:us"], subsettable=True)
+def regions(requested_assets, totals=totals.data()):
+    return {key: totals[key.removeprefix("shop:")] for key in requested_assets}
 """
 
 
@@ -772,6 +806,40 @@ def declared(journey, postgres):
     require(not refused, "a refused rerun printed a report")
 
 
+def gated(journey, postgres):
+    """Step 8: a gate skip exits 0; a dry run narrows a subsettable producer."""
+    root = journey.root / "gated"
+    root.mkdir()
+    source = root / "gated.py"
+    source.write_text(GATED)
+    if postgres:
+        database = f"{DATABASE}_gated"
+        journey.sql("postgres", f"CREATE DATABASE {database}")
+        env, store = journey.flow_env(database), ["--postgres"]
+    else:
+        env, store = dict(journey.env), ["--db", str(root / "store.sqlite")]
+    report = json.loads(journey.command(
+        "rflow run gated", [journey.flow, "run", str(source), *store], cwd=root, env=env,
+        code=0))
+    tasks = report["tasks"]
+    require(report["state"] == "succeeded" and tasks["load"]["state"] == "succeeded"
+            and tasks["load"]["materializations"]["shop:orders"]["checks"]
+            == {"positive": {"severity": "error", "verdict": "fail"}}
+            and (tasks["publish"]["state"], tasks["publish"].get("failure"))
+            == ("skipped", "gate_unsatisfied")
+            and tasks["regions"]["state"] == "succeeded", f"gated run: {report}")
+    preview = json.loads(journey.command(
+        "rflow materialize dry run", [journey.flow, "materialize", str(source), *store,
+                                      "--asset", "shop:eu", "--dry-run"],
+        cwd=root, env=env))
+    ports = preview["tasks"]["regions"]
+    require(preview["assets"] == {"regions": ["shop:eu"]}
+            and preview["not_selected"] == ["load", "publish"]
+            and [port["asset"] for port in ports["outputs"]] == ["shop:eu"]
+            and [port["asset"] for port in ports["inputs"]] == ["shop:totals"],
+            f"narrowed dry run: {preview}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wheel", type=Path, help="composed wheel outside this checkout")
@@ -804,6 +872,7 @@ def main():
                 lost(journey, args.postgres)
                 contradicted(journey, args.postgres)
                 declared(journey, args.postgres)
+                gated(journey, args.postgres)
     except (AssertionError, KeyError, OSError, ValueError, StopIteration,
             subprocess.SubprocessError) as error:
         print(f"FAIL installed engine assets ({backend}): {error!r}", file=sys.stderr)

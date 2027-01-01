@@ -43,7 +43,8 @@ rflow run orders.py --db orders.sqlite
 }
 ```
 
-`rflow run` exits `0` when every task succeeded. The report names the
+`rflow run` exits `0` when the run succeeded: every task finished and none
+failed. The report names the
 `run`, its `state`, and each task with its `state` and, once accepted, its
 `value`.
 
@@ -130,7 +131,7 @@ previous job did:
 
 | Runs of this source | What `rflow run` does | Exit |
 | --- | --- | --- |
-| none, or all finished | starts a new run and runs it | `0` if every task succeeded, otherwise `1` |
+| none, or all finished | starts a new run and runs it | `0` if the run is now succeeded, otherwise `1` |
 | one unfinished | continues it: succeeded tasks do not run again, held tasks stay held | `0` if the run is now succeeded, otherwise `1` |
 | several unfinished | refuses with `ENGINE_RUNS_UNFINISHED` and writes nothing | `2` |
 

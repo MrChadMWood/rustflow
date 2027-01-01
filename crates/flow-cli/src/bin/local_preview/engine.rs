@@ -2628,6 +2628,10 @@ fn context_json(row: &RunRow) -> Value {
 
 pub struct Report {
     pub json: Value,
+    /// The run is sealed and its state is `succeeded`: every task finished
+    /// and none failed. A skipped task (a hook that did not apply, a gate
+    /// that skips, a task the selection leaves out, nothing pending) and a
+    /// failed hook do not make the run fail; `rflow run FILE` exits 0.
     pub all_succeeded: bool,
 }
 
@@ -2644,7 +2648,6 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     // nor the command's exit status.
     let mut outcome_counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut after: Option<String> = None;
-    let mut all_succeeded = true;
     let unavailable = unavailable_inputs(engine, run)?;
     // Tasks a claim leaves waiting for a named limit, with its holders.
     let limit_waits: BTreeMap<String, Value> = engine
@@ -2687,17 +2690,6 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
             if !(hook && invocation.state == InvocationState::Failed) {
                 *outcome_counts.entry(invocation.state.as_str()).or_default() += 1;
             }
-            // A task the run's selection leaves out is not an incomplete
-            // part of the run (`rflow run --asset`, `rflow materialize`),
-            // and a hook that failed or did not apply is its own history.
-            all_succeeded &= invocation.state == InvocationState::Succeeded
-                || (invocation.state == InvocationState::Skipped
-                    && invocation.failure.as_deref() == Some(flow_engine::link::NOT_SELECTED))
-                || (hook
-                    && matches!(
-                        invocation.state,
-                        InvocationState::Failed | InvocationState::Skipped
-                    ));
             let mut task = task_json(engine, invocation, attempt.as_ref(), &mut json_codecs)?;
             if invocation.state == InvocationState::Ready
                 && let Some(inputs) = unavailable.get(&invocation.id.task)
@@ -2736,12 +2728,12 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     json["route"] = "engine".into();
     // Ready work that only waits for input bytes to be put back is
     // blocked like work behind a hold: no worker moves it on.
-    json["state"] = run_state(
+    let state = run_state(
         &outcome_counts,
         ready_blocked,
         row.cancel_requested_at_ms.is_some(),
-    )
-    .into();
+    );
+    json["state"] = state.into();
     json["counts"] = serde_json::to_value(&counts).map_err(|_| Error::Output)?;
     json["tasks"] = Value::Object(tasks);
     // Each sealed expansion: the producer, the leaf it expanded and the
@@ -2775,7 +2767,7 @@ pub fn report_with<S: Store>(engine: &mut Engine<S>, run: &str) -> Result<Report
     }
     Ok(Report {
         json,
-        all_succeeded: all_succeeded && row.sealed,
+        all_succeeded: state == RunState::Succeeded.as_str() && row.sealed,
     })
 }
 

@@ -3096,6 +3096,36 @@ fn runs_json(
             .map(|run| Ok((*run, engine::current_run_state(engine, run)?)))
             .collect::<Result<Vec<_>>>()
     })?;
+    // Tasks of the started run, left active, that wait for their gate: an
+    // order's previous position, or a task's or an asset's facts.
+    let gated: Vec<Value> = match started {
+        Some(run)
+            if states
+                .iter()
+                .any(|(found, state)| *found == run && *state == Some("active")) =>
+        {
+            with_profile!(profile, |engine| engine
+                .task_waits(run)
+                .map_err(engine_error))?
+            .into_iter()
+            .filter_map(|wait| match wait.wait {
+                flow_engine::Wait::Gate {
+                    subject,
+                    reason,
+                    held,
+                } => Some(json!({
+                    "run": run,
+                    "task": wait.task,
+                    "subject": subject,
+                    "reason": reason,
+                    "held": held,
+                })),
+                _ => None,
+            })
+            .collect()
+        }
+        _ => Vec::new(),
+    };
     let mut counts: BTreeMap<&str, u64> = ["active", "blocked", "cancelled", "failed", "succeeded"]
         .into_iter()
         .map(|state| (state, 0))
@@ -3117,6 +3147,9 @@ fn runs_json(
     let mut out = json!(counts);
     out["untracked"] = report.map_or(0, |report| report.runs_untracked).into();
     out["unsuccessful"] = unsuccessful.into();
+    if !gated.is_empty() {
+        out["gated"] = gated.into();
+    }
     if let Some(run) = started {
         out["started"] = run.into();
         // Tasks of the started run that only an operator moves: parked for

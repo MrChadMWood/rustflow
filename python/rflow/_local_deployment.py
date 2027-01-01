@@ -1284,7 +1284,10 @@ def _runs_status(runs, target, pending=None):
     (``pending.blocked_runs``) is also 4 unless a run failed, so a
     scheduled job keeps reporting the hold until it is resolved. A started
     run left active because its tasks wait for a limit only an operator
-    moves (``waiting``) is also 4, with the command that moves it."""
+    moves (``waiting``) is also 4, with the command that moves it. A
+    started run left active because a task waits for its gate (``gated``:
+    an order's previous position, a task's or an asset's facts) is 0, and
+    each such task is named on stderr with why it waits."""
     blocked = pending.get("blocked_runs", 0) if isinstance(pending, dict) else 0
     if not isinstance(runs, dict):
         runs = {}
@@ -1320,7 +1323,35 @@ def _runs_status(runs, target, pending=None):
                   f"--target {target}`, then `rflow run --target {target}` finishes the run",
                   file=sys.stderr)
         return 4
+    for entry in runs.get("gated") or ():
+        if isinstance(entry, dict):
+            print(_gated_note(entry, target), file=sys.stderr)
     return 0
+
+
+# Why a gated task waits (guard 9's reason), as `rflow run --target` says it.
+_GATE_REASONS = {
+    "pending": "has not finished",
+    "unsatisfied": "ended without the required facts",
+    "missing": "was never requested",
+}
+
+
+def _gated_note(entry, target):
+    """The stderr line for a task of the started run that waits for its
+    gate; the run stays active and the exit status is 0."""
+    run, task, subject = entry.get("run"), entry.get("task"), entry.get("subject") or ""
+    reason = entry.get("reason")
+    why = "is held for recovery" if entry.get("held") else _GATE_REASONS.get(reason, "is not satisfied")
+    prefix = f"rflow: run {run} is still active: task {task}"
+    if subject.startswith("previous:"):
+        stream = subject.removeprefix("previous:")
+        see = f"see `rflow streams show {stream} --target {target}`"
+        if reason == "no_start_boundary":
+            return f"{prefix} waits because stream {stream} has no start; {see}"
+        return f"{prefix} waits for the position before in stream {stream}, which {why}; {see}"
+    return (f"{prefix} waits for its gate on {subject}, which {why}; see "
+            f"`rflow explain --run-id {run} --task {task} --target {target}`")
 
 
 _RUN_CODES = {state: name for state, _code, name in _RUN_EXITS}

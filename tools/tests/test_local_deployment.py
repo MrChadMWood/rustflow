@@ -208,6 +208,28 @@ class Arguments(unittest.TestCase):
         self.assertEqual(held(1, failed=1)[0], 1)
         self.assertEqual(held(0, succeeded=1), (0, ""))
         self.assertEqual(status(cancelled=1, succeeded=1)[0], 5)
+        # A started run left active by a gated task exits 0 and says why.
+        def gated(**wait):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = _local_deployment._runs_status(
+                    {"active": 1, "unsuccessful": [], "gated": [
+                        {"run": "day-03", "task": "post", "held": False, **wait}]}, "lite")
+            return code, err.getvalue()
+
+        code, err = gated(subject="previous:task:ledger.post", reason="unsatisfied")
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "rflow: run day-03 is still active: task post waits for the "
+                              "position before in stream task:ledger.post, which ended without "
+                              "the required facts; see `rflow streams show task:ledger.post "
+                              "--target lite`\n")
+        code, err = gated(subject="asset:shop:orders", reason="pending")
+        self.assertEqual(code, 0)
+        self.assertIn("task post waits for its gate on asset:shop:orders, which has not "
+                      "finished; see `rflow explain --run-id day-03 --task post --target lite`",
+                      err)
+        self.assertIn("stream task:ledger.post has no start",
+                      gated(subject="previous:task:ledger.post", reason="no_start_boundary")[1])
 
 
 class Scratch(unittest.TestCase):

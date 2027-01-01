@@ -1545,7 +1545,9 @@ def _yaml_flow(root, relative, document, flow_path):
     if implementation is None:
         raise ProjectError(f"{shown}:{module_line}: no implementation module {module}.py beside the YAML")
     try:
-        lowered = local._yaml_execution_plan(root / implementation, root / relative, allow_deferral=True)
+        lowered = local._yaml_execution_plan(
+            root / implementation, root / relative, allow_deferral=True, engine=True,
+        )
     except OSError:
         raise ProjectError(f"{shown}: cannot read the flow") from None
     except ValueError as exc:

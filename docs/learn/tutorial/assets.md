@@ -71,9 +71,13 @@ DAG: 3 tasks
   report
 ```
 
-A check with the default severity `error` guards the asset. If
-`not_negative` had returned `False`, the task would have failed and `report`
-would not have run on bad data.
+A check records a verdict; it does not fail the task. If `not_negative`
+had returned `False`, `paid_total` would still have succeeded, and its
+version of `orders:paid_total` would be recorded with the failed verdict.
+`report` reads the asset without a gate, so it would have run on that
+version too. A task that must not run on bad data declares a gate on the
+asset, as [Check an asset](../../guides/data/checks.md#guard-later-tasks-with-a-gate)
+shows: a check of the default severity `error` then stops it.
 
 Assets are also what the later steps build on: a schedule can fill one
 asset partition per day ([step 9](backfill.md)), and the catalog shows each

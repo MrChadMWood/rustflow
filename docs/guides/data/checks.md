@@ -44,7 +44,7 @@ touch refund.txt
 rflow run orders.py --db orders.sqlite
 ```
 
-```json title="Output, exit status 1"
+```json title="Output"
 {"state": "succeeded", "tasks": {
   "load": {"state": "succeeded", "materializations": {"shop:orders": {"checks": {
     "positive": {"severity": "error", "verdict": "fail"}}}}},
@@ -53,8 +53,9 @@ rflow run orders.py --db orders.sqlite
 
 A verdict never fails the task: `load` succeeded and its version of
 `shop:orders` is recorded, with `positive` failed. The gate on `publish`
-did not admit that version, so `publish` was skipped. The run's state is
-`succeeded`, and the command exits `1` because not every task succeeded.
+did not admit that version, so `publish` was skipped. A skip is what the
+gate asks for, so the run's state is `succeeded` and the command exits `0`.
+To make a failed check fail the run, gate with `"otherwise": "fail"`.
 
 ## Declare checks and report verdicts
 

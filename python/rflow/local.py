@@ -1119,12 +1119,15 @@ class RunContext:
     for an external system.
 
     Every other attribute is one field of the run's stored context,
-    read-only, or ``None`` when the context does not hold it:
+    read-only, with the JSON type the context stores it as, or ``None``
+    when the context does not hold it:
     ``automation`` (the
     automation's name), ``kind`` (``"schedule"``, ``"sensor"``,
     ``"condition"`` or ``"backfill"``), ``key`` (the request key, such as a
     tick instant or a backfill member), ``scheduled_at`` and ``interval``
-    (``{"start", "end"}``) for a schedule tick, ``upstream``
+    (``{"start", "end"}``) for a schedule tick, each instant a UTC string such
+    as ``"2026-12-03T00:00:00Z"`` (``datetime.fromisoformat`` reads it as a
+    timezone-aware ``datetime``), ``upstream``
     (``{"flow", "run", "outcome"}``) for a run condition, ``params`` (a
     mapping: ``--param`` values of a manual run, a sensor's or backfill's
     parameters), ``partitions`` (the run's partition request as submitted,
@@ -3905,7 +3908,9 @@ def _plan(
         "subsettable" in options and "record_assets" not in options for options in tasks.values()
     )):
         raise ValueError("output_codec cannot share a plan with asset declarations")
-    if _has_objects(tasks.values()) and any(
+    # On the execution engine a hook is an ordinary follow-up task beside
+    # managed objects; only the old routes' object runs take no hook.
+    if not engine and _has_objects(tasks.values()) and any(
         options.get("trigger_rule") in _HOOK_RULES for options in tasks.values()
     ):
         raise ValueError("output_codec plans support only the all_done trigger rule")
@@ -4603,13 +4608,17 @@ def _python_location(error, original_lines=None):
     return ValueError(f"Python: {message}")
 
 
-def _yaml_execution_plan(source, yaml, *, allow_deferral=False, locations_out=None, assets=None):
+def _yaml_execution_plan(
+    source, yaml, *, allow_deferral=False, locations_out=None, assets=None, engine=False,
+):
+    """The lowered plan of a YAML DAG. ``engine`` (a plan the execution
+    engine runs) admits what the same Python plan admits there."""
     digest, projected, locations, declared = _authoring_yaml(yaml)
     if locations_out is not None:
         locations_out.update(locations)
     return _lower_yaml_tasks(
         source, digest, projected, locations, allow_deferral=allow_deferral,
-        assets_in=_structure_inputs(declared, _assets_file(assets)),
+        assets_in=_structure_inputs(declared, _assets_file(assets)), engine=engine,
     )
 
 
@@ -4659,7 +4668,9 @@ def _asset_yaml_plan(source, yaml):
     return raw, _lower_yaml_tasks(source, digest, tasks, locations)
 
 
-def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=False, assets_in=()):
+def _lower_yaml_tasks(
+    source, digest, projected, locations, *, allow_deferral=False, assets_in=(), engine=False,
+):
     # Input ports are no task option: the planner adds them to the
     # parameters' ``.data()`` defaults, so the plan holds one port document.
     ports = {name: options["ports"] for name, options in projected.items() if "ports" in options}
@@ -4803,7 +4814,7 @@ def _lower_yaml_tasks(source, digest, projected, locations, *, allow_deferral=Fa
         _, tasks = _plan(
             lowered, allow_deferral=allow_deferral, declared_tasks=projected,
             assets_in=assets_in, structure_out=structure, partitions_out=partitions, ports_in=ports,
-            bind_where={name: "YAML line {}, column {}".format(*locations[name]) for name in projected},
+            engine=engine, bind_where={name: "YAML line {}, column {}".format(*locations[name]) for name in projected},
         )
     except ValueError as exc:
         raise _python_location(exc, original_lines) from None
@@ -5044,7 +5055,7 @@ def plan(source, *, yaml=None, assets=None):
         )
         entries = _task_entries(tasks)
     else:
-        lowered = _yaml_execution_plan(source, yaml, allow_deferral=True, assets=assets)
+        lowered = _yaml_execution_plan(source, yaml, allow_deferral=True, assets=assets, engine=True)
         entries, structure = lowered["tasks"], lowered.get("assets", {})
         partitions = lowered.get("partitions", {})
     _reject_subsettable(entries)
@@ -5150,7 +5161,7 @@ def _execution_plan(
             raise ValueError("requires and groups are not supported with --yaml")
         plan = _yaml_execution_plan(
             source, yaml, allow_deferral=allow_deferral, locations_out=locations_out,
-            assets=assets,
+            assets=assets, engine=code,
         )
         if code:
             plan["code"] = {"module": _code_module(source)}
