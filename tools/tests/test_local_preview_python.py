@@ -16,6 +16,23 @@ from unittest.mock import patch
 from rflow import _local_cli, local
 from local_plan_check import admit_checks, assert_refused
 
+
+def _watched_through_run(command, frame, *, stdout, stderr):
+    """These tests stand in for the engine by patching ``subprocess.run``; a
+    run or resume launch reaches it too, with its plan frame as the input."""
+    return local.subprocess.run(command, input=frame, stdout=stdout, stderr=stderr, check=False)
+
+
+_WATCHED = patch("rflow.local._watched", _watched_through_run)
+
+
+def setUpModule():
+    _WATCHED.start()
+
+
+def tearDownModule():
+    _WATCHED.stop()
+
 _PYTHON = Path(__file__).resolve().parents[2] / "python"
 _IMPORT = "from rflow.local import task\n"
 _VALID = _IMPORT + "@task\ndef source():\n    return False\n"
@@ -529,6 +546,7 @@ class LocalCommands(unittest.TestCase):
                                 os.path.abspath(sys.executable),
                                 "--workers",
                                 "2",
+                                "--control-stdin",
                             ],
                         )
                         self.assertEqual(json.loads(call.kwargs["input"]), frame)
@@ -637,14 +655,15 @@ class LocalCommands(unittest.TestCase):
                     os.path.abspath(sys.executable),
                     "--workers",
                     "2",
+                    "--control-stdin",
                 ]
                 self.assertEqual(pg_call.args[0], expected_pg_args)
                 self.assertEqual(cli_call.args[0], expected_pg_args)
                 launch = json.dumps(local.environment(), separators=(",", ":"))
                 self.assertEqual(
                     sqlite_call.args[0],
-                    [local._NATIVE, "run", "--db", str(db), *expected_pg_args[3:],
-                     "--environment-json", launch],
+                    [local._NATIVE, "run", "--db", str(db), *expected_pg_args[3:-1],
+                     "--environment-json", launch, "--control-stdin"],
                 )
                 for call in (pg_call, cli_call):
                     self.assertEqual(call.kwargs["input"], sqlite_call.kwargs["input"])
@@ -792,6 +811,7 @@ class LocalCommands(unittest.TestCase):
                         os.path.abspath(sys.executable),
                         "--workers",
                         "2",
+                        "--control-stdin",
                     ]
                     for call in (sdk, cli):
                         self.assertEqual(call.args[0], expected_args)
