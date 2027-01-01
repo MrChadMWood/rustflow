@@ -213,7 +213,7 @@ def check_scope(case):
     assert case.report("plan", *case.authoring, "--json") == expected
     case.manifest.write_text(MANIFEST, encoding="utf-8")
     before = case.snapshot()
-    # YAML with body repair is the old route's linked repair (stage 5).
+    # YAML with body repair is the old route's linked repair.
     rerun = [
         *case.authoring, *(["--postgres"] if case.pg else ["--from-db", case.db]),
         "--artifact-root", case.cas, "--task", "z_consumer", "--dry-run",

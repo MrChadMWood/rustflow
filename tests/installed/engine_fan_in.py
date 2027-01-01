@@ -1,4 +1,4 @@
-"""Wide joins on the execution engine through an installed wheel (W5).
+"""Wide joins on the execution engine through an installed wheel.
 
     python3 -B tests/installed/engine_fan_in.py WHEEL [--postgres]
 

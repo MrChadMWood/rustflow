@@ -26,7 +26,7 @@ SQLite:
    ``PROJECT_YAML_TOO_LARGE``, the file, its size and the limit, and no
    deployment file is created.
 
-PostgreSQL (decision D5, ``create-schema``):
+PostgreSQL (``create-schema``):
 
 1. default, schema missing: ``rflow run --target shared orders --apply``
    and ``rflow project plan --target shared`` are refused with

@@ -68,6 +68,3 @@ ranking for other workloads.
 - No threshold is enforced. The driver checks correctness, not speed.
 - No SQLite baseline. A SQLite deployment profile serves workers on one
   machine; it is not part of this comparison.
-
-The raw samples are retained with the development evidence
-(`evidence/development/r32-stage4-rest/modes.json`, outside the repository).

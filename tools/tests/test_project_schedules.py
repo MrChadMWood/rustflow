@@ -193,7 +193,7 @@ def _utc(year):
 
 
 class Horizon(unittest.TestCase):
-    """The pinned calendar horizon at a fixed current year (W7, F10): an
+    """The pinned calendar horizon at a fixed current year: an
     early ``start`` widens it backwards only, so the current period and ten
     years after it are always inside; a start before 1970 is refused."""
 

@@ -1,4 +1,4 @@
-"""`limits:` in the project file and `rflow limits` (R32-M4-02).
+"""`limits:` in the project file and `rflow limits`.
 
 Parsing (the native YAML reader, then the SDK): slots, rate and members,
 refusals with their line and the desired-state frame. A SQLite target is

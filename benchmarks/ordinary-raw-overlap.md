@@ -1,6 +1,6 @@
 # Installed ordinary microbatch: identical raw-artifact overlap
 
-Opt-in R32-M6-02 evidence for the bounded intersection of the installed
+An opt-in measurement of the bounded intersection of the installed
 SQLite and same-host PostgreSQL ordinary paths. This uses the raw graph from
 the [PostgreSQL fixture](ordinary-postgres-microbatch.md) **on both backends**.
 It does not reuse timings from that fixture or from the
@@ -22,13 +22,13 @@ bulk or scientific-object traffic.
 
 Use Linux x86-64, stock CPython 3.14 with `venv` and `pip`, and `findmnt`.
 Provide the existing qualified CPython 3.14 `83816b9b` wheel and its exact
-`SHA256SUMS`. Use a writable, owner-only scratch directory under `/tmp/opencode`.
+`SHA256SUMS`. Use a writable, owner-only scratch directory.
 No Cargo, release build, download, or registry is used.
 
 ```sh
 art=/absolute/path/to/qualified/python3.14
 wheel=rustflow_local_preview-0.1.0.dev0+g83816b9b2b087b5fc011152c9dfd87dc3ae5da06-cp314-none-linux_x86_64.whl
-scratch=$(mktemp -d /tmp/opencode/rf-overlap.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-overlap.XXXXXX)
 
 (cd "$art" && sha256sum -c SHA256SUMS) &&
   python3.14 -E -B tools/ordinary_raw_overlap.py \
@@ -129,14 +129,14 @@ measurement). PostgreSQL's fresh DB was 7,664,099 bytes; after each run it was
 | PostgreSQL | 2 | 2,278,414,197 | 56,259,688 | 8 / 10 | 1,478,752 |
 | PostgreSQL | 3 | 2,121,350,615 | 89,321,056 | 8 / 10 | 1,479,224 |
 
-Raw local evidence: `/tmp/opencode/rf-overlap.rix103/paired.json` (SHA-256
+The recorded `paired.json` (SHA-256
 `495a73b60fbabdd478fff700c09fe65c104f2e54e1b2400eafaeeddc2bb014e1`),
 with `paired.log`, `provenance.log`, `headroom.log`, and separate SQLite-only
-calibration in the same directory. The wheel and source archive verified
+calibration in the same scratch directory. The wheel and source archive verified
 before and after. An invalid manifest refused before execution with no result.
 
-This completes the bounded overlap, not R32-M6-02 or R32-WP16. The next
-performance gate requires an equivalent representative payload set on
+This completes the bounded overlap; it is not a full R32-WP16 measurement.
+The next performance gate requires an equivalent representative payload set on
 supported installed routes, controlled cache/load and durability, separate
 startup/staging/commit/tail evidence, and same-durability worker-mode,
 fairness and failure/takeover measurements. Neither an unsupported codec

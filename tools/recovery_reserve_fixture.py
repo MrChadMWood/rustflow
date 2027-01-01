@@ -373,7 +373,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ordinary-slots", type=int, default=2)
     parser.add_argument("--run-authorized", action="store_true",
-                        help="run a fresh local fixture only with coordinator authorization")
+                        help="starts local services; pass to confirm")
     args = parser.parse_args()
     try:
         plan = build_plan(args.ordinary_slots)

@@ -272,7 +272,7 @@ def check_preflight(journey, postgres):
     case.manifest.write_text(YAML, encoding="utf-8")
     artifacts = case.cwd / "artifacts"
     artifacts.mkdir(mode=0o700)
-    # Stage 3: a YAML plan with an artifact root runs on the execution
+    # A YAML plan with an artifact root runs on the execution
     # engine; these small values stay inline (the store holds values above
     # 16 KiB).
     report = json.loads(case.cli(

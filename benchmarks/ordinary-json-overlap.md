@@ -1,6 +1,6 @@
 # Installed ordinary microbatch: same managed-JSON DAG
 
-This is bounded R32-M6-02 workload evidence for the exact **`e996b11f`**
+This is a bounded workload measurement for the exact **`e996b11f`**
 CPython 3.14 wheel. The earlier [PostgreSQL JSON refusal](ordinary-postgres-microbatch.md)
 and [raw overlap](ordinary-raw-overlap.md) are historical results on older
 artifacts, not observations for this cut. The earlier
@@ -30,9 +30,9 @@ disposable persistent local volume (not tmpfs). No download or build.
 
 ```sh
 set -e
-art=/tmp/opencode/r32-pg-resume-wheel.fCjKP8/artifacts
+art=/absolute/path/to/artifacts
 wheel=rustflow_local_preview-0.1.0.dev0+ge996b11f106188fd75e52e1137a1c0a8303e5269-cp314-none-linux_x86_64.whl
-scratch=$(mktemp -d /tmp/opencode/r32-managed-json.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-managed-json.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS) > "$scratch/provenance-before.log"
 python3.14 -EB tools/ordinary_json_overlap.py \
   --wheel "$art/$wheel" --manifest "$art/SHA256SUMS" --temp-parent "$scratch" \
@@ -135,11 +135,10 @@ including 1,286,144 bytes in native tables, indexes and TOAST, each repetition.
 | PostgreSQL | 2 | 294,501,931 | 2,998,528,646 | 62,994,568 | 9 / 9 | 1,480,768 |
 | PostgreSQL | 3 | 190,304,762 | 2,433,298,233 | 68,914,296 | 8 / 10 | 1,480,008 |
 
-Raw local evidence: `/tmp/opencode/r32-managed-json.9aI2Zg/observations.json`
-(SHA-256 `04c984c85df0f02b2d22ff6aca014381517fbb67eabfa392606bad1e4b4c43e5`).
+The recorded `observations.json` (SHA-256 `04c984c85df0f02b2d22ff6aca014381517fbb67eabfa392606bad1e4b4c43e5`).
 It includes each task's exact artifact length and digest, first-attempt native
 receipt and bundle hashes, worker and report identities, pre/post storage and
-the full settings and driver-input hashes. The directory also holds fixture,
+the full settings and driver-input hashes. The scratch directory also holds fixture,
 headroom and before/after artifact checksum logs.
 
 An exploratory run with a mistakenly created `0755` CAS root received exit
@@ -152,5 +151,5 @@ These data support installed same-host managed-JSON logical parity and
 stopped-runner reopen for this one graph, artifact and environment. They do
 not establish speedup, equal durability, controlled startup/codec/stage/commit
 costs, latency tails, worker-policy fairness/takeover or independent-host
-behavior. They do not close R32-M6-02 or R32-WP16, and do not transfer to a
+behavior. They are not a full R32-WP16 measurement, and do not transfer to a
 newer wheel or source cut.

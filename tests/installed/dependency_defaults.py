@@ -2,12 +2,12 @@
 
 Usage: python3.14 -E -s -B tests/installed/dependency_defaults.py /abs/path/to/preview.whl
 
-1. The user's shape on the old ordinary SQLite route: a JSON object producer
-   and a consumer whose parameter default is ``captured.output`` receives the
-   decoded rows.
+1. A marker-wired JSON object producer and consumer on the old ordinary
+   SQLite route: the consumer, whose parameter default is
+   ``captured.output``, receives the decoded rows.
 2. The execution engine (``--slots``): a marker-wired chain and an
    ``all_done`` join whose optional marker input (``b: int | None =
-   fail_b.output``) receives None after its producer failed (D6), while its
+   fail_b.output``) receives None after its producer failed, while its
    other optional input receives the value.
 3. The same join without the optional annotation is refused before any
    state is written (REQUIRED_INPUT_FROM_TOLERATED_FAILURE).

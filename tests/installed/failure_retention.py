@@ -1,8 +1,9 @@
 """Exception-text retention policy for installed lanes.
 
-Product rule (docs/formats/attempt-lifecycle.md, web-app decisions D5/G6): an
-attempt that did not succeed may retain one bounded, redacted failure message
-in `attempt_lifecycle.failure_message`. Nothing else is retained from a task
+Product rule (docs/formats/attempt-lifecycle.md; D5 and G6 of
+docs/development/web-app-design.md): an attempt that did not succeed may
+retain one bounded, redacted failure message in
+`attempt_lifecycle.failure_message`. Nothing else is retained from a task
 body: no source, path, stdout, stderr, traceback or payload, and no exception
 text in plans, receipts, bundles or any other table.
 

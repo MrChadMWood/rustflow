@@ -32,7 +32,7 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    the campaign completed. The same keys with ``--on-failure skip`` go on
    past the failed member: it fails, the three others succeed (step 9
    shows ``--on-failure fail`` skipping the rest ``predecessor_failed``).
-4. (PT-09: the S10 and S12 campaign clauses, R32-M4-01 section 6.3)
+4. (PT-09: the S10 and S12 campaign clauses)
    partition campaigns: ``rflow backfills create stores --partitions all``
    over a dynamic domain pins its revision; while its first member's body
    is held, ``rflow partitions retire`` and ``add`` retire ``bolt``,
@@ -88,7 +88,7 @@ drives backfills only through the installed ``rflow`` and ``rflow worker``:
    recorded on the domain with ``BACKFILL_INVALID``; a key that is no day
    of the daily domain and a multi key whose month is no month with
    ``PARTITION_KEY_INVALID``.
-9. (F7, F8) ``rflow backfills wait`` on a seven-member ``--order
+9. ``rflow backfills wait`` on a seven-member ``--order
    sequential`` campaign: one worker drains it with no idle gap: each
    member's end made the campaign due in the same commit, so the worker
    requested the next member in the same pass and never slept to a stored

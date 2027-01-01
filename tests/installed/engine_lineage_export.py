@@ -46,7 +46,7 @@ journey checks that:
 - a static-domain run for two of three keys: its DAG run carries the
   pinned selection (`rflow_partitions`) and its declared task the
   partitioned output (`rflow_slices`), validated against the RustFlow
-  1-0-0 schemas (R32-M4-01 PT-10);
+  1-0-0 schemas (PT-10);
 - the export's `declared` section states each plan as static JobEvents (the
   DAG with `rflow_structure`, each task with its declared inputs and
   outputs, both with `documentation` from the docstrings) and a DatasetEvent
@@ -186,7 +186,7 @@ def load(orders: AssetView, plain: AssetView):
     return len(orders.roles) + len(plain.roles)
 """
 OWNERS = [{"name": "team:sales"}, {"name": "user:jdoe", "type": "MAINTAINER"}]
-# R32-M4-01 PT-10: a static-domain asset, run for two of its three keys.
+# PT-10: a static-domain asset, run for two of its three keys.
 REGIONAL = """\
 from rflow.local import asset, static, task
 

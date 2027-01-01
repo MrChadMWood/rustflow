@@ -53,7 +53,7 @@ engine claims:
    recorded days and the one missing day, and it records the same day
    values ``total`` did. A bad ``mapping`` is refused by ``project plan``
    with ``PARTITION_MAPPING_INVALID`` naming the YAML file and line.
-8. (R32-M4-01) ``captions``: a plain task with ``retry`` and
+8. ``captions``: a plain task with ``retry`` and
    ``loss_policy="retry_safe"`` (no recorded asset) iterates
    ``partition_keys("sources")`` and ``partition_keys(archive)``, retried
    once by ``RetryTask``; for ``--partitions sources=all`` it reads the

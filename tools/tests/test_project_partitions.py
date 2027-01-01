@@ -229,7 +229,7 @@ class SqlitePartitionedFlows(unittest.TestCase):
         self.assertIn("SELECT_UNKNOWN_ASSET", err)
 
     def test_an_early_extent_start_reaches_back_and_keeps_now_inside(self):
-        """W7: a time domain's pinned calendar reaches back to its assets'
+        """A time domain's pinned calendar reaches back to its assets'
         earliest extent start and still ends fifteen years after the
         current five-year period; an extent before 1970 is refused."""
         import time

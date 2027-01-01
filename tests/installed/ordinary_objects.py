@@ -169,7 +169,7 @@ print(json.dumps(report))
 """
 
 
-# The engine retains a task's (redacted) failure message in its report (D5),
+# The engine retains a task's (redacted) failure message in its report,
 # so this lane's codec faults raise plain, recognisable texts rather than the
 # never-echoed sentinels; the model's repr still returns one.
 ENCODE_FAULT = "encode fault of the installed codec"

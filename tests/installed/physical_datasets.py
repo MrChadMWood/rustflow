@@ -10,8 +10,8 @@ database: ``extract_orders`` and ``extract_customers`` each write one JSON
 object to the bucket with plain HTTP from their bodies and record an asset,
 and ``summarize`` reads both values, writes a third object and records a
 third asset. Each asset declares its physical dataset
-(``asset(key, dataset={"namespace": "s3://rf-physical", "name": KEY})``;
-decision D8). The journey checks that:
+(``asset(key, dataset={"namespace": "s3://rf-physical", "name": KEY})``).
+The journey checks that:
 
 1. the run takes the engine route and succeeds, the three objects are in
    the bucket with the bodies' bytes, and ``rflow plan`` lists each

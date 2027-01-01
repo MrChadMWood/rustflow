@@ -1,6 +1,6 @@
 # Installed PostgreSQL microbatch: JSON parity refusal and raw-byte control
 
-This opt-in R32-M6-02 fixture attempts the exact [SQLite baseline DAG](ordinary-sqlite-microbatch.md)
+This opt-in fixture attempts the exact [SQLite baseline DAG](ordinary-sqlite-microbatch.md)
 on the installed ordinary PostgreSQL route. On the qualified `83816b9b`
 CPython 3.14 wheel, **the codec-managed JSON baseline is unsupported**. The
 public CLI exits 2 with:
@@ -36,7 +36,7 @@ performed. Supply the existing qualified wheel and its companion manifest:
 
 ```sh
 art=/absolute/path/to/qualified/python3.14
-scratch=$(mktemp -d /tmp/opencode/rf-pg-microbatch.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-pg-microbatch.XXXXXX)
 (cd "$art" && sha256sum -c SHA256SUMS) &&
   python3.14 -B tools/ordinary_postgres_microbatch.py \
     --wheel "$art"/rustflow_local_preview-0.1.0.dev0+g83816b9b2b087b5fc011152c9dfd87dc3ae5da06-cp314-none-linux_x86_64.whl \
@@ -121,15 +121,14 @@ edge. The fresh database size was 7,664,099 bytes in each control.
 | Second | 2,143,742,197 | 55,414,922 | 9 / 9 | 9,851,363 | 1,310,720 | 1,478,824 |
 | Third | 2,214,019,378 | 58,419,623 | 10 / 8 | 9,810,403 | 1,269,760 | 1,478,824 |
 
-Raw local evidence: `/tmp/opencode/r32-pg-microbatch-83816b9b.JThkxX/observations.json`
-(SHA-256 `959ee87b68bb49456ba50b0d19b2f1f32f5db8effe4c80ec9322887bfa2a020c`),
-with `fixture.log` and `provenance.log` in the same directory. The JSON includes
+The recorded `observations.json` (SHA-256 `959ee87b68bb49456ba50b0d19b2f1f32f5db8effe4c80ec9322887bfa2a020c`),
+with `fixture.log` and `provenance.log` in the same scratch directory. The JSON includes
 the precise DAG and driver hashes, independent database identities, observed
 server settings, and per-repetition retained rows and counts.
 
 ## Source-built strict JSON v1 successor boundary
 
-R32-M2-02 adds a PostgreSQL/local-CAS input to the existing ordinary runner,
+The source build adds a PostgreSQL/local-CAS input to the existing ordinary runner,
 not another benchmark engine. `PostgresTasks::submit_local_json_plan` accepts a
 fresh unconfigured graph using only built-in JSON v1 descriptors and inline
 scalars. The existing immutable plan row stores the canonical descriptor
@@ -147,7 +146,7 @@ independent-host, restore, or crash-durability result.
 To exercise the consumer boundary with a source-built engine and stock Python:
 
 ```sh
-scratch=$(mktemp -d /tmp/opencode/rf-pg-json.XXXXXX)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}"/rf-pg-json.XXXXXX)
 export TMPDIR="$scratch" CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS=1
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 cargo build --locked --offline -p flow-cli --bin flow-local

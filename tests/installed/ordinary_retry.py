@@ -665,7 +665,7 @@ def check_native_policy_preflight(root, flow, env):
     # A frame whose retry does not match the source decorator is a malformed
     # request that every route, the execution engine included, refuses before
     # anything is written; the exact frame runs on the engine. An artifact
-    # store is a value representation, not a route (stage 3): the exact
+    # store is a value representation, not a route: the exact
     # extended budget runs on the engine with one too.
     malformed = "invalid version-1 DAG request"
     for name, task, error in (

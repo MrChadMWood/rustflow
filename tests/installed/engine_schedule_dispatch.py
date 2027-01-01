@@ -57,8 +57,8 @@ process writes ``DIR/POINT.PID.stopped`` and waits for ``DIR/POINT.go``.
    tick ``skipped: missed_deadline``; ``old`` (02:00 in America/New_York,
    ``start`` in 2001) pins its calendar from 2000 through fifteen years after
    the current five-year period, so its first pass requests the latest tick
-   before now and coalesces every one since 2001 instead of failing (W7,
-   F10; a tick past a calendar's end failing is engine conformance);
+   before now and coalesces every one since 2001 instead of failing (a
+   tick past a calendar's end failing is engine conformance);
    ``paged`` (``catchup: {mode: all, batch: 2}``,
    ``max-backlog: 3``, five missed ticks, a body held on a gate) requests two
    ticks, then one, then holds at ``backlog_full`` with three open; as the

@@ -1,7 +1,7 @@
 """`rflow plan` and the native check that apply and run use refuse the same
 tasks for their predecessors, with the same `TASK_PREDECESSORS_LIMIT`
 sentence: a plan the static check accepts is not refused later for a static
-reason (W5). The native side is the built `flow-local` (`local_plan_check`)."""
+reason. The native side is the built `flow-local` (`local_plan_check`)."""
 
 from pathlib import Path
 import tempfile

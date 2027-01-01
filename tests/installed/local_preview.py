@@ -368,7 +368,7 @@ def check_failure(root, flow, env):
     check_failure_retention(flow, ["--db", db], cwd, env, db)
     shutil.copyfile(FIXTURES / "failure.py", source)
 
-    # A deployment holds any number of runs (stage 2): running the same plan
+    # A deployment holds any number of runs: running the same plan
     # again in the same database submits a second run, executes its bodies
     # once more and leaves the first run's report unchanged.
     second = command("same database second run", run, cwd, env, code=1)

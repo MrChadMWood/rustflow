@@ -1,4 +1,4 @@
-"""Partitioned assets in the SDK (R32-M4-01, PT-06 lowering).
+"""Partitioned assets in the SDK (PT-06 lowering).
 
 The domain constructors and their names, ``asset(partitions=...)`` with an
 extent, the static planner's ``partitions`` facet from Python and YAML, its

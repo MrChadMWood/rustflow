@@ -370,7 +370,7 @@ def journey(root, wheel):
     flow_json(flow, env, cwd, "deploy", "init", "--backend", "cleartext", code=2,
               error="DEPLOY_UNREACHABLE")
 
-    # D14: one deployment per schema; several share the database.
+    # One deployment per schema; several share the database.
     team = flow_json(flow, env, cwd, "deploy", "init", "--backend", "team")
     other = flow_json(flow, env, cwd, "deploy", "init", "--backend", "other")
     require(team["created"] and team["deployment"]["tls"] == "verify-full", f"init: {team}")
