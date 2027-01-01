@@ -254,6 +254,7 @@ SOCKET = (
             "claims_race_on_the_invocation_lock_and_discovery_skips_locked_rows",
             "claim_and_cancellation_have_one_winner",
             "completion_and_expiry_recovery_have_one_winner",
+            "unstarted_release_and_expiry_recovery_have_one_winner",
             "concurrent_identical_completions_accept_once_and_replay_the_receipt",
             "two_predecessors_completing_together_make_their_dependant_ready",
             "concurrent_propagation_steps_on_one_row_both_succeed",
