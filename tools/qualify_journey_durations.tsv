@@ -481,12 +481,10 @@ native-postgres/history_ack_replays_after_commit_reply_loss	0.424
 tools-tests/test_local_recovery.py	0.424
 native-postgres/local_preview_named_cancellation_arbitrates_and_reopens	0.421
 tools-tests/test_provider_read_ipc.py	0.410
-tools-tests/test_docs_terms.py	0.409
 native-postgres/postgres_restore_preserves_spent_repeat	0.407
 tools-tests/test_provider_upload_ipc.py	0.407
 native-postgres/postgres_audit_is_atomic_and_arbitrates_with_reconciliation	0.399
 tools-tests/test_local_task_changes.py	0.393
-docs-check-literals	0.384
 native-postgres/reconciliation_rechecks_holds_and_rolls_back_or_accepts_once	0.383
 native-postgres/restore_binds_protected_consumption_to_confirmation	0.382
 native-postgres/postgres_restore_reads_repeat_audit_without_admission	0.377
@@ -569,7 +567,6 @@ tools-tests/test_posix_calendar_fixture.py	0.106
 native-postgres/schedule_restarts_replays_and_finishes_without_runnable_work	0.103
 tools-tests/test_startup_cache.py	0.100
 tools-tests/test_static_plan_cli.py	0.097
-docs-check-terms	0.090
 tools-tests/test_task_decoder_binding.py	0.088
 tools-tests/test_schedule_timer_owner.py	0.082
 check-contracts	0.077

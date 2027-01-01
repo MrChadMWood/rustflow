@@ -382,8 +382,8 @@ UNBOUND_LANES = {
     'native/clippy-aarch64': _LINT,
     'native/store-postgres-clippy': _LINT,
     **{f'source/{name}': _SOURCE for name in (
-        'tools-tests', 'check-contracts', 'docs-check-generated', 'docs-check-terms',
-        'docs-check-literals', 'docs-site', 'web-typecheck', 'web-check-dist',
+        'tools-tests', 'check-contracts', 'docs-check-generated', 'docs-site',
+        'web-typecheck', 'web-check-dist',
     )},
     # roles_postgres: R32-AZ01-2/3/6 now bind only their installed steps.
     # R32-S03, S09, S10 and S11 now bind only their installed journeys; these

@@ -1,7 +1,7 @@
 """Navigation of the public docs site: sections, titles and landing links.
 
 These checks need no site generator, so they run with the plain interpreter
-beside `test_docs_terms` and `test_generated_docs`.
+beside `test_generated_docs`.
 """
 
 import re

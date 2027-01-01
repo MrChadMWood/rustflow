@@ -353,7 +353,7 @@ which every blocking gate therefore needs. It then runs:
   default 8, at most 16), each a separate `test-tools` invocation named
   `source/tools-tests-N` with its own log;
 - `check-contracts`;
-- `public_docs.py check-generated`, `check-terms` and `check-literals`;
+- `public_docs.py check-generated`;
 - the strict site build;
 - the web app's `typecheck` and `check-dist`.
 

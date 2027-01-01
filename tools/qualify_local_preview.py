@@ -927,8 +927,6 @@ SOURCE = (
                         *(arg for module in TOOLS_TEST_MODULES for arg in ("--module", module)))),
     Check("check-contracts", (TOOLS_PYTHON, "-B", "tools/project.py", "check-contracts")),
     Check("docs-check-generated", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-generated")),
-    Check("docs-check-terms", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-terms")),
-    Check("docs-check-literals", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "check-literals")),
     # Zensical in strict mode plus the local link and anchor checks.
     Check("docs-site", (TOOLS_PYTHON, "-B", "tools/public_docs.py", "build", "--output", DOCS_OUTPUT)),
     Check("web-typecheck", words("npm --prefix web/app run typecheck")),

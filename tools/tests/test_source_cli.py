@@ -101,11 +101,11 @@ with DAG('aggregate-logs') as workflow:
         self.assertEqual(json.loads(run.stdout)['outcomes']['execution'], 'SUCCEEDED')
 
     def test_task_logs_no_flag_does_not_capture_or_enable_replay_history(self):
-        self.source.write_text(self.source.read_text().replace('return 7', "print('ordinary context')\n    return 7"))
+        self.source.write_text(self.source.read_text().replace('return 7', "print('task context')\n    return 7"))
         run = self.call()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(self.task_log_reports(run), [])
-        self.assertNotIn('ordinary context', run.stderr)
+        self.assertNotIn('task context', run.stderr)
         self.source.unlink()
         replay = self.task_log_run()
         self.assertEqual(replay.returncode, 0, replay.stdout + replay.stderr)

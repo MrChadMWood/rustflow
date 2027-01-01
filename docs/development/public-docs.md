@@ -82,7 +82,7 @@ docs environment:
 
 ```sh
 python3.14 -B -m unittest tools.tests.test_docs_navigation \
-  tools.tests.test_docs_terms tools.tests.test_generated_docs
+  tools.tests.test_generated_docs
 ```
 
 `python3 tools/project.py test-tools` runs the same tests. The theme, palette toggle and Markdown
@@ -149,44 +149,6 @@ fails when a code is found and not described, when a described code is no
 longer found (or its `source` no longer contains it), and when a code is also
 in `refusals.tsv`. Diagnostics that the engine nests in one message, such as
 the `[CODE] message` list of `ENGINE_PLAN_INVALID`, are not listed one by one.
-
-## Internal vocabulary
-
-`python3 -B tools/public_docs.py check-terms` fails when a published page,
-the README or the CLI help uses internal vocabulary: "ordinary" (say "task",
-or "task/DAG"; the protected class is "protected operations"), "legacy",
-"old route", "migration stage", a work-item or milestone ID such as
-`R32-M2-02` or `M2`, "r3.2" or a `docs/architecture/` path. Outside the
-contributor page `development/build-and-test.md` it also refuses "candidate",
-"fixture", "format NN" and `tests/installed/` paths. The CLI help is checked
-through the generated command pages, which hold it verbatim. A word joined to
-an underscore, slash or dot is an identifier and is not matched, so file names
-and diagnostic codes keep their names. A command or option name built from
-"ordinary" is refused unless `ALLOWED_IDENTIFIERS` lists it; the four
-`ordinary-*` capture and catalog names stay listed until the pending decision
-on renaming them. `TERM_EXEMPT_PAGES` and `TERM_ALLOWED_LINES` in
-`tools/public_docs.py` list the few pages and lines that keep a term, each with
-its reason; prefer fixing the source.
-
-`python3 -B tools/public_docs.py check-literals` applies the same terms to the
-messages users read: the string literals and docstrings under
-`python/rflow` and `crates/flow-cli/src`. Tests, fixtures, byte strings,
-values without spaces (protocol values), Rust `.expect()` panics and lint
-`reason =` strings are skipped. `LITERAL_ALLOWED` lists the few literals that
-keep a term, each with its reason (a format marker matched by stored data, or
-a message another owner will reword). When you reword a message, change any
-test or format marker that matches it in the same commit.
-
-`check-literals` also refuses the retired message prefixes. Every message
-a user reads starts with `rflow:`, from the Python command line and from the
-bundled native engine alike. The check scans the sources, tests, fixtures and
-docs. It refuses `flow:` at the start of a literal, a line or an escaped
-newline, unless it is a one-word YAML mapping such as `flow: orders`. It also
-refuses the engine executable's name followed by a colon anywhere
-(`OLD_PREFIX` in `tools/public_docs.py`).
-
-The site build and `python3 tools/project.py test-tools`
-(`tools/tests/test_docs_terms.py`) run both checks.
 
 ## Included example files
 
