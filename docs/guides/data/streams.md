@@ -48,7 +48,14 @@ rflow: RUN_FAILED: run day-02 failed; see `rflow deploy inspect --run-id day-02 
 ```
 
 ```sh
-rflow run --target local ledger --schedule nightly --tick 2026-12-03T00:00:00Z --run-id day-03 > /dev/null 2>&1
+rflow run --target local ledger --schedule nightly --tick 2026-12-03T00:00:00Z --run-id day-03 > /dev/null
+```
+
+```text title="Standard error"
+rflow: run day-03 is still active: task post waits for the position before in stream task:ledger.post, which ended without the required facts; see `rflow streams show task:ledger.post --target local`
+```
+
+```sh
 cat ledger.txt
 ```
 
@@ -57,7 +64,11 @@ cat ledger.txt
 ```
 
 The third day's `extract` succeeded, but its `post` did not run: the run
-`day-03` is still active, waiting for the second day.
+`day-03` is still active, waiting for the second day. The command exits
+`0`, as it does for every run it leaves active (see
+[Exit statuses](../../reference/exit-status.md)): the wait is the order
+doing its job, and the run goes on once the second day is repaired or
+passed. The message names the task, the stream and where to look.
 
 ## See why a day waits
 
@@ -132,7 +143,7 @@ or retrying, and a position nobody requested, always wait.
 
 | What you see | Cause | What to do |
 | --- | --- | --- |
-| a run stays `active` after `rflow run` exits `0` | its ordered task waits on the position before | `rflow streams show` names the cause and the next step |
+| `rflow run` exits `0` and says the run is still active | its ordered task waits on the position before | `rflow streams show` names the cause and the next step |
 | `ORDER_POSITION_MISSING`, exit `2` | a run without a tick, such as `rflow run --target local ledger` | start it with `--schedule NAME --tick INSTANT`, or a backfill of the schedule's ticks |
 | `ORDER_UNIT_GROUPED`, exit `2` | a `strict` task's run covers several positions | one run per position, or `unit: group` |
 | `ORDER_WAIT_WITH_RUN_LIMIT` plan warning | `max-active-runs` with a waiting ordered task: a repair can queue behind the runs that wait for it | raise the limit, or use `otherwise: skip` |
