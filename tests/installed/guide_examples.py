@@ -17,7 +17,6 @@ page shows. Those steps run directly and are not documented commands.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -429,7 +428,7 @@ def retry(root, env):
     # Deadlines: a future cutoff runs; a past cutoff never starts; a running
     # body is stopped at the cutoff; a cutoff that passes with no runner is
     # recorded by the next resume.
-    documents("run/retry.md", "@task(deadline_at_ms=1_800_000_000_000)")
+    documents("run/deadlines.md", "@task(deadline_at_ms=1_800_000_000_000)")
     # A slowed machine may claim `slow` only after its cutoff, which then
     # fails it as it fails `late`: the attempt count records which occurred.
     work = new_dir(root, "retry-deadline")
@@ -573,7 +572,6 @@ def cancel(root, env):
 
 # --- Resolve a held task --------------------------------------------------
 
-ONCE = 'once={"asset": "warehouse:orders", "partition": "2026-12-20"},'
 RETRY_SAFE = '@task(inputs={"value": "extract"}, loss_policy="retry_safe")'
 
 
@@ -681,70 +679,11 @@ def held_task(root, env):
     (safe / "dag.py").write_text(held_source(RETRY_SAFE))
     kill_runner(safe, env, lambda: (safe / "load-started").exists())
 
-    # once=: three runs, each held, each resolved with a different command.
-    documents("run/held-task.md", ONCE)
-    once = held_source(f'@task(\n    inputs={{"value": "extract"}},\n    {ONCE}\n)')
-    dirs = {}
-    for name in ("reconcile", "repeat", "release"):
-        dirs[name] = new_dir(root, f"held-once-{name}")
-        (dirs[name] / "dag.py").write_text(once)
-        kill_runner(dirs[name], env, lambda d=dirs[name]: (d / "load-started").exists())
-
     (safe / "load-started").unlink()
     value = report(flow(safe, env, "resume", "dag.py", "--db", "run.sqlite").stdout)
     require(states(value)["report"] == "succeeded" and (safe / "load-started").exists(),
             f"retry_safe resume: {value}")
 
-    def resolve(work, action, *extra):
-        line = " ".join(('rflow recovery resolve --db run.sqlite --run "$RUN" --task load '
-                         '--epoch "$EPOCH"', f"--action {action}", *extra))
-        return json.loads(page.run(work, line))
-
-    for name, work in dirs.items():
-        held = report(page.run(work, "rflow resume dag.py --db run.sqlite", code=1))
-        require(states(held)["load"] == "held", f"{name}: {held}")
-        hold = json.loads(flow(work, env, "recovery", "list", "--db", "run.sqlite").stdout)
-        [hold] = hold["holds"]
-        page.env["RUN"], page.env["EPOCH"] = hold["run"], str(hold["epoch"])
-        detail = json.loads(page.run(work, 'rflow recovery inspect --db run.sqlite --run "$RUN" --task load'))
-        require([o["state"] for o in detail["once_admissions"]] == ["admitted"], f"{detail}")
-        if name == "reconcile":
-            checked = "orders 2026-12-20: 42 rows"
-            page.run(work, "EVIDENCE=\"sha256:$(printf '%s' '" + checked
-                     + "' | sha256sum | cut -d' ' -f1)\"")
-            page.env["EVIDENCE"] = "sha256:" + hashlib.sha256(checked.encode()).hexdigest()
-            extra = ('--value 42 --evidence "$EVIDENCE"', "--actor alice",
-                     '--explanation "The orders table has the 2026-12-20 rows."')
-            first = resolve(work, "reconcile-completion", *extra)
-            (work / "load-started").unlink()
-            value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
-            require(states(value)["report"] == "succeeded"
-                    and value["tasks"]["report"]["value"] == 43
-                    and not (work / "load-started").exists(), f"reconcile: {value}")
-            again = resolve(work, "reconcile-completion", *extra)
-            require(again["replayed"] and again["resolution"] == first["resolution"],
-                    "repeating reconcile-completion must return the same record")
-        elif name == "repeat":
-            (work / "load-started").unlink()
-            resolve(work, "authorise-repeat", "--risk possible_overlap_and_duplicate_effects",
-                    "--actor alice",
-                    '--explanation "Checked the orders table: the first load wrote nothing."')
-            value = report(page.run(work, "rflow resume dag.py --db run.sqlite"))
-            require(value["tasks"]["load"]["value"] == 42 and (work / "load-started").exists(),
-                    f"repeat: {value}")
-        else:
-            checked = "load job 2026-12-20 stopped"
-            page.run(work, "EVIDENCE=\"sha256:$(printf '%s' '" + checked
-                     + "' | sha256sum | cut -d' ' -f1)\"")
-            page.env["EVIDENCE"] = "sha256:" + hashlib.sha256(checked.encode()).hexdigest()
-            released = resolve(work, "release-exclusion", '--evidence "$EVIDENCE"',
-                               "--actor alice",
-                               '--explanation "The load job is stopped and will not write."')
-            require([r["state"] for r in released["after"]["reservations"]] == ["released"],
-                    f"released: {released}")
-            value = report(flow(work, env, "resume", "dag.py", "--db", "run.sqlite",
-                                code=1).stdout)
-            require(states(value)["load"] == "held", f"released: {value}")
     page.finish()
 
 

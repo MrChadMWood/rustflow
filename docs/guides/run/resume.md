@@ -8,7 +8,7 @@ the run the same way; unlike `rflow resume`, it starts a new run when nothing
 is left unfinished (see
 [Run from a scheduler](../author/tasks.md#run-from-a-scheduler)).
 
-## Inspect, then resume
+## Example
 
 Create `dag.py` in a fresh working directory:
 
@@ -155,13 +155,20 @@ after a waiting task starts when that task finishes. A task declared with
 way, without submitting it twice after a lost runner, see
 [Start an external job and wait for it](external-jobs.md).
 
-## What resume does not do
+## What can go wrong
 
-- It does not start a run. `rflow run` does, when nothing is unfinished;
-  `rflow run --new-run` always does.
-- It does not apply a code change. Start a new run with `rflow run`, or
-  [rerun](rerun.md) selected tasks.
-- It does not repeat a held task. See [Resolve a held task](held-task.md).
-- It does not continue a run with a different source. A run made by
-  `rflow rerun` is continued like any other run, with its own source and
-  `--run-id`.
+| Message or state | Cause | Do |
+| --- | --- | --- |
+| refused before any task starts, exit 2 | the source file changed since the run started | Resume with the original file; to run changed code, start a new run or [rerun](rerun.md) selected tasks. |
+| `ENGINE_RUNS_UNFINISHED` | several runs of the source are unfinished | Name one with `--run-id`; `rflow runs list` lists them. |
+| a task stays `held` | its runner was lost while it ran | Resume never repeats it; [resolve the hold](held-task.md). |
+| nothing runs, the report is printed | every run of the source has finished | Start a new run with `rflow run`, or `rflow run --new-run`. |
+
+## Related
+
+- [Retry failed tasks](retry.md) runs a task again after a failure.
+- [Start an external job and wait for it](external-jobs.md) defers a task
+  across runner stops.
+- [How a run executes](../../concepts/execution.md) explains claims,
+  leases and accepted results.
+- [`rflow resume`](../../reference/cli/resume.md) lists every option.

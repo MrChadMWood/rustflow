@@ -155,9 +155,21 @@ first occurrence, with rule `civil_fold`. The plan pins the zone's offsets
 from 1 January of the current five-year period for fifteen years, so every
 worker computes the same ticks whatever its host's tzdata.
 
-A schedule of a partitioned flow also says which partitions each tick's
-run selects (`partitions: previous`); see
-[Partition assets](../data/partitions.md).
+## Select partitions for each tick
+
+A schedule of a [partitioned flow](../data/partitions.md) says which
+partitions each tick's run selects, with `partitions: previous` (the window
+before the tick's), `current`, `{last: N}`, `{offset: -K}` or, for a static
+or dynamic domain, `all`. A flow over several domains names each:
+`partitions: {hourly: previous, regions: all}`. Without `partitions` the
+plan refuses it with `SCHEDULE_PARTITION_REQUIRED`, and with a rule that
+does not fit the domain with `SCHEDULE_PARTITION_INVALID`.
+
+With `catchup: all`, missed ticks that select the same partitions run once,
+as the latest of them; the others are `skipped` with reason
+`same_partition`. A request whose selection the run refuses outright, such
+as `PARTITION_SELECTION_TOO_LARGE`, is recorded `skipped` with that code
+and never tried again; `rflow schedules show` prints it.
 
 ## What can go wrong
 
@@ -178,6 +190,8 @@ from that apply, with nothing caught up for the time it was retired.
 - [Project file: Schedules](../../reference/project-file.md#schedules) lists
   every field and its default.
 - [Backfill](backfills.md) runs a range of past ticks or partitions.
+- [Runtime errors](../../reference/runtime-errors.md) lists every refused
+  partition selection.
 - [Ordered tasks and gates](../../reference/project-file.md#ordered-tasks-and-gates)
   run one position at a time, in order.
 - [8. Run it on a schedule](../../learn/tutorial/schedule.md) is the

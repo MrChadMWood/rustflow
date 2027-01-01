@@ -21,7 +21,7 @@ result.
 Two similar cases are failures, not holds, because the runner saw them
 happen. If the task's own process exits without returning a result, for
 example because it crashed or was killed, the task fails with
-`"failure":"child_protocol"`. If its [deadline](retry.md#set-a-deadline-on-a-task)
+`"failure":"child_protocol"`. If its [deadline](deadlines.md)
 passes while it runs, RustFlow stops it and the task fails with
 `"failure":"deadline"`. Neither is retried, with or without an artifact
 store.
@@ -104,7 +104,7 @@ others can see who resolved the hold and why.
 | --- | --- |
 | is safe to repeat, or did not happen | Run it again: `--action authorise-repeat`. |
 | is not needed any more | Give up on the task: `--action abandon`. |
-| must happen at most once | Declare `once=` on the task before the run. See [Protect a write that must happen once](#protect-a-write-that-must-happen-once). |
+| must happen at most once | Declare `once=` on the task before the run. See [Protect an effect that must happen once](once-only.md). |
 
 ### Run the task again
 
@@ -170,93 +170,24 @@ stays for you. See "Recovery evaluators" in
 starts a job in another system, repeats only lookups and polls after a lost
 worker, and leaves one kind of hold, which an evaluator decides.
 
-## Protect a write that must happen once
+## What can go wrong
 
-Declare the asset, and optionally the partition, that the task's effect
-covers:
+| Message or state | Cause | Do |
+| --- | --- | --- |
+| `load` still `running` after a crash | its lease has not ended yet | `rflow resume` waits for it, about 15 seconds. |
+| `ENGINE_RESOLUTION_REFUSED` | a second, different decision for a resolved hold, or a repeat of a cancellation | `rflow recovery inspect` shows the decision recorded. |
+| `RERUN_UNCERTAIN` | `rflow rerun` of a run that still has a hold | Resolve the hold first. |
+| `LOSS_POLICY_ROUTE` | a feature keeps the plan off the execution engine | Drop `loss_policy`, or that feature. |
 
-```python
-@task(
-    inputs={"value": "extract"},
-    once={"asset": "warehouse:orders", "partition": "2026-12-20"},
-)
-def load(value):
-    ...
-```
+None of these commands stops a process that is still running or checks the
+destination for you. The hold belongs to the database, so keep one database
+per protected target.
 
-RustFlow never starts this task again on its own once it may have acted: not
-on resume, not on retry, not through rerun and not from a new run. Before the
-body starts, the run records that the scope was admitted. That record stays
-after the task succeeds, so a later run with the same scope waits instead of
-writing it again: `rflow run` and `rflow resume` return exit `1` with that
-task `ready`, and `rflow explain` names the run that holds the scope. A scope
-with another partition runs as usual.
+## Related
 
-If the runner is lost while the task runs, or the task fails after it started,
-the task is held with the same `rflow recovery list` and `inspect` commands as
-above. `inspect` also shows `once_admissions`, and `rflow rerun` of the held
-task is refused with `RERUN_UNCERTAIN`. Resolve the hold with one of the
-following decisions.
-
-### The write happened: record its result
-
-If you checked the destination and the write completed, record the value the
-task returned, as JSON. The task does not run again. `--evidence` is the
-`sha256:` digest of what you checked, for example of the query output:
-
-```sh
-EVIDENCE="sha256:$(printf '%s' 'orders 2026-12-20: 42 rows' | sha256sum | cut -d' ' -f1)"
-rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
-  --action reconcile-completion --value 42 --evidence "$EVIDENCE" \
-  --actor alice --explanation "The orders table has the 2026-12-20 rows."
-rflow resume dag.py --db run.sqlite
-```
-
-The task is now `succeeded` with that value, and `resume` runs the tasks that
-were waiting for it. The value must be plain JSON (no `"$"` keys, no integer
-beyond 64 bits) and the task must return the default codec; for any other
-result, pass the retained result document with `--result PATH` instead.
-For a `once=True` consumer task, pass the destination's record of the held
-operation instead: `--consumed RECEIPT [--changed-rows N]` (see
-[Never apply a version twice](../data/consumers.md#never-apply-a-version-twice)).
-
-### The write did not happen: run it once more
-
-If you accept that the original attempt might also have written, authorise
-one repeat. `--risk` states the risk you accept:
-
-```sh
-rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
-  --action authorise-repeat --risk possible_overlap_and_duplicate_effects \
-  --actor alice --explanation "Checked the orders table: the first load wrote nothing."
-rflow resume dag.py --db run.sqlite
-```
-
-Recording the decision runs nothing. The next `rflow resume` runs the task body
-once more on its original inputs.
-
-### Free the scope but do not run it again
-
-`release-exclusion` lets other tasks write the asset or partition again while
-this task stays held and the tasks that need it keep waiting. It does not
-authorise a repeat; you can still authorise one, or abandon the task, later:
-
-```sh
-EVIDENCE="sha256:$(printf '%s' 'load job 2026-12-20 stopped' | sha256sum | cut -d' ' -f1)"
-rflow recovery resolve --db run.sqlite --run "$RUN" --task load --epoch "$EPOCH" \
-  --action release-exclusion --evidence "$EVIDENCE" \
-  --actor alice --explanation "The load job is stopped and will not write."
-```
-
-`rflow recovery inspect` shows every decision recorded for the hold. The same
-`resolve` command again returns the same record with `"replayed":true`; a
-different decision, or a different value, is refused with
-`ENGINE_RESOLUTION_REFUSED` and records nothing.
-
-## Limits
-
-- None of these commands stops a process that is still running, or checks the
-  destination for you.
-- `once=` cannot be combined with `loss_policy`, checkpoint deferral or an
-  ordered `unit: group`, and its partition is a literal key.
-- The hold belongs to the database. Keep one database per protected target.
+- [Protect an effect that must happen once](once-only.md) keeps a task from
+  repeating across runs.
+- [Start an external job and wait for it](external-jobs.md) decides one kind
+  of hold in code.
+- [Loss, holds and recovery](../../concepts/recovery.md) explains why a lost
+  attempt is held.

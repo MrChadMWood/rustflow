@@ -6,7 +6,7 @@ Run, repair and restore fixed UTC daily backfill campaigns. Install the preview 
 ## Backfill a flow on a deployment
 
 Project backfills (`rflow backfills`) are described in
-[Run flows on a schedule](../guides/automate/schedules.md#backfill-a-flow-on-a-deployment).
+[Backfill](../guides/automate/backfills.md).
 
 ## Fill schedule gaps automatically
 

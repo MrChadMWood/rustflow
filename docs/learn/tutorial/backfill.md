@@ -131,7 +131,7 @@ fills any gap.
     A backfill over years of days runs a few members at a time
     (`--max-active`, default 4), can be paused and resumed, and continues
     after a crash. See
-    [Run flows on a schedule](../../guides/automate/schedules.md#backfill-a-flow-on-a-deployment).
+    [Backfill](../../guides/automate/backfills.md).
 
 ## Recap
 

@@ -537,7 +537,7 @@ project file sets a limit that the target's deployment has not applied (or
 applied with other values), `rflow run --target T FLOW` is refused with
 `PROJECT_NOT_APPLIED`, naming `update flow FLOW`, and writes nothing, as for
 any other unapplied change; see
-[Runs need an applied project](../automate/projects.md#runs-need-an-applied-project).
+[Run only what was applied](../automate/plan-apply.md#run-only-what-was-applied).
 
 Apply the project from CI or by hand (`rflow project plan` and `rflow project
 apply`) before the schedule picks up a change; a scheduled job without
@@ -662,7 +662,7 @@ customers: {kind: dynamic}`).
 
 A request whose selection the run's submission refuses is recorded
 `skipped` at its first dispatch and never tried again; see
-[Refused selections](../automate/schedules.md#refused-selections).
+[Select partitions for each tick](../automate/schedules.md#select-partitions-for-each-tick).
 
 Run volume: every evaluation is a run of the evaluator flow, so a sensor
 every minute adds 1,440 runs a day to the deployment, beside the runs it
@@ -1027,7 +1027,7 @@ $ rflow policy show --backend team
 
 Each publication is a new **generation**; publishing the same document again
 replays. Once a project manages the policy
-([Lay out a project](../automate/projects.md#take-over-what-is-already-there)), a
+([Plan and apply](../automate/plan-apply.md#take-over-what-is-already-there)), a
 publication is refused with `RESOURCE_MANAGED_BY_PROJECT` unless you add
 `--override-project`. `--expect-generation N` refuses the publication if another one came
 first. A route lists `pools` and/or `workers`; with `strict_routes` a task

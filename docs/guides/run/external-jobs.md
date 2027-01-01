@@ -11,7 +11,7 @@ which code decides.
 It uses a project target; see [Lay out a project](../automate/projects.md) and
 [Run workers on a shared deployment](../deploy/shared-deployment.md) for both.
 
-## The project
+## Example
 
 ```text
 warehouse/
@@ -163,14 +163,19 @@ as the remote job runs: with `POLL_MS = 2000` and `--idle-exit 5`, the
 worker is never idle for five seconds while a job is outstanding. Either
 poll less often than the idle exit, or bound the command with `--max-wall`.
 
-## Limits
+## What can go wrong
 
-- The first dispatch's key must not depend on anything that changes between
-  dispatches, such as the time or `attempt`; `run` and `task` do not.
-- A linked [rerun](rerun.md) is a new run: it has a new `run`, and so a new
-  key, and submits a new job.
-- The stand-in's `lookup` reads every job it ever accepted. A real system
-  should find a job by its key directly, for example by a client token or
-  a label.
-- RustFlow does not cancel the remote job when you
-  [cancel](cancel.md) the run; cancel it in the remote system.
+| Situation | What happens | Do |
+| --- | --- | --- |
+| the first dispatch's key depends on the time or `attempt` | a second dispatch names another job, and submits it | Build the key from `run` and `task` only. |
+| a linked [rerun](rerun.md) | it is a new run with a new key, and submits a new job | Expected: rerun only when a new job is wanted. |
+| the remote system cannot find a job by key | `lookup` must scan every job | Use a client token or a label in a real system. |
+| you [cancel](cancel.md) the run | the remote job keeps running | Cancel it in the remote system too. |
+
+## Related
+
+- [Resume a run](resume.md#resume-a-task-that-waits-on-purpose) explains
+  deferral and checkpoints.
+- [Resolve a held task](held-task.md) covers holds no code decides.
+- [Limit how many tasks run at once](../automate/limits.md) caps the jobs
+  outstanding.

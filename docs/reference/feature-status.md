@@ -26,7 +26,7 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | Hooks | Run a function after a task succeeds or fails. | Available |
 | Fan out over keys | One task returns rows, and a child task runs once per key. | [Available, with refused combinations](#refused-combinations) |
 | [Run parameters](../guides/deploy/shared-deployment.md) | A task reads its run's parameters, schedule time and partition. | Available |
-| Deadlines and budgets | Give a task a deadline, and bound its attempts and running time. | [Available, with refused combinations](#refused-combinations) |
+| [Deadlines and budgets](../guides/run/deadlines.md) | Give a task a deadline, and bound its attempts and running time. | [Available, with refused combinations](#refused-combinations) |
 
 ## Data
 
@@ -49,7 +49,7 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | [Rerun selected tasks](../guides/run/rerun.md) | Run chosen tasks again in a new run that is linked to the original and takes its other results. | [Available, with refused combinations](#refused-combinations) |
 | [Cancel](../guides/run/cancel.md) | Cancel a task or a whole run, at once or after the running tasks finish. | Available |
 | [Held tasks and loss policy](../guides/run/held-task.md) | A task whose attempt was lost is held until someone decides, unless the task says it is safe to repeat. | [Available, with refused combinations](#refused-combinations) |
-| [Effects that must happen once](../guides/run/held-task.md) | A once-only scope keeps a task from repeating across runs until an operator resolves it. | [Available, with refused combinations](#refused-combinations) |
+| [Effects that must happen once](../guides/run/once-only.md) | A once-only scope keeps a task from repeating across runs until an operator resolves it. | [Available, with refused combinations](#refused-combinations) |
 | [External jobs](../guides/run/external-jobs.md) | Start a job elsewhere, release the worker, and continue when the job has finished. | Available |
 
 ## Automate
@@ -58,11 +58,11 @@ RustFlow is an Alpha Preview: an available feature works as documented, but its 
 | --- | --- | --- |
 | [Projects, plan and apply](../guides/automate/projects.md) | One file declares flows, targets, schedules and limits; a plan shows every change before it is applied. | Available |
 | [Schedules](../guides/automate/schedules.md) | Run a flow on a cron or interval schedule, with catch-up rules, evaluated by any worker. | Available |
-| [Triggers](../guides/automate/projects.md) | Start a flow when another flow finishes, when assets change or when a backlog builds up. | Available |
-| [Sensors](../guides/deploy/shared-deployment.md) | A function you write looks for new work and requests runs for it. | Available |
-| [Backfills](../learn/tutorial/backfill.md) | Run a flow over a range of partitions or schedule ticks, by hand or automatically for missing ones. | Available |
+| [Triggers](../guides/automate/triggers.md) | Start a flow when another flow finishes, when assets change or when a backlog builds up. | Available |
+| [Sensors](../guides/automate/sensors.md) | A function you write looks for new work and requests runs for it. | Available |
+| [Backfills](../guides/automate/backfills.md) | Run a flow over a range of partitions or schedule ticks, by hand or automatically for missing ones. | Available |
 | [Recovery rules](../guides/deploy/shared-deployment.md) | A function you write decides what to do with a held task, so that nobody is woken for the known cases. | Available |
-| [Limits and pacing](../guides/automate/projects.md) | Bound how many tasks run at once under a named limit, and pace calls to a rate-limited service. | Available |
+| [Limits and pacing](../guides/automate/limits.md) | Bound how many tasks run at once under a named limit, and pace calls to a rate-limited service. | Available |
 
 ## Deploy and operate
 

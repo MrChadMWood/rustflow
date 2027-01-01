@@ -419,7 +419,7 @@ record as `stale` until they are run again.
 
 `rflow backfills create FLOW --partitions` runs a campaign over an asset's
 partitions on a shared deployment, one member run per chunk of partitions
-(see [backfill a flow](../automate/schedules.md#backfill-a-flow-on-a-deployment) for
+(see [Backfill](../automate/backfills.md) for
 the rest of the campaign commands):
 
 ```sh

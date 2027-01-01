@@ -249,7 +249,7 @@ above 16 KiB in; see
 No target applies the project on its own: `rflow run --target T` refuses a
 target that has not applied the project as it is (`PROJECT_NOT_APPLIED`)
 until `rflow project apply` does, or until a run passes `--apply`. See
-[Lay out a project](../guides/automate/projects.md#runs-need-an-applied-project).
+[Run only what was applied](../guides/automate/plan-apply.md#run-only-what-was-applied).
 
 `auto-maintenance` decides whether the deployment's workers run, on their
 own, the maintenance that deletes: `workers.reap`, `retention.runs`,
@@ -1156,7 +1156,7 @@ A run of an ordered task needs a position: an interval-ordered task runs
 from a schedule or a backfill over its ticks, or from `rflow run --target T
 FLOW --schedule NAME --tick INSTANT` (`ORDER_POSITION_MISSING` otherwise).
 Operating a stream (seeding it, passing a unit, reading why a run waits) is
-in [Operate ordered streams](../guides/automate/schedules.md#operate-ordered-streams). Ordered tasks and gates run only on the execution engine; a
+in the [`rflow streams` reference](cli/deploy.md). Ordered tasks and gates run only on the execution engine; a
 flow that another of its features keeps off the execution engine is refused with
 `ORDER_NOT_ADMITTED`. `rflow project show` and `rflow plan` print the
 declarations.

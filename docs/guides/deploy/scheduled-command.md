@@ -139,7 +139,7 @@ database; without it the command is refused with `DEPLOY_PERMISSION` and
 PostgreSQL's reason, and nothing is created. A `{profile: NAME}` target reads the same setting from
 its backend profile, `"create_schema": true`. `rflow project plan` never
 creates anything; plan and apply in two steps after `rflow deploy init`, as
-in [Lay out a project](../automate/projects.md#plan-and-apply).
+in [Plan and apply](../automate/plan-apply.md).
 
 ## Next
 

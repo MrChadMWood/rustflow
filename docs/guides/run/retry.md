@@ -6,7 +6,7 @@ run waits out the delay and then runs the retry itself. The waiting retry is
 saved in the database, so if the runner stops during the wait, `rflow resume`
 picks it up.
 
-## Opt in on the task
+## Example
 
 Create `dag.py` in a fresh working directory:
 
@@ -175,35 +175,20 @@ retried failure, whichever type it was. A lost attempt is still
 In YAML, quote the key, since a bare `on` is a YAML boolean:
 `retry: {delay_ms: 1000, "on": [TimeoutError, ConnectionError]}`.
 
-Some features still run a plan without the execution engine. In such a plan a
-task takes at most 3 retries of at most 60 seconds each, without
-`max_delay_ms`, `jitter` or `on`; a wider policy is refused with
-`RETRY_ROUTE_RANGE`.
+## What can go wrong
 
-## Set a deadline on a task
+| Message or state | Cause | Do |
+| --- | --- | --- |
+| `"failure": "retryable"`, state `failed` | the retries are used up | Raise `max_retries`, or fix the condition. |
+| `RETRY_MAX_RETRIES_RANGE` and the other `RETRY_*_RANGE` codes | a key is out of range | Use the ranges in the table above. |
+| `RETRY_ON_NAME` | a bare name in `on` that is not a builtin exception | Use a dotted path for any other class. |
+| `RETRY_ROUTE_RANGE` | a feature keeps the plan off the execution engine, where a task takes at most 3 retries of at most 60 seconds, without `max_delay_ms`, `jitter` or `on` | Narrow the policy, or drop that feature. |
+| the task is `held`, not retried | its runner was lost, not its body failed | [Resolve the hold](held-task.md). |
 
-`deadline_at_ms` sets an absolute cutoff, in milliseconds since the Unix
-epoch, after which the task may not start or finish:
+## Related
 
-```python
-@task(deadline_at_ms=1_800_000_000_000)
-def finish():
-    return 42
-```
-
-A task that reaches its cutoff fails with `"failure":"deadline"`, and the
-tasks that need it are `upstream_failed`:
-
-- A task that has not started by the cutoff never starts.
-- A task that is still running at the cutoff is stopped just before it. As
-  with any failure, this does not undo what the task already did.
-- A retry that could only start after the cutoff is not scheduled; the
-  failure is final at once.
-
-If no runner is active when the cutoff passes, `rflow inspect` keeps showing
-the task as it was; the next `rflow resume` records the deadline failure.
-Resuming does not move the cutoff. On SQLite the same task can also declare
-`retry`; the cutoff then applies to every attempt.
-
-Some feature combinations are refused with a deadline; the
-[diagnostics reference](../../reference/diagnostics.md) lists them.
+- [Set deadlines and budgets](deadlines.md) bounds when and how long a task
+  may run.
+- [Resume a run](resume.md) continues a run whose runner stopped.
+- [Loss, holds and recovery](../../concepts/recovery.md) explains why a
+  retry is not a recovery from a lost runner.
