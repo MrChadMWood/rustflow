@@ -309,10 +309,13 @@ class Case:
                               "--target", "shared")
         return json.loads(stdout)
 
-    def requests(self, name):
-        """The schedule's requests of year Y, by key."""
+    def requests(self, name, year=True):
+        """The schedule's requests by key: of year Y for the civil schedules;
+        all of them for the hourly ones, whose ticks can fall in the next
+        UTC year when the journey runs near midnight on 31 December."""
         listed = self.schedules("show", name, "--limit", "100")["requests"]
-        return {r["key"]: r for r in listed if r["key"].startswith(str(self.year))}
+        return {r["key"]: r for r in listed
+                if not year or r["key"].startswith(str(self.year))}
 
     def evaluations(self, name):
         return self.schedules("show", name)["evaluations"]
@@ -437,7 +440,7 @@ def modes(case):
             and first["explanation"]["coalesced"] == {"from": rfc3339(ticks[0]),
                                                       "to": rfc3339(ticks[-2])},
             f"latest: {first}")
-    requests = case.requests("latest")
+    requests = case.requests("latest", year=False)
     require(sorted(requests) == [key(ticks[-1])], f"latest rows: {sorted(requests)}")
     runs.append(requests[key(ticks[-1])]["run"])
     case.schedules("skip", "latest", "--at", rfc3339(ticks[0]), "--reason", "x", code=2,
@@ -448,7 +451,7 @@ def modes(case):
     require(first["explanation"].get("missed") == {"from": rfc3339(ticks[0]),
                                                    "to": rfc3339(ticks[-1])}
             and first["explanation"].get("requested", []) == [], f"none: {first}")
-    require(case.requests("none") == {}, "catchup none wrote requests")
+    require(case.requests("none", year=False) == {}, "catchup none wrote requests")
 
     first = case.evaluations("deadline")[0]
     through = seconds(first["explanation"]["through"])
@@ -459,7 +462,7 @@ def modes(case):
     require(first["explanation"].get("missed_deadline") == {"from": rfc3339(late[0]),
                                                             "to": rfc3339(late[-1])},
             f"deadline missed: {first}")
-    requests = case.requests("deadline")
+    requests = case.requests("deadline", year=False)
     require(sorted(requests) == [key(t) for t in fresh], f"deadline rows: {sorted(requests)}")
     runs.extend(r["run"] for r in requests.values())
 

@@ -111,7 +111,7 @@ if launched == ["rflow._engine_worker"]:
     import atexit, io, os.path
     engine = json.load(sys.stdin)
     assert set(engine) == {"version", "code", "task", "inputs", "outputs", "dir",
-                           "trusted", "retry"}, engine
+                           "trusted", "retry", "identity"}, engine
     assert type(engine["retry"]) is bool and engine["trusted"] is False
     code = engine["code"]
     assert set(code) == {"kind", "path", "module"} and code["kind"] == "bundle"
