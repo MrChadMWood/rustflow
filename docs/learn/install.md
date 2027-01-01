@@ -7,10 +7,11 @@ UI that catalog exports serve is the separate `rflow-ui` wheel, one for every
 platform, which the `ui` and `all` extras add; see
 [choose what to install](choose-what-to-install.md).
 
-Install a prebuilt wheel from the project's releases. If you need a commit
-that has no release, [build the wheel from source](#build-the-wheel-from-source)
-on a Linux host, or [in a container](#build-the-wheels-in-a-container) on any
-machine with Docker.
+No release has been published yet, so today you
+[build the wheel from source](#build-the-wheel-from-source) on a Linux host,
+or [in a container](#build-the-wheels-in-a-container) on any machine with
+Docker, and then [install it](#install-the-wheel). The build takes a few
+minutes.
 
 ## Requirements
 
@@ -25,6 +26,11 @@ SQLite is built into the wheel. PostgreSQL is optional; to use it, see
 [shared deployments](../guides/deploy/shared-deployment.md).
 
 ## Install a prebuilt wheel
+
+!!! note "No release yet"
+
+    This section describes the files a release carries and how to check
+    them. Until the first release is published, build the wheel instead.
 
 ### Release downloads
 

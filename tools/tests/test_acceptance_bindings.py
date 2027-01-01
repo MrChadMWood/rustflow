@@ -348,6 +348,9 @@ _RETRY_ON = ('retry on named exception types: a raised listed type or subclass r
              'unlisted one fails at once, a lost attempt is still held; no r3.2 acceptance '
              'case states how a raised exception is classified for RetryPolicy')
 
+_DOCS = ('the Learn and Guides pages run as written, every shown output compared; a proof '
+         'of the documentation, which no acceptance case states')
+
 _PHYSICAL = ('an asset\'s optional declared physical dataset naming it in lineage; no r3.2 '
              'acceptance case states the declared dataset identity')
 
@@ -370,6 +373,8 @@ UNBOUND_LANES = {
     'installed/postgres-concurrent_first_apply': _CONCURRENT_APPLY,
     'installed/engine_retry_on': _RETRY_ON,
     'installed/postgres-engine_retry_on': _RETRY_ON,
+    'installed/docs_examples': _DOCS,
+    'installed/postgres-docs_examples': _DOCS,
     'installed/physical_datasets': _PHYSICAL,
     'installed/postgres-physical_datasets': _PHYSICAL,
     'native/format': _LINT,

@@ -1,0 +1,18 @@
+version: 1
+name: shop
+default-target: local
+targets:
+  local:
+    backend: {sqlite: .rflow/local.db}
+  shared:
+    backend:
+      postgres:
+        url: postgresql://postgres@127.0.0.1:5432/postgres?sslmode=disable
+        schema: shop
+schedules:
+  nightly:
+    flow: orders
+    cron: "0 2 * * *"
+    timezone: Europe/Berlin
+    start: "2026-12-01T00:00:00Z"
+    partitions: previous

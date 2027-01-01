@@ -3,8 +3,8 @@
 This Linux preview runs the same static Python DAG as the
 [SQLite preview](local-preview.md), with two local workers connected to
 native PostgreSQL over one Unix socket. Use a composed wheel that matches your
-Linux platform and CPython interpreter. See the [roadmap](../roadmap.md)
-for what the first beta adds.
+Linux platform and CPython interpreter. See [Feature status](../reference/feature-status.md)
+for what is available and what is planned.
 
 ## Install, run, and inspect
 

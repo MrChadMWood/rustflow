@@ -1,115 +1,119 @@
+---
+hide:
+  - navigation
+---
+
 # RustFlow
 
-**Run Python data workflows locally. Keep the work that already finished.**
+**Bring your own schedule and compute. RustFlow orchestrates the work inside
+it.**
 
-RustFlow runs your Python functions as tasks and keeps each accepted result in a
-database. When a data job has several steps and stops partway, `rflow resume`
-finishes it without repeating the steps that already succeeded. Start on one
-machine with SQLite, without running a separate orchestration service.
+RustFlow is a workflow orchestrator for Python data pipelines. You write
+plain functions, and RustFlow runs them in order, stores every result,
+finishes what was interrupted and never repeats work that is already done.
+It is a Python package with a native engine inside. There is no scheduler
+daemon, web server or cluster to operate.
 
 !!! note "Alpha Preview"
-    RustFlow is an Alpha Preview for evaluation on x86-64 and ARM64 Linux. Interfaces and
-    stored formats can still change. The [roadmap](roadmap.md) says what works
-    today and what the first beta adds.
 
-=== "Python"
+    RustFlow is an Alpha Preview for evaluation, on Linux. Interfaces and
+    stored formats can still change. [Feature status](reference/feature-status.md)
+    lists what is available today.
 
-    ```python title="tasks.py"
-    from rflow.local import task
+## A flow in one file
 
-    @task
-    def extract():
-        return 21
+```python title="orders.py"
+--8<-- "examples/home/orders.py"
+```
 
-    @task(inputs={"value": "extract"})
-    def double(value):
-        return value * 2
-    ```
+```sh
+rflow run orders.py --db run.sqlite
+```
 
-    ```sh
-    rflow run tasks.py --db run.sqlite
-    rflow inspect --db run.sqlite
-    ```
+```json title="Output"
+{
+  "state": "succeeded",
+  "tasks": {
+    "extract": {"state": "succeeded", "value": [1250, 2750, 4000]},
+    "total": {"state": "succeeded", "value": 8000},
+    "report": {"state": "succeeded"}
+  }
+}
+```
 
-=== "YAML"
+Three functions, one command, one SQLite file. The [Tutorial](learn/tutorial/index.md)
+grows this into a scheduled project on PostgreSQL in eleven short steps.
 
-    In YAML the DAG lives in `dag.yaml`, and `tasks.py` holds plain functions
-    without `@task`. Use a new directory, so that this `tasks.py` does not
-    replace the Python tab's file.
+## What RustFlow is good at
 
-    ```python title="tasks.py"
-    def extract():
-        return 21
+<div class="grid cards" markdown>
 
-    def double(value):
-        return value * 2
-    ```
+-   **Nothing to keep running**
 
-    ```yaml title="dag.yaml"
-    schema_version: 1
-    dag_id: example
-    producers:
-      extract:
-        callable: tasks.extract
-      double:
-        callable: tasks.double
-        inputs:
-          value: {task: extract, output: result}
-    ```
+    ---
 
-    ```sh
-    rflow run tasks.py --yaml dag.yaml --db yaml-run.sqlite
-    rflow inspect --db yaml-run.sqlite
-    ```
+    Cron, CI or a cloud scheduler runs one command. It starts what is due,
+    finishes what is unfinished, and exits. State lives in a SQLite file or
+    one PostgreSQL schema.
 
-## Start here
+-   **Finished work stays finished**
 
-| Step | Page |
+    ---
+
+    Every result is stored when its task ends. A stopped run continues from
+    there, and a rerun takes the results it does not need to recompute.
+
+-   **It does not guess about side effects**
+
+    ---
+
+    When a machine dies mid-task, RustFlow holds the task and asks you,
+    instead of running it twice. You record the decision, with your name.
+
+-   **Changes are reviewed, then applied**
+
+    ---
+
+    Flows, schedules and limits live in one project file. `rflow project
+    plan` shows what would change on a target, and nothing else reaches it.
+
+-   **Data is first-class**
+
+    ---
+
+    Name the assets your tasks produce, split them by day or key, check
+    them, and backfill any range. RustFlow records which run made which
+    partition.
+
+-   **One engine from laptop to fleet**
+
+    ---
+
+    The same project and commands run on a local file and on PostgreSQL with
+    many workers. Nothing is rewritten on the way.
+
+</div>
+
+[What RustFlow guarantees](concepts/guarantees.md) states each of these
+precisely. [Performance](concepts/performance.md) has measured numbers.
+
+## What it does not do
+
+RustFlow is deliberately small, and it is young. It has no hosted service
+and no always-on scheduler, no library of ready-made connectors, and no
+Windows or macOS build, and you currently build the package from source.
+[Trade-offs and when not to use RustFlow](concepts/trade-offs.md) is the
+full list.
+
+## Where to start
+
+| If you want to | Read |
 | --- | --- |
 | Decide whether it fits | [Why RustFlow](learn/why.md) |
-| See it beside Dagster, Prefect and Airflow | [Compare with other tools](about/compare.md) |
-| Build and install the wheel | [Install](learn/install.md) |
-| Learn the words | [Concepts](concepts/index.md) |
-| Run, stop and continue a workflow | [Run and continue your first workflow](learn/tutorial/first-flow.md) |
-| Fetch public data and write a CSV | [Download World Bank data and write a CSV](learn/examples/world-bank-etl.md) |
-| Declare a pipeline and its assets in YAML | [Build an asset pipeline in YAML](learn/examples/yaml-assets.md) |
-
-## Do a specific task
-
-| I want to… | Guide |
-| --- | --- |
-| Connect tasks and pass Python objects between them | [Write Python tasks](guides/author/tasks.md) |
-| Declare the workflow in YAML | [Author a DAG in YAML](guides/author/yaml.md) |
-| Give tasks the column names of a table | [Declare asset roles](guides/data/asset-roles.md) |
-| Make a task wait for another, or run after a failure | [Control task order](guides/author/order.md) |
-| Finish a run that stopped partway | [Resume a run](guides/run/resume.md) |
-| Try a task again after a temporary failure | [Retry failed tasks](guides/run/retry.md) |
-| Decide what to do with a task whose outcome is unknown | [Resolve a held task](guides/run/held-task.md) |
-| Run some tasks again after fixing a problem | [Rerun selected tasks](guides/run/rerun.md) |
-| Stop a task or a whole run | [Cancel work](guides/run/cancel.md) |
-| Run tasks on several machines with PostgreSQL | [Run workers on a shared deployment](guides/deploy/shared-deployment.md) |
-| Keep flows and their settings in one project | [Lay out a project](guides/automate/projects.md) |
-| Run a project's flows on a schedule | [Run flows on a schedule](guides/automate/schedules.md) |
-| Start runs when new upstream data appears | [Sensors](guides/deploy/shared-deployment.md#sensors) |
-| Run a flow over a range of past dates or keys | [Backfill a flow on a deployment](guides/automate/schedules.md#backfill-a-flow-on-a-deployment) |
-
-## Reference
-
-- [Command-line reference](reference/cli/index.md),
-  [Python SDK](reference/python-sdk.md), [limits](reference/limits.md),
-  [diagnostics](reference/diagnostics.md) and
-  [runtime errors](reference/runtime-errors.md)
-- [Project file](reference/project-file.md)
-- [Project plan file](reference/project-plan.md)
-- [Glossary](reference/glossary.md)
-
-## Project
-
-- [Roadmap](roadmap.md)
-- [Build and test from source](development/build-and-test.md)
-- [Native engine boundaries](architecture/engine.md)
-- Architecture decisions: [SDK and integrations](adr/sdk-first.md),
-  [Native acceptance and task success](adr/native-acceptance.md),
-  [Local and shared deployment profiles](adr/operational-profiles.md),
-  [Lifecycle and authority](adr/lifecycle-authority.md),
-  [Identity and initial-release format policy](adr/identity-and-compatibility.md)
+| Get it running | [Install](learn/install.md) |
+| Learn it step by step | [Tutorial](learn/tutorial/index.md) |
+| See a complete pipeline | [Download World Bank data and write a CSV](learn/examples/world-bank-etl.md) |
+| Do one specific thing | [Write Python tasks](guides/author/tasks.md) and the other guides |
+| Understand how it works | [Concepts](concepts/index.md) |
+| Look something up | [Command-line reference](reference/cli/index.md), [Python SDK](reference/python-sdk.md), [Glossary](reference/glossary.md) |
+| See it next to other tools | [Compare with other tools](about/compare.md) |

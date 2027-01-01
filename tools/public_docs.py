@@ -16,6 +16,12 @@ from html.parser import HTMLParser
 from tempfile import mkdtemp
 from urllib.parse import unquote, urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import feature_status
+finally:
+    sys.path.pop(0)
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_ROOT = (
     Path(os.environ["RUSTFLOW_DOCS_OUTPUT_ROOT"]).expanduser().resolve()
@@ -28,7 +34,22 @@ PUBLIC_PAGES = {
     "Install": "learn/install.md",
     "Choose what to install": "learn/choose-what-to-install.md",
     "Concepts": "concepts/index.md",
-    "Run and continue your first workflow": "learn/tutorial/first-flow.md",
+    "How a run executes": "concepts/execution.md",
+    "What RustFlow guarantees": "concepts/guarantees.md",
+    "Trade-offs and when not to use RustFlow": "concepts/trade-offs.md",
+    "Performance": "concepts/performance.md",
+    "Tutorial": "learn/tutorial/index.md",
+    "1. Your first flow": "learn/tutorial/first-flow.md",
+    "2. Stop and continue": "learn/tutorial/stop-and-continue.md",
+    "3. Pass values between tasks": "learn/tutorial/values.md",
+    "4. When a task fails": "learn/tutorial/failure.md",
+    "5. When a runner disappears": "learn/tutorial/held.md",
+    "6. Describe your data": "learn/tutorial/assets.md",
+    "7. Make it a project": "learn/tutorial/project.md",
+    "8. Run it on a schedule": "learn/tutorial/schedule.md",
+    "9. Backfill past dates": "learn/tutorial/backfill.md",
+    "10. Share the work": "learn/tutorial/shared.md",
+    "11. See what happened": "learn/tutorial/observe.md",
     "Download World Bank data and write a CSV": "learn/examples/world-bank-etl.md",
     "Build an asset pipeline in YAML": "learn/examples/yaml-assets.md",
     "Write Python tasks": "guides/author/tasks.md",
@@ -53,7 +74,6 @@ PUBLIC_PAGES = {
     "Project plan file": "reference/project-plan.md",
     "Glossary": "reference/glossary.md",
     "Compare with other tools": "about/compare.md",
-    "Roadmap": "roadmap.md",
     "Build and test from source": "development/build-and-test.md",
     "Native engine boundaries": "architecture/engine.md",
     "SDK and integrations": "adr/sdk-first.md",
@@ -84,7 +104,18 @@ NAV_SECTIONS = {
             "learn/choose-what-to-install.md",
         ]),
         ("Tutorial", [
+            "learn/tutorial/index.md",
             "learn/tutorial/first-flow.md",
+            "learn/tutorial/stop-and-continue.md",
+            "learn/tutorial/values.md",
+            "learn/tutorial/failure.md",
+            "learn/tutorial/held.md",
+            "learn/tutorial/assets.md",
+            "learn/tutorial/project.md",
+            "learn/tutorial/schedule.md",
+            "learn/tutorial/backfill.md",
+            "learn/tutorial/shared.md",
+            "learn/tutorial/observe.md",
         ]),
         ("Worked examples", [
             "learn/examples/world-bank-etl.md",
@@ -121,7 +152,19 @@ NAV_SECTIONS = {
             "guides/deploy/retention.md",
         ]),
     ],
-    "Concepts": ["concepts/index.md"],
+    "Concepts": [
+        ("How it works", [
+            "concepts/index.md",
+            "concepts/execution.md",
+        ]),
+        ("Guarantees", [
+            "concepts/guarantees.md",
+        ]),
+        ("Choosing RustFlow", [
+            "concepts/trade-offs.md",
+            "concepts/performance.md",
+        ]),
+    ],
     "Reference": [
         GENERATED,
         ("Files", [
@@ -132,7 +175,6 @@ NAV_SECTIONS = {
     ],
     "About": [
         "about/compare.md",
-        "roadmap.md",
         ("Contributing", [
             "development/build-and-test.md",
             "architecture/engine.md",
@@ -679,7 +721,7 @@ CLI_GROUPS = (
     ("Recover", ("recovery", "restore")),
     ("History, lineage and catalog", ("history", "lineage", "catalog")),
     (
-        "Owner-provisioned routes",
+        "Earlier implementation",
         ("capture", "observation", "mapped", "check"),
     ),
 )
@@ -690,10 +732,13 @@ CLI_GROUP_NOTES = {
         "`schedules:` and `triggers:` of `rflow_project.yml`, the `@sensor` "
         "functions of its flows, backfill campaigns and partition domains."
     ),
-    "Owner-provisioned routes": (
-        "Each of these commands operates one route that its own profile, "
-        "workspace or registry prepares, outside a project. `rflow check` is "
-        "not a project's asset check: use a task's `checks=` for those."
+    "Earlier implementation": (
+        "These commands belong to an earlier implementation that is being "
+        "moved to the execution engine. Each works on a profile, workspace or "
+        "registry of its own, outside a project, and does not combine with "
+        "project targets. [Feature status](../feature-status.md) names what "
+        "to use instead. `rflow check` is not a project's asset check: use a "
+        "task's `checks=` for those."
     ),
 }
 
@@ -1160,12 +1205,34 @@ def runtime_errors_reference(root):
 # Generated reference pages, committed under docs/ and rebuilt by
 # `public_docs.py generate`. A renderer returns one page's text, or a
 # (pages, nav) pair for a directory of pages.
+LEGACY_FACETS_SOURCE = "crates/flow-cli/src/bin/local_preview/engine.rs"
+
+
+def feature_facts(root):
+    return feature_status.gather(
+        root, cli_help=cli_help, cli_groups=CLI_GROUPS, public_pages=PUBLIC_PAGES.values(),
+        legacy_facets_source=LEGACY_FACETS_SOURCE)
+
+
+def feature_status_reference(root):
+    """The feature status page; refuses declarations that disagree with the product."""
+    declarations = feature_status.load(root)
+    facts = feature_facts(root)
+    found = feature_status.problems(declarations, facts)
+    if found:
+        raise ValueError(
+            f"{feature_status.DECLARATIONS} and the product disagree:\n  " + "\n  ".join(found))
+    titles = {page: title for title, page in PUBLIC_PAGES.items()}
+    return feature_status.render(declarations, facts, titles)
+
+
 GENERATED_PAGES = {
     "Python SDK (rflow.local)": ("reference/python-sdk.md", sdk_reference),
     "Command line (flow)": (CLI_DIR, cli_reference),
     "Limits": ("reference/limits.md", limits_reference),
     "Diagnostics and refusals": ("reference/diagnostics.md", diagnostics_reference),
     "Runtime errors": ("reference/runtime-errors.md", runtime_errors_reference),
+    "Feature status": (feature_status.PAGE, feature_status_reference),
 }
 
 
@@ -1190,9 +1257,6 @@ def declared_lanes_region(interpreters):
         )
 
     return render
-
-
-LEGACY_FACETS_SOURCE = "crates/flow-cli/src/bin/local_preview/engine.rs"
 
 
 def legacy_facets_region(root):

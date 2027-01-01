@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from tools import public_docs
+from tools.public_docs import feature_status
 
 
 class GeneratedReference(unittest.TestCase):
@@ -266,3 +267,122 @@ class RuntimeErrors(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FeatureStatus(unittest.TestCase):
+    """The feature status page follows the product, and drift is refused."""
+
+    def facts(self):
+        return feature_status.Facts(
+            commands={"run", "mapped"},
+            earlier_commands={"mapped"},
+            sdk={"task"},
+            lanes={"first_run", "postgres-first_run"},
+            old_keys={"mapped"},
+            old_keys_used={"mapped"},
+            refusals=[("ONCE_ROUTE", "the engine runs once")],
+            pages={"guides/run.md"},
+        )
+
+    def declarations(self, **changes):
+        run = {"id": "run", "area": "a", "name": "Run", "summary": "Runs.",
+               "guide": "guides/run.md", "commands": ["run"], "sdk": ["task"],
+               "journeys": ["first_run"], "lifted_when": ["the engine runs once"]}
+        run.update(changes)
+        return {
+            "area": [{"id": "a", "title": "Area"}],
+            "feature": [
+                run,
+                {"id": "mapped", "area": "a", "name": "Mapped", "summary": "Maps.",
+                 "commands": ["mapped"], "old_route": ["mapped"], "replaced_by": "run"},
+                {"id": "later", "area": "a", "name": "Later", "summary": "Not yet.",
+                 "planned": True},
+            ],
+        }
+
+    def problems(self, declarations=None, **facts):
+        found = self.facts()
+        for name, value in facts.items():
+            setattr(found, name, value)
+        return feature_status.problems(declarations or self.declarations(), found)
+
+    def test_consistent_declarations_have_no_problem(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_status_is_derived_from_the_product(self):
+        facts = self.facts()
+        run, mapped, later = self.declarations()["feature"]
+        self.assertEqual(feature_status.status(run, facts),
+                         (feature_status.REFUSED, ["ONCE_ROUTE"]))
+        self.assertEqual(feature_status.status(mapped, facts)[0], feature_status.EARLIER)
+        self.assertEqual(feature_status.status(later, facts)[0], feature_status.PLANNED)
+        facts.refusals = []
+        self.assertEqual(feature_status.status(run, facts), (feature_status.AVAILABLE, []))
+
+    def test_new_command_without_a_feature_is_refused(self):
+        self.assertEqual(self.problems(commands={"run", "mapped", "new"}),
+                         ["command rflow new belongs to no feature"])
+
+    def test_new_export_without_a_feature_is_refused(self):
+        self.assertEqual(self.problems(sdk={"task", "fresh"}),
+                         ["rflow.local.fresh belongs to no feature"])
+
+    def test_new_test_lane_without_a_feature_is_refused(self):
+        self.assertEqual(
+            self.problems(lanes={"first_run", "postgres-first_run", "postgres-second"}),
+            ["test lane postgres-second belongs to no feature"])
+
+    def test_unowned_earlier_key_and_refusal_are_refused(self):
+        self.assertEqual(
+            self.problems(old_keys={"mapped", "check"}, old_keys_used={"mapped", "check"}),
+            ["earlier-implementation key check belongs to no feature"])
+        self.assertEqual(
+            self.problems(refusals=[("ONCE_ROUTE", "the engine runs once"),
+                                    ("NEW_CODE", "another reason")]),
+            ["refusal NEW_CODE (another reason) belongs to no feature"])
+        self.assertEqual(self.problems(facets={"window"}),
+                         ["earlier-implementation plan facet window belongs to no feature"])
+
+    def test_feature_naming_something_removed_is_refused(self):
+        # What fires when earlier code is deleted: its feature must go too.
+        self.assertIn("feature mapped: rflow has no command mapped",
+                      self.problems(commands={"run"}, earlier_commands=set()))
+        self.assertIn("feature run: rflow.local does not export task", self.problems(sdk=set()))
+        self.assertIn("feature run: no test lane runs journey first_run",
+                      self.problems(lanes=set()))
+        self.assertIn("feature mapped: mapped is not an earlier-implementation key",
+                      self.problems(old_keys=set(), old_keys_used=set()))
+        self.assertIn("feature run: guide guides/run.md is not a public page",
+                      self.problems(pages=set()))
+        self.assertIn("feature run: no open refusal row has lifted_when 'the engine runs once'",
+                      self.problems(refusals=[]))
+
+    def test_planned_feature_that_has_shipped_is_refused(self):
+        declarations = self.declarations()
+        declarations["feature"][2]["commands"] = ["run"]
+        self.assertEqual(
+            self.problems(declarations),
+            ["feature later: it names commands, so it has shipped: remove planned and "
+             "declare what proves it"])
+
+    def test_feature_without_proof_is_refused(self):
+        self.assertIn(
+            "feature run: name a journey that proves it, or declare it planned",
+            self.problems(self.declarations(journeys=[])))
+
+    def test_committed_declarations_agree_with_the_product(self):
+        root = public_docs.ROOT
+        self.assertEqual(
+            feature_status.problems(feature_status.load(root), public_docs.feature_facts(root)),
+            [])
+
+    def test_page_prints_counts_and_no_status_by_hand(self):
+        titles = {"guides/run.md": "Run it"}
+        page = feature_status.render(self.declarations(), self.facts(), titles)
+        self.assertIn("| [Run](../guides/run.md) | Runs. | "
+                      "[Available, with refused combinations](#refused-combinations) |", page)
+        self.assertIn("- **Run:** [`ONCE_ROUTE`](diagnostics.md#ONCE_ROUTE)", page)
+        self.assertIn("| Mapped | Maps. | `rflow mapped` | [Run](../guides/run.md) |", page)
+        self.assertIn("## Earlier implementation", page)
+        self.assertIn("- **Later.** Not yet.", page)
+        self.assertNotIn("status", feature_status.FEATURE_KEYS)

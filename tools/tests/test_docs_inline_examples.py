@@ -18,7 +18,6 @@ from tutorial_examples import page_files  # noqa: E402
 
 EXAMPLE = ROOT / "examples/tutorials/first-workflow"
 PAGES = {
-    ("docs/learn/tutorial/first-flow.md", None): ("orders.csv", "orders.py"),
     ("docs/learn/why.md", None): ("orders.py",),
     ("docs/about/compare.md", "RustFlow"): ("orders.py",),
 }

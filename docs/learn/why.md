@@ -51,8 +51,8 @@ python orders.py
 The script runs both tasks and prints the total. If a run stops after
 `read_orders`, running the script again (or `rflow run orders.py --db
 orders.sqlite`) finishes the report from the rows already saved, even if
-`orders.csv` is gone by then. The
-[first tutorial](tutorial/first-flow.md) walks through it.
+`orders.csv` is gone by then. The [Tutorial](tutorial/index.md) builds this
+up step by step.
 
 What sets RustFlow apart:
 
@@ -83,26 +83,29 @@ What sets RustFlow apart:
 - Teams that want to review run state and history from plain files and a
   static catalog, without operating a web service.
 
-## When not to use it yet
+## Where it is stronger than the alternatives
 
-RustFlow is an Alpha Preview. Choose an established orchestrator instead if you
-need any of these today:
+If you are simply looking for an orchestrator, these are the places where
+RustFlow does more than most:
 
-- **A supported release.** Interfaces and stored formats can still change
-  between Alpha Preview builds, and there is no upgrade path between them.
-- **Platforms other than glibc Linux.** The Alpha Preview runs on x86-64 and
-  ARM64 Linux with glibc 2.28 or newer and CPython 3.11, 3.12, 3.13 or 3.14.
-  The ARM64 build has been checked under emulation, not yet on ARM64 hardware.
-- **A one-line install.** You build the wheel from source; a prebuilt download
-  is coming.
-- **A hosted UI or always-on scheduler.** RustFlow does not run one by
-  design: schedules exist, and something outside RustFlow, such as cron, a
-  systemd timer or a scheduled job, wakes them.
-- **A large integration library.** Use your own Python code and packages inside
-  tasks; there are no ready-made connectors.
-- **Every feature at once.** Some feature combinations are refused today. The
-  [diagnostics reference](../reference/diagnostics.md) lists them, and the
-  [roadmap](../roadmap.md) says which ones the first beta brings together.
+| You care about | What RustFlow does |
+| --- | --- |
+| Operating cost | Nothing runs between runs. There is no scheduler process, web server, message broker or agent to deploy, upgrade and watch. A SQLite file, or one PostgreSQL schema, holds all state. |
+| Serverless and batch compute | A run can start on a different machine every time, stop at the job's time limit and continue on the next one. Exit statuses tell the scheduler what happened. |
+| Side effects | A task whose attempt was lost is never silently run again. It is held until a person, or a rule you wrote, decides. A task can also be declared to happen at most once. |
+| Exact recovery | Resume and rerun read stored results. They do not recompute them, so a flaky source is read once. |
+| Controlled change | A target runs only what was applied to it. `rflow project plan` lists every change first, as an infrastructure tool would. |
+| Looking without touching | `rflow inspect` and the static catalog read state without importing your code or starting a service. |
+| Small overhead | The engine is native code. It adds a few milliseconds per task on top of starting Python; see [Performance](../concepts/performance.md). |
+
+## When not to use it
+
+RustFlow is an Alpha Preview, and some of its choices are permanent. Choose
+another orchestrator if you need a hosted service, sub-second event
+triggers, a library of connectors, Windows or macOS, or a supported release
+today. [Trade-offs and when not to use RustFlow](../concepts/trade-offs.md)
+explains each of these, and [Feature status](../reference/feature-status.md)
+lists what is available now.
 
 To see the same small pipeline in RustFlow, Dagster, Prefect and Airflow, read
-the [comparison](../about/compare.md).
+[Compare with other tools](../about/compare.md).
