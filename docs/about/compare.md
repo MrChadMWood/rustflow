@@ -155,7 +155,7 @@ and [Airflow debugging](https://airflow.apache.org/docs/apache-airflow/stable/co
 | Unit you write | Task (function) | Asset or op | Task inside a flow | Task inside a DAG |
 | What runs it locally | The Python script, or the `rflow` command, until the work stops | Its CLI in one process, or its development server with the web UI | The Python script, with a temporary local API if no server is configured | Its CLI with a metadata database, or a scheduler |
 | Where state lives | SQLite file or PostgreSQL | Dagster instance storage | Prefect API database | Airflow metadata database |
-| Continue after a crash | Repeat `rflow run` (or `rflow resume`); finished tasks never rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
+| Continue after a crash | Repeat `rflow run` (or `rflow resume`); finished tasks are not run again unless you ask for a rerun | Re-execute from failure, with a persistent instance | Start a new run; tasks with a cached result reuse it | Clear and rerun failed tasks |
 | Uncertain attempt | Held for an operator by default | Retried or failed by policy | Retried or failed by policy | Retried or failed by policy |
 | Look at past runs | `rflow inspect` and a static catalog, no service | Web UI, CLI and Python API | Web UI, CLI and Python API | Web UI, CLI and REST API |
 
@@ -174,8 +174,9 @@ Today the other tools offer more in these areas:
 - **Scheduling.** Airflow, Dagster and Prefect each run their own scheduler
   continuously. RustFlow's schedules need an outside timer, such as cron.
 - **Dynamic workflows.** Prefect builds the graph as your Python code runs, so
-  loops and branches can create tasks at run time. RustFlow plans a static DAG
-  before anything runs.
+  loops and branches can create tasks at run time. RustFlow plans the graph
+  before anything runs; only declared fan-out adds tasks during a run, one
+  per key that a task returns.
 - **Platforms and hosting.** The others run on more operating systems and
   offer managed services. RustFlow runs on x86-64 and ARM64 Linux with glibc only.
 

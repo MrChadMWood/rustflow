@@ -35,6 +35,9 @@ PUBLIC_PAGES = {
     "Choose what to install": "learn/choose-what-to-install.md",
     "Concepts": "concepts/index.md",
     "How a run executes": "concepts/execution.md",
+    "SQLite and PostgreSQL": "concepts/stores.md",
+    "Loss, holds and recovery": "concepts/recovery.md",
+    "Exit statuses": "reference/exit-status.md",
     "What RustFlow guarantees": "concepts/guarantees.md",
     "Trade-offs and when not to use RustFlow": "concepts/trade-offs.md",
     "Performance": "concepts/performance.md",
@@ -156,9 +159,11 @@ NAV_SECTIONS = {
         ("How it works", [
             "concepts/index.md",
             "concepts/execution.md",
+            "concepts/stores.md",
         ]),
         ("Guarantees", [
             "concepts/guarantees.md",
+            "concepts/recovery.md",
         ]),
         ("Choosing RustFlow", [
             "concepts/trade-offs.md",
@@ -171,6 +176,7 @@ NAV_SECTIONS = {
             "reference/project-file.md",
             "reference/project-plan.md",
         ]),
+        "reference/exit-status.md",
         "reference/glossary.md",
     ],
     "About": [
@@ -227,8 +233,8 @@ REFUSALS = "docs/reference/refusals.tsv"
 # minor versions. One pinned interpreter keeps the committed text stable.
 CLI_PYTHON = "python3.14"
 LIMIT_MEANINGS = {
-    "artifact_bytes": "Largest byte artifact of the older route (mapped "
-    "windows and `--artifact-root` byte results), in bytes.",
+    "artifact_bytes": "Largest byte artifact of the earlier implementation "
+    "(mapped windows and `--artifact-root` byte results), in bytes.",
     "asset_checks": "Declared asset checks of one task.",
     "assets_per_task": "Declared assets of one `rflow run` or `rflow materialize` task.",
     "codec_source_files": "Source files hashed for one pinned "
@@ -236,7 +242,7 @@ LIMIT_MEANINGS = {
     "keyed_child_bytes": "Largest keyed-children result of one task, in bytes.",
     "keyed_children": "Children one keyed-children result may name (its rows).",
     "materialization_assets": "Declared assets of one task materialized on "
-    "the older route (mapped windows).",
+    "the earlier implementation (mapped windows).",
     "once_scopes": "Once-only write scopes (`once=`) of one task.",
     "plan_assets": "Declared assets of one plan.",
     "plan_source_bytes": "Bytes of one plan's source file. Every attempt "
@@ -251,9 +257,9 @@ LIMIT_MEANINGS = {
     "request_bytes": "Bytes of one complete plan request: the source plus "
     "every task declaration.",
     "route_task_inputs": "Data inputs, and distinct predecessor tasks, of one task "
-    "on an older route: approved PostgreSQL runs and capture links.",
-    "route_tasks": "Tasks of one plan on the specialized routes that read "
-    "their whole graph per attempt: named returns, "
+    "on the earlier implementation: approved PostgreSQL runs and capture links.",
+    "route_tasks": "Tasks of one plan of the earlier implementation's forms "
+    "that read their whole graph per attempt: named returns, "
     "once-only scopes, mapped windows and linked "
     "rerun selections.",
     "source_bytes": "Source bytes of the single-source routes: typed "
@@ -397,8 +403,8 @@ SDK_GUIDES = {
 }
 
 
-# `rflow.local.__all__` by purpose, in the order a workflow uses it. An
-# exported name not listed here appears under "Other exported names".
+# `rflow.local.__all__` by purpose, in the order a workflow uses it. Every
+# exported name belongs to one group.
 SDK_GROUPS = (
     (
         "Author tasks",
@@ -410,11 +416,60 @@ SDK_GROUPS = (
             "RetryTask",
             "Throttled",
             "limit",
-            "AssetResult",
-            "COMPLETED_EMPTY",
         ),
     ),
-    ("Declare asset roles", ("asset", "AssetView", "Uses", "UndeclaredRole")),
+    (
+        "Declare assets and roles",
+        (
+            "asset",
+            "AssetResult",
+            "COMPLETED_EMPTY",
+            "AssetView",
+            "Uses",
+            "UndeclaredRole",
+            "AssetData",
+        ),
+    ),
+    (
+        "Partition assets",
+        (
+            "daily",
+            "hourly",
+            "weekly",
+            "monthly",
+            "static",
+            "dynamic",
+            "multi",
+            "dimensions",
+            "partition_keys",
+            "partition_window",
+            "window",
+            "EMPTY",
+            "Partitions",
+            "Slices",
+        ),
+    ),
+    (
+        "Capture sources and load each version once",
+        (
+            "source",
+            "Source",
+            "Batch",
+            "Batches",
+            "latest",
+            "UNCHANGED",
+            "PortMapping",
+            "stream",
+            "streams",
+            "pass_unit",
+            "set_stream_start",
+        ),
+    ),
+    (
+        "Automate: sensors and recovery rules",
+        ("sensor", "RunRequest", "Evaluation", "recovery", "Recovery", "decisions", "Hold",
+         "REPEAT_RISK"),
+    ),
     ("Check a plan", ("plan", "list_tasks", "limits", "environment")),
     (
         "Run and inspect",
@@ -437,11 +492,21 @@ SDK_GROUPS = (
         (
             "materialize",
             "inspect_materialization",
+            "restore_artifact",
             "restore_materialization_artifact",
         ),
     ),
     (
-        "Operate deployments",
+        "Restore a deployment",
+        ("recovery_status", "recovery_copy", "recovery_validate", "recovery_activate",
+         "recovery_deactivate"),
+    ),
+    (
+        "Errors",
+        ("PlanRefused", "LocalCommandError", "LocalRunIncomplete", "AssetYamlError"),
+    ),
+    (
+        "Earlier implementation: approved runs",
         (
             "provision_postgres",
             "submit_run",
@@ -450,21 +515,6 @@ SDK_GROUPS = (
             "approved_runs",
             "work_approved_runs",
         ),
-    ),
-    (
-        "Recover",
-        (
-            "restore_artifact",
-            "recovery_status",
-            "recovery_deactivate",
-            "recovery_copy",
-            "recovery_validate",
-            "recovery_activate",
-        ),
-    ),
-    (
-        "Errors",
-        ("LocalCommandError", "LocalRunIncomplete", "PlanRefused", "AssetYamlError"),
     ),
 )
 
@@ -590,7 +640,7 @@ def sdk_reference(root):
         )
     groups = [(title, [name for name in names]) for title, names in SDK_GROUPS]
     if rest := [name for name in exports if name not in grouped]:
-        groups.append(("Other exported names", rest))
+        raise ValueError(f"name the SDK_GROUPS group of each rflow.local export: {rest}")
     if others:
         groups.append(("Other public definitions", others))
 

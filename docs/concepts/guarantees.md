@@ -86,4 +86,5 @@ what to do.
 ## Related
 
 - [How a run executes](execution.md) shows the mechanism behind these.
+- [Loss, holds and recovery](recovery.md) explains the hold in full.
 - [Trade-offs and when not to use RustFlow](trade-offs.md) lists the costs.

@@ -3,6 +3,14 @@
 This page explains the words the rest of the documentation uses. The
 [glossary](../reference/glossary.md) gives one-line definitions.
 
+The other pages of this section go deeper:
+[How a run executes](execution.md),
+[SQLite and PostgreSQL](stores.md),
+[What RustFlow guarantees](guarantees.md),
+[Loss, holds and recovery](recovery.md),
+[Trade-offs and when not to use RustFlow](trade-offs.md) and
+[Performance](performance.md).
+
 ## Task
 
 A task is one Python function that RustFlow runs for you. Mark it with

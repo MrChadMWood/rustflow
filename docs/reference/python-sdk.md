@@ -5,14 +5,16 @@
 Workflows import from `rflow.local`, for example `from rflow.local import task`. This page lists the names in `rflow.local.__all__` by purpose, then the module's other public definitions. It is generated from the module source; Python keeps each docstring, so `help(rflow.local.task)` shows the same text. A workflow file may also import `run`, `resume` or any other name here and call it under `if __name__ == "__main__":`, so that `python orders.py` runs it; see [`run`](#run).
 
 - [Author tasks](#author-tasks)
-- [Declare asset roles](#declare-asset-roles)
+- [Declare assets and roles](#declare-assets-and-roles)
+- [Partition assets](#partition-assets)
+- [Capture sources and load each version once](#capture-sources-and-load-each-version-once)
+- [Automate: sensors and recovery rules](#automate-sensors-and-recovery-rules)
 - [Check a plan](#check-a-plan)
 - [Run and inspect](#run-and-inspect)
 - [Materialize assets](#materialize-assets)
-- [Operate deployments](#operate-deployments)
-- [Recover](#recover)
+- [Restore a deployment](#restore-a-deployment)
 - [Errors](#errors)
-- [Other exported names](#other-exported-names)
+- [Earlier implementation: approved runs](#earlier-implementation-approved-runs)
 - [Other public definitions](#other-public-definitions)
 
 ## Author tasks
@@ -26,8 +28,6 @@ Workflows import from `rflow.local`, for example `from rflow.local import task`.
 | [`RetryTask`](#retrytask) | Explicitly classify a task failure as safe to retry if it opted in. |
 | [`Throttled`](#throttled) | The service this task calls asked it to slow down (an HTTP 429). |
 | [`limit`](#limit) | Wait until this task may make one more call under the limit `name`. |
-| [`AssetResult`](#assetresult) | The result of a task that declares assets, on `rflow run`. |
-| [`COMPLETED_EMPTY`](#completed_empty) | Marker a task returns to record that one declared asset is intentionally empty. |
 
 ### task
 
@@ -430,46 +430,17 @@ made in a process the task started, not in the task itself), and with
 `SystemExit` (`LIMIT_WORKER_GONE`) when the worker that started
 the task has ended: the task then holds no limit and must stop.
 
-### AssetResult
-
-```python
-class AssetResult
-AssetResult(outputs, checks=None)
-```
-
-The result of a task that declares assets, on `rflow run`.
-
-`outputs` maps produced declared asset keys to values: every declared
-key, or for a subsettable task a nonempty subset (the rest stay
-unfilled). A value may be any value the default codec stores, or
-`EMPTY`.
-`checks` maps declared check names over produced keys to `True`
-(pass), `False` (fail) or `"error"` (could not be evaluated). A
-declared check without a result is recorded as not run, never as passing.
-A check verdict never fails the task. Returning bytes (one declared key)
-or a dict of keys to bytes is the same as an `AssetResult` without checks.
-
-### COMPLETED_EMPTY
-
-```python
-COMPLETED_EMPTY = object()
-```
-
-Marker a task returns to record that one declared asset is intentionally empty.
-
-Return it from a standalone task that declares exactly one unpartitioned asset
-key, or as the value of the pinned key in the dict an `empty_asset`
-materialization returns. Success records a `completed_empty` commit with no
-artifact. The worker compares by identity; `None` and empty bytes do not count.
-
-## Declare asset roles
+## Declare assets and roles
 
 | Name | Summary |
 | --- | --- |
 | [`asset`](#asset) | Declare the roles of one asset and return its view. |
+| [`AssetResult`](#assetresult) | The result of a task that declares assets, on `rflow run`. |
+| [`COMPLETED_EMPTY`](#completed_empty) | Marker a task returns to record that one declared asset is intentionally empty. |
 | [`AssetView`](#assetview) | The declared structure of one asset: its key and its roles. |
 | [`Uses`](#uses) | Which roles a task uses for what, as `Annotated` metadata. |
 | [`UndeclaredRole`](#undeclaredrole) | A task asked an `AssetView` for a role its asset does not declare. |
+| [`AssetData`](#assetdata) | The default of a task parameter that reads an asset (`ASSET.data(...)`): the task's input port. The parameter receives the asset's value or its `Slices` when the task runs. |
 
 ### asset
 
@@ -524,6 +495,38 @@ producer's own `order` fields refine it.
 are the asset's extent in that domain. A task that records the asset
 (`assets=[key], record_assets=True`) then runs per partition: a run
 names its partitions (`rflow run --partition KEY`).
+
+### AssetResult
+
+```python
+class AssetResult
+AssetResult(outputs, checks=None)
+```
+
+The result of a task that declares assets, on `rflow run`.
+
+`outputs` maps produced declared asset keys to values: every declared
+key, or for a subsettable task a nonempty subset (the rest stay
+unfilled). A value may be any value the default codec stores, or
+`EMPTY`.
+`checks` maps declared check names over produced keys to `True`
+(pass), `False` (fail) or `"error"` (could not be evaluated). A
+declared check without a result is recorded as not run, never as passing.
+A check verdict never fails the task. Returning bytes (one declared key)
+or a dict of keys to bytes is the same as an `AssetResult` without checks.
+
+### COMPLETED_EMPTY
+
+```python
+COMPLETED_EMPTY = object()
+```
+
+Marker a task returns to record that one declared asset is intentionally empty.
+
+Return it from a standalone task that declares exactly one unpartitioned asset
+key, or as the value of the pinned key in the dict an `empty_asset`
+materialization returns. Success records a `completed_empty` commit with no
+artifact. The worker compares by identity; `None` and empty bytes do not count.
 
 ### AssetView
 
@@ -643,6 +646,766 @@ class UndeclaredRole(LookupError)
 ```
 
 A task asked an `AssetView` for a role its asset does not declare.
+
+### AssetData
+
+```python
+class AssetData
+AssetData(key, port)
+```
+
+The default of a task parameter that reads an asset
+(`ASSET.data(...)`): the task's input port. The parameter receives the
+asset's value or its `Slices` when the task runs.
+
+#### AssetData.key
+
+```python
+def key(self) -> str
+```
+
+#### AssetData.port
+
+```python
+def port(self) -> dict
+```
+
+## Partition assets
+
+| Name | Summary |
+| --- | --- |
+| [`daily`](#daily) | Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at that time of day. |
+| [`hourly`](#hourly) | Hour partitions of `timezone`: each the longest UTC interval in which civil hour and offset are constant. Keys are UTC instants (`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a skipped one none. `offset` (minutes, such as `"30m"`) starts each hour that far past the civil hour. |
+| [`weekly`](#weekly) | Week partitions of `timezone` starting on `week_start` (`"monday"` to `"sunday"`; there is no default); keys are each week's first date. |
+| [`monthly`](#monthly) | Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to 31, clamped to each month's last day) starts each month on that day. |
+| [`static`](#static) | A fixed, ordered key list (1 to 4096 keys): a key's order is its position. Changing the list changes the domain. |
+| [`dynamic`](#dynamic) | A domain whose members are operational state: added and retired with `rflow partitions add|retire` (or by the project that declares it), never by code. `name` names it. |
+| [`multi`](#multi) | Named dimensions, in declared order, each a domain of another kind: `multi(date=daily(), region=static(["us", "eu"]))`. A key joins the dimension keys with `|` (`2024-01-01|eu`). A static dimension without a name is named after its dimension. |
+| [`dimensions`](#dimensions) | A mapping onto a `multi` upstream asset, per upstream dimension: `"all"` (every member: a broadcast), a mapping (`"identity"`, `window(...)`, `latest(n)` or a static relation) from the downstream dimension of the same name, or `(DOWNSTREAM_DIMENSION, mapping)`. |
+| [`partition_keys`](#partition_keys) | The partition keys of the current run, in partition order, for `asset`: an `asset(...)` declaration or its key, or a partition domain (its name, such as `"sources"`, or its declaration). |
+| [`partition_window`](#partition_window) | The `(start, end)` of partition `key` of `asset` (as `partition_keys` takes it) in the current run, as UTC datetimes; `None` for a domain without windows (static, dynamic, multi). |
+| [`window`](#window) | Every upstream window that intersects the downstream window, shifted by `offset` downstream periods and widened to `span` of them: `window(offset=-1)` reads the previous period, `window(span=7)` the last seven. |
+| [`EMPTY`](#empty) | Return it as an asset's value, or as one partition's, from a task that declares assets: the slice is recorded as intentionally empty (`coverage` `empty`), accepted evidence that it has no value, instead of being materialized. A task that reads the asset then receives the slice as absent (`Slices.empty`; `None` for an unpartitioned asset), not missing. |
+| [`Partitions`](#partitions) | A partition domain: what `hourly()`, `daily()`, `weekly()`, `monthly()`, `static()`, `dynamic()` and `multi()` return, for `asset(partitions=...)`. |
+| [`Slices`](#slices) | The slices of a partitioned asset a task parameter reads (`ASSET.data()`): an ordered, read-only mapping of partition key to value, in partition order, each value decoded when first read. |
+
+### daily
+
+```python
+def daily(
+    timezone: str = 'UTC',
+    *,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are
+dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at
+that time of day.
+
+### hourly
+
+```python
+def hourly(
+    timezone: str = 'UTC',
+    *,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Hour partitions of `timezone`: each the longest UTC interval in which
+civil hour and offset are constant. Keys are UTC instants
+(`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a
+skipped one none. `offset` (minutes, such as `"30m"`) starts each hour
+that far past the civil hour.
+
+### weekly
+
+```python
+def weekly(
+    timezone: str = 'UTC',
+    *,
+    week_start: str,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Week partitions of `timezone` starting on `week_start` (`"monday"`
+to `"sunday"`; there is no default); keys are each week's first date.
+
+### monthly
+
+```python
+def monthly(
+    timezone: str = 'UTC',
+    *,
+    day: int | None = None,
+    offset: str | None = None,
+    name: str | None = None,
+) -> Partitions
+```
+
+Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to
+31, clamped to each month's last day) starts each month on that day.
+
+### static
+
+```python
+def static(keys: Sequence[str], *, name: str | None = None) -> Partitions
+```
+
+A fixed, ordered key list (1 to 4096 keys): a key's order is its
+position. Changing the list changes the domain.
+
+### dynamic
+
+```python
+def dynamic(name: str) -> Partitions
+```
+
+A domain whose members are operational state: added and retired with
+`rflow partitions add|retire` (or by the project that declares it),
+never by code. `name` names it.
+
+### multi
+
+```python
+def multi(*, name: str | None = None, **dimensions: Partitions) -> Partitions
+```
+
+Named dimensions, in declared order, each a domain of another kind:
+`multi(date=daily(), region=static(["us", "eu"]))`. A key joins the
+dimension keys with `|` (`2024-01-01|eu`). A static dimension
+without a name is named after its dimension.
+
+### dimensions
+
+```python
+def dimensions(**dimensions) -> PortMapping
+```
+
+A mapping onto a `multi` upstream asset, per upstream dimension:
+`"all"` (every member: a broadcast), a mapping (`"identity"`,
+`window(...)`, `latest(n)` or a static relation) from the downstream
+dimension of the same name, or `(DOWNSTREAM_DIMENSION, mapping)`.
+
+### partition_keys
+
+```python
+def partition_keys(asset) -> tuple
+```
+
+The partition keys of the current run, in partition order, for
+`asset`: an `asset(...)` declaration or its key, or a partition
+domain (its name, such as `"sources"`, or its declaration).
+
+In a task that records the partitioned asset, these are the partitions
+the attempt produces. In any task of a run that selects partitions,
+they are the run's selection: the domain's selected keys at the
+membership pinned when the run was submitted (`--partitions all`
+resolved then), and an asset's are those keys within its extent, the
+keys a task that records it produces. Nothing is declared for it. A
+domain the run did not select raises `LookupError`.
+
+### partition_window
+
+```python
+def partition_window(asset, key)
+```
+
+The `(start, end)` of partition `key` of `asset` (as
+`partition_keys` takes it) in the current run, as UTC datetimes;
+`None` for a domain without windows (static, dynamic, multi).
+
+### window
+
+```python
+def window(offset: int = 0, span: int = 1) -> PortMapping
+```
+
+Every upstream window that intersects the downstream window, shifted
+by `offset` downstream periods and widened to `span` of them:
+`window(offset=-1)` reads the previous period, `window(span=7)` the
+last seven.
+
+### EMPTY
+
+```python
+EMPTY = _Empty()
+```
+
+Return it as an asset's value, or as one partition's, from a
+task that declares assets: the slice is recorded as intentionally empty
+(`coverage` `empty`), accepted evidence that it has no value, instead of
+being materialized. A task that reads the asset then receives the slice as
+absent (`Slices.empty`; `None` for an unpartitioned asset), not missing.
+
+### Partitions
+
+```python
+class Partitions
+Partitions(name, definition, dimensions=(), derived=False)
+```
+
+A partition domain: what `hourly()`, `daily()`, `weekly()`,
+`monthly()`, `static()`, `dynamic()` and `multi()` return, for
+`asset(partitions=...)`.
+
+`name` is the domain's name; `definition` its key-space definition
+as the plan names it; `domains()` every domain it needs by name (a
+multi domain's dimensions too). Frozen; equal when both are equal.
+
+#### Partitions.name
+
+```python
+def name(self) -> str
+```
+
+#### Partitions.definition
+
+```python
+def definition(self) -> dict
+```
+
+#### Partitions.kind
+
+```python
+def kind(self) -> str
+```
+
+#### Partitions.domains
+
+```python
+def domains(self) -> dict
+```
+
+Every domain this one needs, by name: itself and, for a multi
+domain, its dimensions' domains. Raises `ValueError` when two of
+them share a name with different definitions.
+
+### Slices
+
+```python
+class Slices(Mapping)
+Slices(values=None, *, missing=(), empty=(), windows=None, asset=None)
+```
+
+The slices of a partitioned asset a task parameter reads
+(`ASSET.data()`): an ordered, read-only mapping of partition key to
+value, in partition order, each value decoded when first read.
+
+Only slices with a value are items. `missing` lists the keys that had
+no record (only under `missing="allow"`); `empty` the keys recorded
+intentionally empty (`EMPTY`), which are absent, not missing.
+`window(key)` is a time partition's `(start, end)` as UTC datetimes
+(`None` for another domain); `within(key)` the slices inside the
+window of the task's own partition `key` (an hourly input of a daily
+task: `hours.within("2024-11-03")`).
+
+Build one by hand to call a task function directly:
+`Slices({"2024-01-01": 3})`.
+
+#### Slices.asset
+
+```python
+def asset(self)
+```
+
+The asset key, or `None` for slices built by hand.
+
+#### Slices.missing
+
+```python
+def missing(self) -> tuple
+```
+
+#### Slices.empty
+
+```python
+def empty(self) -> tuple
+```
+
+#### Slices.window
+
+```python
+def window(self, key)
+```
+
+#### Slices.within
+
+```python
+def within(self, key)
+```
+
+The slices whose window lies inside the window of the task's own
+output partition `key`, as `Slices`.
+
+## Capture sources and load each version once
+
+| Name | Summary |
+| --- | --- |
+| [`source`](#source) | Declare, as a task parameter's default, the source the task captures from. |
+| [`Source`](#source) | The source a capturing task polls, as its claim read it. |
+| [`Batch`](#batch) | One version a consumer port delivers: its partition `key` (`""` for an unpartitioned asset), the `commit` that materialized it, when it was accepted (`accepted_at`, a UTC datetime) and its `value`, decoded when first read. |
+| [`Batches`](#batches) | What a consumer port (`ASSET.unconsumed()`) delivers: the oldest versions of the asset its consumer has not consumed yet, in arrival order, as `Batch` items. `operation_id` is the same on every attempt of the invocation: write it to the destination in the same transaction as the data so a repeated attempt can find it there. |
+| [`latest`](#latest) | The last `n` upstream members at the run's pin. |
+| [`UNCHANGED`](#unchanged) | Return it as an unpartitioned asset's value (or a plain output's) from a task whose success changed nothing there, typically a load that found every row already applied: the success is accepted with no value and no new materialization of that output, and the versions its consumer ports read are still confirmed. |
+| [`PortMapping`](#portmapping) | How an input port's slices follow from the task's output slices, when inference would not give it: `window(offset=, span=)`, `latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`, `"identity"` or a static relation `{downstream: [upstream, ...]}`. Frozen; `document` is the plan's mapping document. |
+| [`stream`](#stream) | One ordered stream of target `target`'s deployment. |
+| [`streams`](#streams) | The ordered streams of target `target`'s deployment, by name. |
+| [`pass_unit`](#pass_unit) | Mark unit `position` of stream `name` passed: it satisfies every successor's requirement, whatever its runs did, and keeps its evidence. A unit nobody requested is created. Write scopes, once admissions and holds still apply to the successors. Once per unit: the identical pass replays, any other is refused (`ORDER_UNIT_PASSED`). |
+| [`set_stream_start`](#set_stream_start) | Set stream `name`'s start boundary to position `at` (a unit key, or a date or UTC instant for an interval stream): the first unit that needs no predecessor. It creates the stream when nothing has yet. Repeating the start in effect replays it; repeating a superseded one is refused (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed` and the `stream` row. Needs a login that may write. |
+
+### source
+
+```python
+def source(name=None)
+```
+
+Declare, as a task parameter's default, the source the task captures from.
+
+`def extract(src=source("orders")): ...` makes `extract` a capturing
+task: its parameter receives a `Source` with the cursor of the source's
+last accepted poll, and its body returns `src.batch(value, ...)` or
+`src.empty(...)`. Without a name the source is `FLOW.TASK` of the
+run's registered flow. One poll of a source runs at a time: a second
+waits for the first to complete and then reads its cursor. YAML:
+`inputs: {src: {source: orders}}`.
+
+### Source
+
+```python
+class Source
+Source(name, revision, cursor)
+```
+
+The source a capturing task polls, as its claim read it.
+
+`name` is the source's name, `revision` the number of polls and
+resets accepted so far (0 before the first) and `cursor` the text the
+last one left (`None` before the first). The body returns
+`batch(...)` with what it read or `empty(...)` when nothing was new;
+either may advance the cursor.
+
+#### Source.batch
+
+```python
+def batch(self, value, *, cursor=None, range=None, schema=None, gap=None)
+```
+
+The task's result for a poll that read something: `value` is
+what the task returns (its output, or its assets), `cursor` where
+the next poll starts (unchanged when omitted), `range` a JSON
+dict naming what was read, `schema` the fields read (`{name: type}`) and `gap` a JSON dict naming what the source lost.
+
+#### Source.empty
+
+```python
+def empty(self, *, cursor=None, range=None, schema=None, gap=None)
+```
+
+The task's result for a poll that found nothing new: no output
+is written, the poll is recorded `covered`.
+
+### Batch
+
+```python
+class Batch
+Batch(value=None, *, key='', commit=None, accepted_at_ms=None)
+```
+
+One version a consumer port delivers: its partition `key` (`""`
+for an unpartitioned asset), the `commit` that materialized it, when
+it was accepted (`accepted_at`, a UTC datetime) and its `value`,
+decoded when first read.
+
+#### Batch.key
+
+```python
+def key(self)
+```
+
+#### Batch.commit
+
+```python
+def commit(self)
+```
+
+#### Batch.accepted_at
+
+```python
+def accepted_at(self)
+```
+
+#### Batch.value
+
+```python
+def value(self)
+```
+
+### Batches
+
+```python
+class Batches(Sequence)
+Batches(values=(), *, consumer=None, operation_id=None, sequence=None)
+```
+
+What a consumer port (`ASSET.unconsumed()`) delivers: the oldest
+versions of the asset its consumer has not consumed yet, in arrival
+order, as `Batch` items. `operation_id` is the same on every
+attempt of the invocation: write it to the destination in the same
+transaction as the data so a repeated attempt can find it there.
+
+A success confirms every batch; `confirm(count)` confirms only the
+first `count` (the rest are pending again), with an optional
+`changed_rows` and `receipt` (the destination's own transaction id,
+at most 512 bytes). A failure confirms none.
+
+Build one by hand to call a task function directly:
+`Batches([rows_1, rows_2])`.
+
+#### Batches.consumer
+
+```python
+def consumer(self)
+```
+
+#### Batches.operation_id
+
+```python
+def operation_id(self)
+```
+
+#### Batches.sequence
+
+```python
+def sequence(self)
+```
+
+#### Batches.values
+
+```python
+def values(self)
+```
+
+Every batch's value, in delivery order.
+
+#### Batches.confirm
+
+```python
+def confirm(self, count=None, *, changed_rows=None, receipt=None)
+```
+
+Confirm the first `count` batches (all by default) when the
+task succeeds.
+
+### latest
+
+```python
+def latest(n: int) -> PortMapping
+```
+
+The last `n` upstream members at the run's pin.
+
+### UNCHANGED
+
+```python
+UNCHANGED = _Unchanged()
+```
+
+Return it as an unpartitioned asset's value (or a plain output's) from a
+task whose success changed nothing there, typically a load that found
+every row already applied: the success is accepted with no value and no
+new materialization of that output, and the versions its consumer ports
+read are still confirmed.
+
+### PortMapping
+
+```python
+class PortMapping
+PortMapping(document)
+```
+
+How an input port's slices follow from the task's output slices,
+when inference would not give it: `window(offset=, span=)`,
+`latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`,
+`"identity"` or a static relation `{downstream: [upstream, ...]}`.
+Frozen; `document` is the plan's mapping document.
+
+#### PortMapping.document
+
+```python
+def document(self) -> dict
+```
+
+### stream
+
+```python
+def stream(name, target, *, project=None, after=None, to=None, limit=None)
+```
+
+One ordered stream of target `target`'s deployment.
+
+Return its `stream` row, a page of `units` in position order (after
+`after`, through `to`; `limit` up to 256, default 20) with their
+facts, evidence and live `occupants` (each with the order `gate` a
+claim would evaluate and, when it waits, the `next` step), every
+operator `marks` entry, and `next_after` for the next page.
+
+### streams
+
+```python
+def streams(target, *, project=None, waiting=False, after=None, limit=None)
+```
+
+The ordered streams of target `target`'s deployment, by name.
+
+Return `{"version": 1, "deployment": ..., "streams": [...], "next_after": NAME}`. Each stream has its `start` boundary (`None` until an
+operator or the project sets one), its `latest` unit with facts, and
+how many tasks occupy its units and are not finished (`live`) or can
+be claimed now (`ready`). `waiting=True` lists only streams with a
+live occupant; pass `after=next_after` for the next page.
+
+### pass_unit
+
+```python
+def pass_unit(name, position, *, actor, reason, target, project=None)
+```
+
+Mark unit `position` of stream `name` passed: it satisfies every
+successor's requirement, whatever its runs did, and keeps its evidence.
+A unit nobody requested is created. Write scopes, once admissions and
+holds still apply to the successors. Once per unit: the identical pass
+replays, any other is refused (`ORDER_UNIT_PASSED`).
+
+### set_stream_start
+
+```python
+def set_stream_start(name, at, *, actor, reason, target, project=None)
+```
+
+Set stream `name`'s start boundary to position `at` (a unit key, or
+a date or UTC instant for an interval stream): the first unit that needs no
+predecessor. It creates the stream when nothing has yet. Repeating the
+start in effect replays it; repeating a superseded one is refused
+(`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed`
+and the `stream` row. Needs a login that may write.
+
+## Automate: sensors and recovery rules
+
+| Name | Summary |
+| --- | --- |
+| [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
+| [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
+| [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
+| [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
+| [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.reconcile_completion`, `established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` reconciles a consumer task's held dispatch from the target's own record of its operation: the `receipt` the target recorded (and `changed_rows` when known); any other task's held result is something only an operator can supply. |
+| [`decisions`](#decisions) | Guard 9's record of run `run_id` on target `target`: for each ordered or gated task (only `task` when given), `order`, the stream units it occupies with their facts, and `gate_decisions`, the retained decisions (`admitted`, `failed` or `skipped`, each with the gate tree it was decided on), as `rflow inspect --run-id RUN --attempts` reads them. A task that still waits has no decision yet; `stream` shows why it waits. |
+| [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `consumption` lists what a consumer task's held dispatch was given, one dict per consumer: `consumer`, `generation`, `sequence`, `operation` (the operation identity the target records), `count` and `versions`. `context` is the whole document. |
+| [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
+
+### sensor
+
+```python
+def sensor(function=None, *, every=None)
+```
+
+Declare a sensor: a function that looks for new work and returns an
+`Evaluation` of `RunRequest` objects and a new cursor.
+
+The function takes the sensor's cursor (`None` at first) as its one
+argument, or none, and runs on a worker of the deployment about every
+`every` (a literal duration of at least a minute, such as `"1m"`,
+`"5m"` or `"1h"`; default `"1m"`). It is registered as flow `FILE_FLOW.FUNCTION` and sensor of
+the same name when the project is applied, with no project-file entry
+(`sensors.settings.NAME` may override `every` or set `paused`).
+A lost attempt is evaluated again: a sensor body only reads and
+returns, the engine records what it returned. Returning `None` is an
+empty evaluation that keeps the cursor. Calling the function still
+runs the plain body.
+
+### RunRequest
+
+```python
+class RunRequest
+RunRequest(flow, *, key, params=None, partitions=None)
+```
+
+One run a sensor asks for: a run of flow `flow` keyed `key`.
+
+`key` names the work (a file name, an object version): the same key
+is requested once, so a sensor that sees the same file twice makes one
+run, and the same key with other `params` is refused as a conflict.
+`params` is a JSON object the run reads as `run_context().params`.
+A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
+`eval-N` are the sensor's own.
+
+`partitions` selects the run's partitions, by domain:
+`{"customers": ["acme"]}`, `{"daily": {"range": ["2024-03-01", "2024-03-07"]}}` or `{"customers": "all"}`. A key the same
+evaluation discovers is a member when the run starts.
+
+### Evaluation
+
+```python
+class Evaluation
+Evaluation(requests=(), *, cursor=..., more=False, discoveries=None, retirements=None)
+```
+
+What one sensor evaluation decided: the runs it requests and its new
+cursor.
+
+`requests` is a list of `RunRequest` (at most 256). `cursor` is
+any JSON value of at most 3072 bytes (`None` clears it); omitted, the
+cursor the evaluation read is kept. `more=True` evaluates again at
+once instead of after `every`.
+
+`discoveries` adds keys to dynamic partition domains and
+`retirements` retires members, each `{domain: [key, ...]}` (at most
+16 domains and 256 keys per domain). Only a key named in
+`retirements` is retired: one the sensor no longer lists stays a
+member.
+
+The requests, membership changes and cursor are recorded together, or
+not at all: if the cursor changed since the evaluation read it, nothing
+is recorded and the next evaluation reads the new one.
+
+### recovery
+
+```python
+def recovery(function=None, *, flow=None, task=None, reason=None)
+```
+
+Declare a recovery evaluator: a function that reads one held task and
+returns a `Recovery` (an action, or `Recovery.no_action`).
+
+`flow` names the flow whose holds it evaluates; `task` narrows it to
+one task and `reason` to hold reasons (`"prior_dispatch_unresolved"`,
+`"cancelled_after_admission"`, `"accepted_failure"` or a list of
+them). All are literals. The function takes the hold as its one
+argument (a `Hold`) and runs on a worker of the deployment once per
+matching hold. It is registered as flow `FILE_FLOW.FUNCTION` and
+recovery evaluator of the same name when the project is applied; the
+project file must grant it actions in `recovery.settings.NAME.allow`.
+Its action is recorded as actor `evaluator:NAME` and refused by the
+same rules an operator's `rflow recovery resolve` is. Calling the
+function still runs the plain body.
+
+Guide: [Start an external job and wait for it](../guides/run/external-jobs.md).
+
+### Recovery
+
+```python
+class Recovery
+Recovery(action, reason, *, evidence=None, risk=None, receipt=None, changed_rows=None)
+```
+
+What a recovery evaluator decided about one hold: one resolution
+action, or none. Build it with `Recovery.reconcile_completion`,
+`established_non_start`,
+`release_exclusion`, `authorise_repeat`, `abandon` or
+`no_action`. `reason` is one line, the resolution's explanation.
+`evidence` is text recorded by its digest (the evaluator's own record
+of what it checked) and is required by `established_non_start` and
+`release_exclusion`. `authorise_repeat` needs `risk` to be
+exactly `REPEAT_RISK`. `reconcile_completion` reconciles a consumer
+task's held dispatch from the target's own record of its operation: the
+`receipt` the target recorded (and `changed_rows` when known); any
+other task's held result is something only an operator can supply.
+
+#### Recovery.reconcile_completion
+
+```python
+def reconcile_completion(cls, reason, *, receipt, evidence, changed_rows=None)
+```
+
+The target applied the held consumer dispatch's operation and
+recorded it as `receipt`: confirm what it was given.
+
+#### Recovery.established_non_start
+
+```python
+def established_non_start(cls, reason, *, evidence)
+```
+
+The lost dispatch never started its body: run the task again.
+
+#### Recovery.release_exclusion
+
+```python
+def release_exclusion(cls, reason, *, evidence)
+```
+
+Release the held write scopes; the task stays held.
+
+#### Recovery.authorise_repeat
+
+```python
+def authorise_repeat(cls, reason, *, risk, evidence=None)
+```
+
+Dispatch the task once more, accepting `risk` (`REPEAT_RISK`).
+
+#### Recovery.abandon
+
+```python
+def abandon(cls, reason, *, evidence=None)
+```
+
+Cancel the held task; its dependants settle.
+
+#### Recovery.no_action
+
+```python
+def no_action(cls, reason)
+```
+
+Decide nothing: the hold stays for the operator.
+
+### decisions
+
+```python
+def decisions(run_id, target, *, task=None, project=None)
+```
+
+Guard 9's record of run `run_id` on target `target`: for each
+ordered or gated task (only `task` when given), `order`, the stream
+units it occupies with their facts, and `gate_decisions`, the retained
+decisions (`admitted`, `failed` or `skipped`, each with the gate
+tree it was decided on), as `rflow inspect --run-id RUN --attempts`
+reads them. A task that still waits has no decision yet; `stream`
+shows why it waits.
+
+### Hold
+
+```python
+class Hold
+Hold(context)
+```
+
+The held task a recovery evaluator reads: `run`, `task`,
+`epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the
+hold; `loss_policy`, `once`, `scopes`, `retries_used` and
+`cancel_requested` of the task; `attempt` and `worker` (dicts, or
+`None`) of the lost dispatch; `resolutions` already recorded on the
+hold, `automatic_actions` already taken on the task, and the held
+run's own `run_context` (a dict or `None`). `consumption` lists
+what a consumer task's held dispatch was given, one dict per consumer:
+`consumer`, `generation`, `sequence`, `operation` (the
+operation identity the target records), `count` and `versions`.
+`context` is the whole document.
+
+### REPEAT_RISK
+
+```python
+REPEAT_RISK = 'possible_overlap_and_duplicate_effects'
+```
+
+The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must
+carry: running the held task again may overlap its lost attempt and repeat
+its effects.
 
 ## Check a plan
 
@@ -1245,6 +2008,7 @@ found from `project`, default the current directory).
 | --- | --- |
 | [`materialize`](#materialize) | Materialize declared assets: run `source` on the execution engine like run(), which records every declared asset with its task's accepted success. |
 | [`inspect_materialization`](#inspect_materialization) | Passively read a version-1 report for an exact asset key. |
+| [`restore_artifact`](#restore_artifact) | Put back exact bytes of one task's accepted stored value. |
 | [`restore_materialization_artifact`](#restore_materialization_artifact) | Restore exact bytes for one accepted materialization output. |
 
 ### materialize
@@ -1336,6 +2100,52 @@ presence is not coverage, proof of absent effects, or permission to retry.
 No source, task execution, or artifact store access is needed. The report
 describes retained native evidence, not current availability of the bytes.
 
+### restore_artifact
+
+```python
+def restore_artifact(
+    task,
+    file,
+    db=None,
+    *,
+    postgres=False,
+    artifact_root=None,
+    slot=None,
+    object_store=None,
+    run_id=None,
+)
+```
+
+Put back exact bytes of one task's accepted stored value.
+
+Select the existing SQLite db or postgres=True for the database
+configured in RUSTFLOW_POSTGRES_DSN. Pass an exact copy as file and the
+store that held the value: the run's artifact_root, or for an
+execution-engine run its artifact_root or object_store. The native
+engine opens the file without following a link and verifies its digest
+and length before it touches the store. It never changes the accepted
+result or runs a task.
+
+On an execution-engine deployment the copy is the stored object itself
+(the encoded value at `sha256/<aa>/<62 hex>`). Select the run with
+run_id when the deployment holds several, and the output with slot when
+the task has several (default: its return value). A missing object is
+written, an object that no longer verifies is replaced atomically and an
+intact object is left as it is. A value that value retention let go is
+put back too (an inline one needs no store) and its `expired` record
+cleared. Return `{"version": 1, "route": "engine", "run", "task", "slot", "found", "output"}` where `found` is `missing`, `corrupt`,
+`intact` or `expired` and `output` is the slot's recorded
+metadata. A consumer waiting for the bytes runs at the next
+`resume`, which verifies them again.
+
+On an older-route database return a version-1 report with the exact
+task name and its retained local `artifact` reference, or `object`
+containing its retained `artifact` and `codec`; such a route does
+not overwrite a corrupt object. For a stock named producer, pass the
+exact `slot`; the report includes `slot` and `object` for that
+slot. LocalCommandError means no usable report was received, not that
+nothing changed. The SDK never automatically retries.
+
 ### restore_materialization_artifact
 
 ```python
@@ -1371,7 +2181,159 @@ retained commit, and local artifact reference. LocalCommandError means
 no usable report was received, not that installation did not occur.
 The SDK never automatically retries.
 
-## Operate deployments
+## Restore a deployment
+
+| Name | Summary |
+| --- | --- |
+| [`recovery_status`](#recovery_status) | Read the existing deployment's version-1 namespace, incarnation and active state. |
+| [`recovery_copy`](#recovery_copy) | Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy. |
+| [`recovery_validate`](#recovery_validate) | Validate the expected inactive deployment and its retained references. |
+| [`recovery_activate`](#recovery_activate) | Deliberately activate the expected inactive deployment under a fresh incarnation. |
+| [`recovery_deactivate`](#recovery_deactivate) | Deactivate the expected deployment. |
+
+### recovery_status
+
+```python
+def recovery_status(db=None, *, postgres=False)
+```
+
+Read the existing deployment's version-1 namespace, incarnation and active state.
+
+On an execution-engine deployment each `recovery_*` function runs the
+matching `rflow restore` verb with the same arguments and returns its
+report (`"route": "engine"`). Engine validation verifies every stored
+value; a problem raises LocalCommandError naming it.
+
+### recovery_copy
+
+```python
+def recovery_copy(
+    db=None,
+    target_db=None,
+    expected_incarnation=None,
+    *,
+    postgres=False,
+    artifact_root=None,
+)
+```
+
+Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy.
+
+SQLite requires a fresh target path; the optional artifact root is for
+validation. For PostgreSQL, point the socket configuration at the
+quarantined copy and pass no database paths. A settled checkpoint copy
+takes no artifact root; a settled stock named JSON copy requires its CAS.
+The PostgreSQL copy stays inactive under a fresh incarnation.
+An unusable acknowledgement does not establish non-commit. Never retry blindly.
+
+### recovery_validate
+
+```python
+def recovery_validate(
+    expected_incarnation,
+    db=None,
+    *,
+    postgres=False,
+    artifact_root=None,
+    object_store=None,
+)
+```
+
+Validate the expected inactive deployment and its retained references.
+
+For a PostgreSQL cut whose objects live in a configured versioned bucket,
+pass `object_store=PATH` (the run's store configuration) instead of
+artifact_root; every exact retained version is read and checked.
+
+### recovery_activate
+
+```python
+def recovery_activate(
+    expected_incarnation,
+    db=None,
+    *,
+    postgres=False,
+    artifact_root=None,
+    object_store=None,
+)
+```
+
+Deliberately activate the expected inactive deployment under a fresh incarnation.
+
+Pass `object_store` as for recovery_validate when the objects live in a
+configured versioned bucket. An unusable acknowledgement does not
+establish non-commit. Never retry blindly.
+
+### recovery_deactivate
+
+```python
+def recovery_deactivate(expected_incarnation, db=None, *, postgres=False)
+```
+
+Deactivate the expected deployment.
+
+On an execution-engine deployment every later write is refused: a worker
+still running a task stops the body at its next lease renewal or control
+step, completes nothing and exits. A body's effects up to then remain, and
+a process this deployment no longer reaches (an old-route runner, a body
+whose worker is gone) is not stopped. An unusable acknowledgement does not
+establish non-commit. Never retry blindly.
+
+## Errors
+
+| Name | Summary |
+| --- | --- |
+| [`PlanRefused`](#planrefused) | The native admission table refused this execution request. |
+| [`LocalCommandError`](#localcommanderror) | A native command could not provide a usable result. |
+| [`LocalRunIncomplete`](#localrunincomplete) | A run reported work that has not succeeded, possibly awaiting a retry. |
+| [`AssetYamlError`](#assetyamlerror) | A native AssetWorkflow authoring refusal for the supplied YAML bytes. |
+
+### PlanRefused
+
+```python
+class PlanRefused(ValueError, LocalCommandError)
+```
+
+The native admission table refused this execution request.
+
+`codes` lists the diagnostic codes, and `diagnostics` the native
+diagnostics (`code`, `task`, `path`, `message` and `hint`), in
+table order. The exception message has one line per diagnostic, in the
+form `WHERE: CODE: message (task T); hint`, where `WHERE` is the
+task's location in the author's source or `plan`.
+
+### LocalCommandError
+
+```python
+class LocalCommandError(RuntimeError)
+```
+
+A native command could not provide a usable result.
+
+### LocalRunIncomplete
+
+```python
+class LocalRunIncomplete(LocalCommandError)
+```
+
+A run reported work that has not succeeded, possibly awaiting a retry.
+
+`report` is the decoded run report, the value a successful call would
+have returned, with every task's state. `returncode` is 1, the exit
+status of the matching `rflow` command.
+
+### AssetYamlError
+
+```python
+class AssetYamlError(ValueError)
+```
+
+A native AssetWorkflow authoring refusal for the supplied YAML bytes.
+
+`diagnostic` is the decoded native refusal; its `error` object holds
+the stable `code`, which is also the exception message.
+
+## Earlier implementation: approved runs
 
 | Name | Summary |
 | --- | --- |
@@ -1442,956 +2404,6 @@ Run ready work across several approved runs with one worker cohort.
 `plans` maps each run name to its exact source path (or a
 `(source, yaml)` pair). Returns the report; a run that is not approved
 is refused at claim with no attempt and reported with `refused`.
-
-## Recover
-
-| Name | Summary |
-| --- | --- |
-| [`restore_artifact`](#restore_artifact) | Put back exact bytes of one task's accepted stored value. |
-| [`recovery_status`](#recovery_status) | Read the existing deployment's version-1 namespace, incarnation and active state. |
-| [`recovery_deactivate`](#recovery_deactivate) | Deactivate the expected deployment. |
-| [`recovery_copy`](#recovery_copy) | Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy. |
-| [`recovery_validate`](#recovery_validate) | Validate the expected inactive deployment and its retained references. |
-| [`recovery_activate`](#recovery_activate) | Deliberately activate the expected inactive deployment under a fresh incarnation. |
-
-### restore_artifact
-
-```python
-def restore_artifact(
-    task,
-    file,
-    db=None,
-    *,
-    postgres=False,
-    artifact_root=None,
-    slot=None,
-    object_store=None,
-    run_id=None,
-)
-```
-
-Put back exact bytes of one task's accepted stored value.
-
-Select the existing SQLite db or postgres=True for the database
-configured in RUSTFLOW_POSTGRES_DSN. Pass an exact copy as file and the
-store that held the value: the run's artifact_root, or for an
-execution-engine run its artifact_root or object_store. The native
-engine opens the file without following a link and verifies its digest
-and length before it touches the store. It never changes the accepted
-result or runs a task.
-
-On an execution-engine deployment the copy is the stored object itself
-(the encoded value at `sha256/<aa>/<62 hex>`). Select the run with
-run_id when the deployment holds several, and the output with slot when
-the task has several (default: its return value). A missing object is
-written, an object that no longer verifies is replaced atomically and an
-intact object is left as it is. A value that value retention let go is
-put back too (an inline one needs no store) and its `expired` record
-cleared. Return `{"version": 1, "route": "engine", "run", "task", "slot", "found", "output"}` where `found` is `missing`, `corrupt`,
-`intact` or `expired` and `output` is the slot's recorded
-metadata. A consumer waiting for the bytes runs at the next
-`resume`, which verifies them again.
-
-On an older-route database return a version-1 report with the exact
-task name and its retained local `artifact` reference, or `object`
-containing its retained `artifact` and `codec`; such a route does
-not overwrite a corrupt object. For a stock named producer, pass the
-exact `slot`; the report includes `slot` and `object` for that
-slot. LocalCommandError means no usable report was received, not that
-nothing changed. The SDK never automatically retries.
-
-### recovery_status
-
-```python
-def recovery_status(db=None, *, postgres=False)
-```
-
-Read the existing deployment's version-1 namespace, incarnation and active state.
-
-On an execution-engine deployment each `recovery_*` function runs the
-matching `rflow restore` verb with the same arguments and returns its
-report (`"route": "engine"`). Engine validation verifies every stored
-value; a problem raises LocalCommandError naming it.
-
-### recovery_deactivate
-
-```python
-def recovery_deactivate(expected_incarnation, db=None, *, postgres=False)
-```
-
-Deactivate the expected deployment.
-
-On an execution-engine deployment every later write is refused: a worker
-still running a task stops the body at its next lease renewal or control
-step, completes nothing and exits. A body's effects up to then remain, and
-a process this deployment no longer reaches (an old-route runner, a body
-whose worker is gone) is not stopped. An unusable acknowledgement does not
-establish non-commit. Never retry blindly.
-
-### recovery_copy
-
-```python
-def recovery_copy(
-    db=None,
-    target_db=None,
-    expected_incarnation=None,
-    *,
-    postgres=False,
-    artifact_root=None,
-)
-```
-
-Copy inactive SQLite metadata or stage a supported offline PostgreSQL copy.
-
-SQLite requires a fresh target path; the optional artifact root is for
-validation. For PostgreSQL, point the socket configuration at the
-quarantined copy and pass no database paths. A settled checkpoint copy
-takes no artifact root; a settled stock named JSON copy requires its CAS.
-The PostgreSQL copy stays inactive under a fresh incarnation.
-An unusable acknowledgement does not establish non-commit. Never retry blindly.
-
-### recovery_validate
-
-```python
-def recovery_validate(
-    expected_incarnation,
-    db=None,
-    *,
-    postgres=False,
-    artifact_root=None,
-    object_store=None,
-)
-```
-
-Validate the expected inactive deployment and its retained references.
-
-For a PostgreSQL cut whose objects live in a configured versioned bucket,
-pass `object_store=PATH` (the run's store configuration) instead of
-artifact_root; every exact retained version is read and checked.
-
-### recovery_activate
-
-```python
-def recovery_activate(
-    expected_incarnation,
-    db=None,
-    *,
-    postgres=False,
-    artifact_root=None,
-    object_store=None,
-)
-```
-
-Deliberately activate the expected inactive deployment under a fresh incarnation.
-
-Pass `object_store` as for recovery_validate when the objects live in a
-configured versioned bucket. An unusable acknowledgement does not
-establish non-commit. Never retry blindly.
-
-## Errors
-
-| Name | Summary |
-| --- | --- |
-| [`LocalCommandError`](#localcommanderror) | A native command could not provide a usable result. |
-| [`LocalRunIncomplete`](#localrunincomplete) | A run reported work that has not succeeded, possibly awaiting a retry. |
-| [`PlanRefused`](#planrefused) | The native admission table refused this execution request. |
-| [`AssetYamlError`](#assetyamlerror) | A native AssetWorkflow authoring refusal for the supplied YAML bytes. |
-
-### LocalCommandError
-
-```python
-class LocalCommandError(RuntimeError)
-```
-
-A native command could not provide a usable result.
-
-### LocalRunIncomplete
-
-```python
-class LocalRunIncomplete(LocalCommandError)
-```
-
-A run reported work that has not succeeded, possibly awaiting a retry.
-
-`report` is the decoded run report, the value a successful call would
-have returned, with every task's state. `returncode` is 1, the exit
-status of the matching `rflow` command.
-
-### PlanRefused
-
-```python
-class PlanRefused(ValueError, LocalCommandError)
-```
-
-The native admission table refused this execution request.
-
-`codes` lists the diagnostic codes, and `diagnostics` the native
-diagnostics (`code`, `task`, `path`, `message` and `hint`), in
-table order. The exception message has one line per diagnostic, in the
-form `WHERE: CODE: message (task T); hint`, where `WHERE` is the
-task's location in the author's source or `plan`.
-
-### AssetYamlError
-
-```python
-class AssetYamlError(ValueError)
-```
-
-A native AssetWorkflow authoring refusal for the supplied YAML bytes.
-
-`diagnostic` is the decoded native refusal; its `error` object holds
-the stable `code`, which is also the exception message.
-
-## Other exported names
-
-| Name | Summary |
-| --- | --- |
-| [`AssetData`](#assetdata) | The default of a task parameter that reads an asset (`ASSET.data(...)`): the task's input port. The parameter receives the asset's value or its `Slices` when the task runs. |
-| [`EMPTY`](#empty) | Return it as an asset's value, or as one partition's, from a task that declares assets: the slice is recorded as intentionally empty (`coverage` `empty`), accepted evidence that it has no value, instead of being materialized. A task that reads the asset then receives the slice as absent (`Slices.empty`; `None` for an unpartitioned asset), not missing. |
-| [`UNCHANGED`](#unchanged) | Return it as an unpartitioned asset's value (or a plain output's) from a task whose success changed nothing there, typically a load that found every row already applied: the success is accepted with no value and no new materialization of that output, and the versions its consumer ports read are still confirmed. |
-| [`Batch`](#batch) | One version a consumer port delivers: its partition `key` (`""` for an unpartitioned asset), the `commit` that materialized it, when it was accepted (`accepted_at`, a UTC datetime) and its `value`, decoded when first read. |
-| [`Batches`](#batches) | What a consumer port (`ASSET.unconsumed()`) delivers: the oldest versions of the asset its consumer has not consumed yet, in arrival order, as `Batch` items. `operation_id` is the same on every attempt of the invocation: write it to the destination in the same transaction as the data so a repeated attempt can find it there. |
-| [`Partitions`](#partitions) | A partition domain: what `hourly()`, `daily()`, `weekly()`, `monthly()`, `static()`, `dynamic()` and `multi()` return, for `asset(partitions=...)`. |
-| [`PortMapping`](#portmapping) | How an input port's slices follow from the task's output slices, when inference would not give it: `window(offset=, span=)`, `latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`, `"identity"` or a static relation `{downstream: [upstream, ...]}`. Frozen; `document` is the plan's mapping document. |
-| [`Slices`](#slices) | The slices of a partitioned asset a task parameter reads (`ASSET.data()`): an ordered, read-only mapping of partition key to value, in partition order, each value decoded when first read. |
-| [`Source`](#source) | The source a capturing task polls, as its claim read it. |
-| [`Evaluation`](#evaluation) | What one sensor evaluation decided: the runs it requests and its new cursor. |
-| [`Hold`](#hold) | The held task a recovery evaluator reads: `run`, `task`, `epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the hold; `loss_policy`, `once`, `scopes`, `retries_used` and `cancel_requested` of the task; `attempt` and `worker` (dicts, or `None`) of the lost dispatch; `resolutions` already recorded on the hold, `automatic_actions` already taken on the task, and the held run's own `run_context` (a dict or `None`). `consumption` lists what a consumer task's held dispatch was given, one dict per consumer: `consumer`, `generation`, `sequence`, `operation` (the operation identity the target records), `count` and `versions`. `context` is the whole document. |
-| [`REPEAT_RISK`](#repeat_risk) | The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must carry: running the held task again may overlap its lost attempt and repeat its effects. |
-| [`Recovery`](#recovery) | What a recovery evaluator decided about one hold: one resolution action, or none. Build it with `Recovery.reconcile_completion`, `established_non_start`, `release_exclusion`, `authorise_repeat`, `abandon` or `no_action`. `reason` is one line, the resolution's explanation. `evidence` is text recorded by its digest (the evaluator's own record of what it checked) and is required by `established_non_start` and `release_exclusion`. `authorise_repeat` needs `risk` to be exactly `REPEAT_RISK`. `reconcile_completion` reconciles a consumer task's held dispatch from the target's own record of its operation: the `receipt` the target recorded (and `changed_rows` when known); any other task's held result is something only an operator can supply. |
-| [`RunRequest`](#runrequest) | One run a sensor asks for: a run of flow `flow` keyed `key`. |
-| [`daily`](#daily) | Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at that time of day. |
-| [`decisions`](#decisions) | Guard 9's record of run `run_id` on target `target`: for each ordered or gated task (only `task` when given), `order`, the stream units it occupies with their facts, and `gate_decisions`, the retained decisions (`admitted`, `failed` or `skipped`, each with the gate tree it was decided on), as `rflow inspect --run-id RUN --attempts` reads them. A task that still waits has no decision yet; `stream` shows why it waits. |
-| [`dimensions`](#dimensions) | A mapping onto a `multi` upstream asset, per upstream dimension: `"all"` (every member: a broadcast), a mapping (`"identity"`, `window(...)`, `latest(n)` or a static relation) from the downstream dimension of the same name, or `(DOWNSTREAM_DIMENSION, mapping)`. |
-| [`dynamic`](#dynamic) | A domain whose members are operational state: added and retired with `rflow partitions add|retire` (or by the project that declares it), never by code. `name` names it. |
-| [`hourly`](#hourly) | Hour partitions of `timezone`: each the longest UTC interval in which civil hour and offset are constant. Keys are UTC instants (`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a skipped one none. `offset` (minutes, such as `"30m"`) starts each hour that far past the civil hour. |
-| [`latest`](#latest) | The last `n` upstream members at the run's pin. |
-| [`monthly`](#monthly) | Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to 31, clamped to each month's last day) starts each month on that day. |
-| [`multi`](#multi) | Named dimensions, in declared order, each a domain of another kind: `multi(date=daily(), region=static(["us", "eu"]))`. A key joins the dimension keys with `|` (`2024-01-01|eu`). A static dimension without a name is named after its dimension. |
-| [`partition_keys`](#partition_keys) | The partition keys of the current run, in partition order, for `asset`: an `asset(...)` declaration or its key, or a partition domain (its name, such as `"sources"`, or its declaration). |
-| [`partition_window`](#partition_window) | The `(start, end)` of partition `key` of `asset` (as `partition_keys` takes it) in the current run, as UTC datetimes; `None` for a domain without windows (static, dynamic, multi). |
-| [`pass_unit`](#pass_unit) | Mark unit `position` of stream `name` passed: it satisfies every successor's requirement, whatever its runs did, and keeps its evidence. A unit nobody requested is created. Write scopes, once admissions and holds still apply to the successors. Once per unit: the identical pass replays, any other is refused (`ORDER_UNIT_PASSED`). |
-| [`recovery`](#recovery) | Declare a recovery evaluator: a function that reads one held task and returns a `Recovery` (an action, or `Recovery.no_action`). |
-| [`sensor`](#sensor) | Declare a sensor: a function that looks for new work and returns an `Evaluation` of `RunRequest` objects and a new cursor. |
-| [`set_stream_start`](#set_stream_start) | Set stream `name`'s start boundary to position `at` (a unit key, or a date or UTC instant for an interval stream): the first unit that needs no predecessor. It creates the stream when nothing has yet. Repeating the start in effect replays it; repeating a superseded one is refused (`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed` and the `stream` row. Needs a login that may write. |
-| [`source`](#source) | Declare, as a task parameter's default, the source the task captures from. |
-| [`static`](#static) | A fixed, ordered key list (1 to 4096 keys): a key's order is its position. Changing the list changes the domain. |
-| [`stream`](#stream) | One ordered stream of target `target`'s deployment. |
-| [`streams`](#streams) | The ordered streams of target `target`'s deployment, by name. |
-| [`weekly`](#weekly) | Week partitions of `timezone` starting on `week_start` (`"monday"` to `"sunday"`; there is no default); keys are each week's first date. |
-| [`window`](#window) | Every upstream window that intersects the downstream window, shifted by `offset` downstream periods and widened to `span` of them: `window(offset=-1)` reads the previous period, `window(span=7)` the last seven. |
-
-### AssetData
-
-```python
-class AssetData
-AssetData(key, port)
-```
-
-The default of a task parameter that reads an asset
-(`ASSET.data(...)`): the task's input port. The parameter receives the
-asset's value or its `Slices` when the task runs.
-
-#### AssetData.key
-
-```python
-def key(self) -> str
-```
-
-#### AssetData.port
-
-```python
-def port(self) -> dict
-```
-
-### EMPTY
-
-```python
-EMPTY = _Empty()
-```
-
-Return it as an asset's value, or as one partition's, from a
-task that declares assets: the slice is recorded as intentionally empty
-(`coverage` `empty`), accepted evidence that it has no value, instead of
-being materialized. A task that reads the asset then receives the slice as
-absent (`Slices.empty`; `None` for an unpartitioned asset), not missing.
-
-### UNCHANGED
-
-```python
-UNCHANGED = _Unchanged()
-```
-
-Return it as an unpartitioned asset's value (or a plain output's) from a
-task whose success changed nothing there, typically a load that found
-every row already applied: the success is accepted with no value and no
-new materialization of that output, and the versions its consumer ports
-read are still confirmed.
-
-### Batch
-
-```python
-class Batch
-Batch(value=None, *, key='', commit=None, accepted_at_ms=None)
-```
-
-One version a consumer port delivers: its partition `key` (`""`
-for an unpartitioned asset), the `commit` that materialized it, when
-it was accepted (`accepted_at`, a UTC datetime) and its `value`,
-decoded when first read.
-
-#### Batch.key
-
-```python
-def key(self)
-```
-
-#### Batch.commit
-
-```python
-def commit(self)
-```
-
-#### Batch.accepted_at
-
-```python
-def accepted_at(self)
-```
-
-#### Batch.value
-
-```python
-def value(self)
-```
-
-### Batches
-
-```python
-class Batches(Sequence)
-Batches(values=(), *, consumer=None, operation_id=None, sequence=None)
-```
-
-What a consumer port (`ASSET.unconsumed()`) delivers: the oldest
-versions of the asset its consumer has not consumed yet, in arrival
-order, as `Batch` items. `operation_id` is the same on every
-attempt of the invocation: write it to the destination in the same
-transaction as the data so a repeated attempt can find it there.
-
-A success confirms every batch; `confirm(count)` confirms only the
-first `count` (the rest are pending again), with an optional
-`changed_rows` and `receipt` (the destination's own transaction id,
-at most 512 bytes). A failure confirms none.
-
-Build one by hand to call a task function directly:
-`Batches([rows_1, rows_2])`.
-
-#### Batches.consumer
-
-```python
-def consumer(self)
-```
-
-#### Batches.operation_id
-
-```python
-def operation_id(self)
-```
-
-#### Batches.sequence
-
-```python
-def sequence(self)
-```
-
-#### Batches.values
-
-```python
-def values(self)
-```
-
-Every batch's value, in delivery order.
-
-#### Batches.confirm
-
-```python
-def confirm(self, count=None, *, changed_rows=None, receipt=None)
-```
-
-Confirm the first `count` batches (all by default) when the
-task succeeds.
-
-### Partitions
-
-```python
-class Partitions
-Partitions(name, definition, dimensions=(), derived=False)
-```
-
-A partition domain: what `hourly()`, `daily()`, `weekly()`,
-`monthly()`, `static()`, `dynamic()` and `multi()` return, for
-`asset(partitions=...)`.
-
-`name` is the domain's name; `definition` its key-space definition
-as the plan names it; `domains()` every domain it needs by name (a
-multi domain's dimensions too). Frozen; equal when both are equal.
-
-#### Partitions.name
-
-```python
-def name(self) -> str
-```
-
-#### Partitions.definition
-
-```python
-def definition(self) -> dict
-```
-
-#### Partitions.kind
-
-```python
-def kind(self) -> str
-```
-
-#### Partitions.domains
-
-```python
-def domains(self) -> dict
-```
-
-Every domain this one needs, by name: itself and, for a multi
-domain, its dimensions' domains. Raises `ValueError` when two of
-them share a name with different definitions.
-
-### PortMapping
-
-```python
-class PortMapping
-PortMapping(document)
-```
-
-How an input port's slices follow from the task's output slices,
-when inference would not give it: `window(offset=, span=)`,
-`latest(n)`, `dimensions(...)`, or (as `mapping=`) `"all"`,
-`"identity"` or a static relation `{downstream: [upstream, ...]}`.
-Frozen; `document` is the plan's mapping document.
-
-#### PortMapping.document
-
-```python
-def document(self) -> dict
-```
-
-### Slices
-
-```python
-class Slices(Mapping)
-Slices(values=None, *, missing=(), empty=(), windows=None, asset=None)
-```
-
-The slices of a partitioned asset a task parameter reads
-(`ASSET.data()`): an ordered, read-only mapping of partition key to
-value, in partition order, each value decoded when first read.
-
-Only slices with a value are items. `missing` lists the keys that had
-no record (only under `missing="allow"`); `empty` the keys recorded
-intentionally empty (`EMPTY`), which are absent, not missing.
-`window(key)` is a time partition's `(start, end)` as UTC datetimes
-(`None` for another domain); `within(key)` the slices inside the
-window of the task's own partition `key` (an hourly input of a daily
-task: `hours.within("2024-11-03")`).
-
-Build one by hand to call a task function directly:
-`Slices({"2024-01-01": 3})`.
-
-#### Slices.asset
-
-```python
-def asset(self)
-```
-
-The asset key, or `None` for slices built by hand.
-
-#### Slices.missing
-
-```python
-def missing(self) -> tuple
-```
-
-#### Slices.empty
-
-```python
-def empty(self) -> tuple
-```
-
-#### Slices.window
-
-```python
-def window(self, key)
-```
-
-#### Slices.within
-
-```python
-def within(self, key)
-```
-
-The slices whose window lies inside the window of the task's own
-output partition `key`, as `Slices`.
-
-### Source
-
-```python
-class Source
-Source(name, revision, cursor)
-```
-
-The source a capturing task polls, as its claim read it.
-
-`name` is the source's name, `revision` the number of polls and
-resets accepted so far (0 before the first) and `cursor` the text the
-last one left (`None` before the first). The body returns
-`batch(...)` with what it read or `empty(...)` when nothing was new;
-either may advance the cursor.
-
-#### Source.batch
-
-```python
-def batch(self, value, *, cursor=None, range=None, schema=None, gap=None)
-```
-
-The task's result for a poll that read something: `value` is
-what the task returns (its output, or its assets), `cursor` where
-the next poll starts (unchanged when omitted), `range` a JSON
-dict naming what was read, `schema` the fields read (`{name: type}`) and `gap` a JSON dict naming what the source lost.
-
-#### Source.empty
-
-```python
-def empty(self, *, cursor=None, range=None, schema=None, gap=None)
-```
-
-The task's result for a poll that found nothing new: no output
-is written, the poll is recorded `covered`.
-
-### Evaluation
-
-```python
-class Evaluation
-Evaluation(requests=(), *, cursor=..., more=False, discoveries=None, retirements=None)
-```
-
-What one sensor evaluation decided: the runs it requests and its new
-cursor.
-
-`requests` is a list of `RunRequest` (at most 256). `cursor` is
-any JSON value of at most 3072 bytes (`None` clears it); omitted, the
-cursor the evaluation read is kept. `more=True` evaluates again at
-once instead of after `every`.
-
-`discoveries` adds keys to dynamic partition domains and
-`retirements` retires members, each `{domain: [key, ...]}` (at most
-16 domains and 256 keys per domain). Only a key named in
-`retirements` is retired: one the sensor no longer lists stays a
-member.
-
-The requests, membership changes and cursor are recorded together, or
-not at all: if the cursor changed since the evaluation read it, nothing
-is recorded and the next evaluation reads the new one.
-
-### Hold
-
-```python
-class Hold
-Hold(context)
-```
-
-The held task a recovery evaluator reads: `run`, `task`,
-`epoch`, `reason`, `flow`, `opened_at_ms` and `commit` of the
-hold; `loss_policy`, `once`, `scopes`, `retries_used` and
-`cancel_requested` of the task; `attempt` and `worker` (dicts, or
-`None`) of the lost dispatch; `resolutions` already recorded on the
-hold, `automatic_actions` already taken on the task, and the held
-run's own `run_context` (a dict or `None`). `consumption` lists
-what a consumer task's held dispatch was given, one dict per consumer:
-`consumer`, `generation`, `sequence`, `operation` (the
-operation identity the target records), `count` and `versions`.
-`context` is the whole document.
-
-### REPEAT_RISK
-
-```python
-REPEAT_RISK = 'possible_overlap_and_duplicate_effects'
-```
-
-The exact acknowledgement `Recovery.authorise_repeat(..., risk=...)` must
-carry: running the held task again may overlap its lost attempt and repeat
-its effects.
-
-### Recovery
-
-```python
-class Recovery
-Recovery(action, reason, *, evidence=None, risk=None, receipt=None, changed_rows=None)
-```
-
-What a recovery evaluator decided about one hold: one resolution
-action, or none. Build it with `Recovery.reconcile_completion`,
-`established_non_start`,
-`release_exclusion`, `authorise_repeat`, `abandon` or
-`no_action`. `reason` is one line, the resolution's explanation.
-`evidence` is text recorded by its digest (the evaluator's own record
-of what it checked) and is required by `established_non_start` and
-`release_exclusion`. `authorise_repeat` needs `risk` to be
-exactly `REPEAT_RISK`. `reconcile_completion` reconciles a consumer
-task's held dispatch from the target's own record of its operation: the
-`receipt` the target recorded (and `changed_rows` when known); any
-other task's held result is something only an operator can supply.
-
-#### Recovery.reconcile_completion
-
-```python
-def reconcile_completion(cls, reason, *, receipt, evidence, changed_rows=None)
-```
-
-The target applied the held consumer dispatch's operation and
-recorded it as `receipt`: confirm what it was given.
-
-#### Recovery.established_non_start
-
-```python
-def established_non_start(cls, reason, *, evidence)
-```
-
-The lost dispatch never started its body: run the task again.
-
-#### Recovery.release_exclusion
-
-```python
-def release_exclusion(cls, reason, *, evidence)
-```
-
-Release the held write scopes; the task stays held.
-
-#### Recovery.authorise_repeat
-
-```python
-def authorise_repeat(cls, reason, *, risk, evidence=None)
-```
-
-Dispatch the task once more, accepting `risk` (`REPEAT_RISK`).
-
-#### Recovery.abandon
-
-```python
-def abandon(cls, reason, *, evidence=None)
-```
-
-Cancel the held task; its dependants settle.
-
-#### Recovery.no_action
-
-```python
-def no_action(cls, reason)
-```
-
-Decide nothing: the hold stays for the operator.
-
-### RunRequest
-
-```python
-class RunRequest
-RunRequest(flow, *, key, params=None, partitions=None)
-```
-
-One run a sensor asks for: a run of flow `flow` keyed `key`.
-
-`key` names the work (a file name, an object version): the same key
-is requested once, so a sensor that sees the same file twice makes one
-run, and the same key with other `params` is refused as a conflict.
-`params` is a JSON object the run reads as `run_context().params`.
-A key is 1 to 64 letters, digits, `_`, `.`, `:` or `-`; keys
-`eval-N` are the sensor's own.
-
-`partitions` selects the run's partitions, by domain:
-`{"customers": ["acme"]}`, `{"daily": {"range": ["2024-03-01", "2024-03-07"]}}` or `{"customers": "all"}`. A key the same
-evaluation discovers is a member when the run starts.
-
-### daily
-
-```python
-def daily(
-    timezone: str = 'UTC',
-    *,
-    offset: str | None = None,
-    name: str | None = None,
-) -> Partitions
-```
-
-Civil-day partitions of `timezone` (23, 24 or 25 hours); keys are
-dates (`2024-11-03`). `offset` (such as `"6h"`) starts each day at
-that time of day.
-
-### decisions
-
-```python
-def decisions(run_id, target, *, task=None, project=None)
-```
-
-Guard 9's record of run `run_id` on target `target`: for each
-ordered or gated task (only `task` when given), `order`, the stream
-units it occupies with their facts, and `gate_decisions`, the retained
-decisions (`admitted`, `failed` or `skipped`, each with the gate
-tree it was decided on), as `rflow inspect --run-id RUN --attempts`
-reads them. A task that still waits has no decision yet; `stream`
-shows why it waits.
-
-### dimensions
-
-```python
-def dimensions(**dimensions) -> PortMapping
-```
-
-A mapping onto a `multi` upstream asset, per upstream dimension:
-`"all"` (every member: a broadcast), a mapping (`"identity"`,
-`window(...)`, `latest(n)` or a static relation) from the downstream
-dimension of the same name, or `(DOWNSTREAM_DIMENSION, mapping)`.
-
-### dynamic
-
-```python
-def dynamic(name: str) -> Partitions
-```
-
-A domain whose members are operational state: added and retired with
-`rflow partitions add|retire` (or by the project that declares it),
-never by code. `name` names it.
-
-### hourly
-
-```python
-def hourly(
-    timezone: str = 'UTC',
-    *,
-    offset: str | None = None,
-    name: str | None = None,
-) -> Partitions
-```
-
-Hour partitions of `timezone`: each the longest UTC interval in which
-civil hour and offset are constant. Keys are UTC instants
-(`2024-11-03T05:00Z`), so a repeated civil hour gives two keys and a
-skipped one none. `offset` (minutes, such as `"30m"`) starts each hour
-that far past the civil hour.
-
-### latest
-
-```python
-def latest(n: int) -> PortMapping
-```
-
-The last `n` upstream members at the run's pin.
-
-### monthly
-
-```python
-def monthly(
-    timezone: str = 'UTC',
-    *,
-    day: int | None = None,
-    offset: str | None = None,
-    name: str | None = None,
-) -> Partitions
-```
-
-Month partitions of `timezone`; keys are `YYYY-MM`. `day` (1 to
-31, clamped to each month's last day) starts each month on that day.
-
-### multi
-
-```python
-def multi(*, name: str | None = None, **dimensions: Partitions) -> Partitions
-```
-
-Named dimensions, in declared order, each a domain of another kind:
-`multi(date=daily(), region=static(["us", "eu"]))`. A key joins the
-dimension keys with `|` (`2024-01-01|eu`). A static dimension
-without a name is named after its dimension.
-
-### partition_keys
-
-```python
-def partition_keys(asset) -> tuple
-```
-
-The partition keys of the current run, in partition order, for
-`asset`: an `asset(...)` declaration or its key, or a partition
-domain (its name, such as `"sources"`, or its declaration).
-
-In a task that records the partitioned asset, these are the partitions
-the attempt produces. In any task of a run that selects partitions,
-they are the run's selection: the domain's selected keys at the
-membership pinned when the run was submitted (`--partitions all`
-resolved then), and an asset's are those keys within its extent, the
-keys a task that records it produces. Nothing is declared for it. A
-domain the run did not select raises `LookupError`.
-
-### partition_window
-
-```python
-def partition_window(asset, key)
-```
-
-The `(start, end)` of partition `key` of `asset` (as
-`partition_keys` takes it) in the current run, as UTC datetimes;
-`None` for a domain without windows (static, dynamic, multi).
-
-### pass_unit
-
-```python
-def pass_unit(name, position, *, actor, reason, target, project=None)
-```
-
-Mark unit `position` of stream `name` passed: it satisfies every
-successor's requirement, whatever its runs did, and keeps its evidence.
-A unit nobody requested is created. Write scopes, once admissions and
-holds still apply to the successors. Once per unit: the identical pass
-replays, any other is refused (`ORDER_UNIT_PASSED`).
-
-### recovery
-
-```python
-def recovery(function=None, *, flow=None, task=None, reason=None)
-```
-
-Declare a recovery evaluator: a function that reads one held task and
-returns a `Recovery` (an action, or `Recovery.no_action`).
-
-`flow` names the flow whose holds it evaluates; `task` narrows it to
-one task and `reason` to hold reasons (`"prior_dispatch_unresolved"`,
-`"cancelled_after_admission"`, `"accepted_failure"` or a list of
-them). All are literals. The function takes the hold as its one
-argument (a `Hold`) and runs on a worker of the deployment once per
-matching hold. It is registered as flow `FILE_FLOW.FUNCTION` and
-recovery evaluator of the same name when the project is applied; the
-project file must grant it actions in `recovery.settings.NAME.allow`.
-Its action is recorded as actor `evaluator:NAME` and refused by the
-same rules an operator's `rflow recovery resolve` is. Calling the
-function still runs the plain body.
-
-Guide: [Start an external job and wait for it](../guides/run/external-jobs.md).
-
-### sensor
-
-```python
-def sensor(function=None, *, every=None)
-```
-
-Declare a sensor: a function that looks for new work and returns an
-`Evaluation` of `RunRequest` objects and a new cursor.
-
-The function takes the sensor's cursor (`None` at first) as its one
-argument, or none, and runs on a worker of the deployment about every
-`every` (a literal duration of at least a minute, such as `"1m"`,
-`"5m"` or `"1h"`; default `"1m"`). It is registered as flow `FILE_FLOW.FUNCTION` and sensor of
-the same name when the project is applied, with no project-file entry
-(`sensors.settings.NAME` may override `every` or set `paused`).
-A lost attempt is evaluated again: a sensor body only reads and
-returns, the engine records what it returned. Returning `None` is an
-empty evaluation that keeps the cursor. Calling the function still
-runs the plain body.
-
-### set_stream_start
-
-```python
-def set_stream_start(name, at, *, actor, reason, target, project=None)
-```
-
-Set stream `name`'s start boundary to position `at` (a unit key, or
-a date or UTC instant for an interval stream): the first unit that needs no
-predecessor. It creates the stream when nothing has yet. Repeating the
-start in effect replays it; repeating a superseded one is refused
-(`ORDER_MARK_SUPERSEDED`). Return the recorded `mark`, `replayed`
-and the `stream` row. Needs a login that may write.
-
-### source
-
-```python
-def source(name=None)
-```
-
-Declare, as a task parameter's default, the source the task captures from.
-
-`def extract(src=source("orders")): ...` makes `extract` a capturing
-task: its parameter receives a `Source` with the cursor of the source's
-last accepted poll, and its body returns `src.batch(value, ...)` or
-`src.empty(...)`. Without a name the source is `FLOW.TASK` of the
-run's registered flow. One poll of a source runs at a time: a second
-waits for the first to complete and then reads its cursor. YAML:
-`inputs: {src: {source: orders}}`.
-
-### static
-
-```python
-def static(keys: Sequence[str], *, name: str | None = None) -> Partitions
-```
-
-A fixed, ordered key list (1 to 4096 keys): a key's order is its
-position. Changing the list changes the domain.
-
-### stream
-
-```python
-def stream(name, target, *, project=None, after=None, to=None, limit=None)
-```
-
-One ordered stream of target `target`'s deployment.
-
-Return its `stream` row, a page of `units` in position order (after
-`after`, through `to`; `limit` up to 256, default 20) with their
-facts, evidence and live `occupants` (each with the order `gate` a
-claim would evaluate and, when it waits, the `next` step), every
-operator `marks` entry, and `next_after` for the next page.
-
-### streams
-
-```python
-def streams(target, *, project=None, waiting=False, after=None, limit=None)
-```
-
-The ordered streams of target `target`'s deployment, by name.
-
-Return `{"version": 1, "deployment": ..., "streams": [...], "next_after": NAME}`. Each stream has its `start` boundary (`None` until an
-operator or the project sets one), its `latest` unit with facts, and
-how many tasks occupy its units and are not finished (`live`) or can
-be claimed now (`ready`). `waiting=True` lists only streams with a
-live occupant; pass `after=next_after` for the next page.
-
-### weekly
-
-```python
-def weekly(
-    timezone: str = 'UTC',
-    *,
-    week_start: str,
-    offset: str | None = None,
-    name: str | None = None,
-) -> Partitions
-```
-
-Week partitions of `timezone` starting on `week_start` (`"monday"`
-to `"sunday"`; there is no default); keys are each week's first date.
-
-### window
-
-```python
-def window(offset: int = 0, span: int = 1) -> PortMapping
-```
-
-Every upstream window that intersects the downstream window, shifted
-by `offset` downstream periods and widened to `span` of them:
-`window(offset=-1)` reads the previous period, `window(span=7)` the
-last seven.
 
 ## Other public definitions
 

@@ -6,13 +6,13 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 
 | Name | Value | Meaning |
 | --- | --- | --- |
-| `artifact_bytes` | 2,048 (2 KiB) | Largest byte artifact of the older route (mapped windows and `--artifact-root` byte results), in bytes. |
+| `artifact_bytes` | 2,048 (2 KiB) | Largest byte artifact of the earlier implementation (mapped windows and `--artifact-root` byte results), in bytes. |
 | `asset_checks` | 16 | Declared asset checks of one task. |
 | `assets_per_task` | 16 | Declared assets of one `rflow run` or `rflow materialize` task. |
 | `codec_source_files` | 4,096 | Source files hashed for one pinned custom-codec package. |
 | `keyed_child_bytes` | 1,048,576 (1 MiB) | Largest keyed-children result of one task, in bytes. |
 | `keyed_children` | 1,024 | Children one keyed-children result may name (its rows). |
-| `materialization_assets` | 4 | Declared assets of one task materialized on the older route (mapped windows). |
+| `materialization_assets` | 4 | Declared assets of one task materialized on the earlier implementation (mapped windows). |
 | `once_scopes` | 8 | Once-only write scopes (`once=`) of one task. |
 | `plan_assets` | 64 | Declared assets of one plan. |
 | `plan_source_bytes` | 8,388,608 (8 MiB) | Bytes of one plan's source file. Every attempt imports the plan's module and runs its top level. |
@@ -21,8 +21,8 @@ RustFlow refuses a plan or request that exceeds one of these bounds. `rflow limi
 | `project_yaml_bytes` | 262,144 (256 KiB) | Bytes of one project YAML file: `rflow_project.yml`, a `config-paths` fragment or the `targets-file`. A larger file is refused with `PROJECT_YAML_TOO_LARGE`. |
 | `recorded_assets` | 16 | Assets one task records (its declared assets). |
 | `request_bytes` | 67,108,864 (64 MiB) | Bytes of one complete plan request: the source plus every task declaration. |
-| `route_task_inputs` | 64 | Data inputs, and distinct predecessor tasks, of one task on an older route: approved PostgreSQL runs and capture links. |
-| `route_tasks` | 64 | Tasks of one plan on the specialized routes that read their whole graph per attempt: named returns, once-only scopes, mapped windows and linked rerun selections. |
+| `route_task_inputs` | 64 | Data inputs, and distinct predecessor tasks, of one task on the earlier implementation: approved PostgreSQL runs and capture links. |
+| `route_tasks` | 64 | Tasks of one plan of the earlier implementation's forms that read their whole graph per attempt: named returns, once-only scopes, mapped windows and linked rerun selections. |
 | `source_bytes` | 65,536 (64 KiB) | Source bytes of the single-source routes: typed configuration, capture workspaces and YAML materialization. |
 | `task_inputs` | 10,000 | Data inputs (parameters bound to another task's output) of one task on the execution engine; each is also one of its `task_predecessors`. |
 | `task_predecessors` | 10,000 | Predecessors of one task on the execution engine: one per data input and one per `after` entry that no input names. More, or more data inputs, is refused with `TASK_PREDECESSORS_LIMIT` by `rflow plan` and by apply and run alike. |
