@@ -76,7 +76,8 @@ it never does; summaries use the quiet repetitions when there are any.
 The first measurement, its breakdown and the recommendation on a warm
 interpreter per slot are recorded with the workspace evidence of W12
 (`r32-attempt-overhead`). In short, on a release wheel: the Python child's
-start (interpreter and `rflow` import) is about 60 to 75 ms of an attempt;
-a claim and a completion are each under 3 ms of work, plus a durable commit
-on SQLite; and `rflow run --target` ends with a one-second idle wait after
-its last completion.
+start (interpreter and `rflow` import) is about 35 ms, roughly 70% of a
+serial attempt and 80% of its CPU; a claim and a completion are each under
+3 ms of work, plus a durable commit on SQLite; the loop takes about 0.02 ms
+from a completion to the dependant's claim; and `rflow run --target` ends
+with a one-second idle wait after its last completion.
