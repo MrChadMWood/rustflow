@@ -1,4 +1,6 @@
 # Author a DAG in YAML
+<!-- generated: status yaml -->
+<!-- end generated: status yaml -->
 
 You can declare the tasks and their dependencies in a YAML file and keep the
 code in plain Python functions with no RustFlow decorators. YAML and Python

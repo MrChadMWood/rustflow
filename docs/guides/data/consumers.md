@@ -1,4 +1,6 @@
 # Load each new version once
+<!-- generated: status consumers -->
+<!-- end generated: status consumers -->
 
 A task that loads an asset into somewhere else, such as a warehouse table,
 needs the versions of the asset it has not loaded yet: every batch that

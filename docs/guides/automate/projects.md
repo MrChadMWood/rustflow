@@ -1,4 +1,6 @@
 # Lay out a project
+<!-- generated: status projects triggers limits -->
+<!-- end generated: status projects triggers limits -->
 
 A project keeps your flows and their configuration in one directory, usually
 one repository. One file at the root, `rflow_project.yml`, says where the

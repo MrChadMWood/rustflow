@@ -1,0 +1,129 @@
+# The environment variables RustFlow reads, as input of the generated page
+# docs/reference/environment.md (`python3 tools/public_docs.py generate`).
+#
+# The code is the inventory: every `RUSTFLOW_*` name in the shipped sources
+# of python/rflow and crates/ must be described here, and every name here
+# must still be read, or `check-generated` fails. Names starting with
+# `RUSTFLOW_TEST_` belong to tests and are not listed.
+#
+# A listed variable has a `section`, a `meaning` and an optional `default`.
+# A variable only a test or fault injection reads has `internal = "reason"`
+# instead and does not appear on the page.
+
+[sections.stores]
+title = "Stores"
+intro = "Commands and SDK calls that take `--postgres` (or `postgres=True`) read the database from these variables."
+
+[sections.deployments]
+title = "Shared deployments"
+
+[sections.limits]
+title = "Limits"
+intro = "The [limits reference](limits.md) lists the bounds these settings work within."
+
+[sections.measurement]
+title = "Measurement"
+
+[sections.earlier]
+title = "Earlier implementation"
+intro = "These are read only by commands of the earlier implementation (the *Earlier implementation* group of the [command-line reference](cli/index.md))."
+
+[variables.RUSTFLOW_POSTGRES_DSN]
+section = "stores"
+meaning = "The PostgreSQL database for `--postgres`: a `postgresql://` URL, over TCP with TLS or a socket directory, or a keyword connection string that names a local Unix socket (`host=/socket/dir dbname=... user=...`). Commands of the earlier implementation accept only the keyword form. Required by `--postgres`."
+
+[variables.RUSTFLOW_POSTGRES_PASSWORD_FILE]
+section = "stores"
+meaning = "A file that holds the password for a `RUSTFLOW_POSTGRES_DSN` URL without one. A trailing line break is ignored. Refused when the URL already holds a password or the file is empty."
+
+[variables.RUSTFLOW_PROFILE_DIR]
+section = "deployments"
+default = "`$XDG_CONFIG_HOME/rustflow/backends`, else `~/.config/rustflow/backends`"
+meaning = "The directory from which `--backend NAME` reads the deployment profile `NAME.json`. `--profile FILE` names a profile file directly instead."
+
+[variables.RUSTFLOW_NODE_NAME]
+section = "earlier"
+default = "the host name"
+meaning = "The node name that workers of the earlier implementation record for themselves. Up to 253 letters, digits, `_`, `-`, `.` and `:`; an invalid value is ignored and the host name is used. Workers on the execution engine record the host name."
+
+[variables.RUSTFLOW_MAX_PLAN_TASKS]
+section = "limits"
+default = "`plan_tasks_default`"
+meaning = "The most tasks one plan may have, from 1 to `plan_tasks_ceiling`. A larger plan is refused with [`PLAN_TOO_LARGE`](diagnostics.md#PLAN_TOO_LARGE), and an invalid value with [`PLAN_LIMIT_INVALID`](diagnostics.md#PLAN_LIMIT_INVALID)."
+
+[variables.RUSTFLOW_STATIC_CHECK_MS]
+section = "limits"
+default = "5000"
+meaning = "The base time, in milliseconds, that the check of a plan's declarations may take before it is stopped, from 1,000 to 86,400,000. Larger sources get more time on top. Raise it on a heavily loaded host."
+
+[variables.RUSTFLOW_ATTEMPT_TRACE]
+section = "measurement"
+meaning = "A file to which the worker and each task process append one JSON line per phase of an attempt, with its wall and CPU time. Used to measure the cost of an attempt ([Performance](../concepts/performance.md)). Unset, nothing is measured."
+
+[variables.RUSTFLOW_DESTINATION_POSTGRES_DSN]
+section = "earlier"
+meaning = "The writing connection of `rflow capture ... --destination-postgres`: a keyword connection string for a local Unix socket."
+
+[variables.RUSTFLOW_DESTINATION_LOOKUP_DSN]
+section = "earlier"
+meaning = "The read-only lookup connection of `rflow capture ... --destination-postgres`: a keyword connection string for a local Unix socket."
+
+[variables.RUSTFLOW_AUTOMATION_STOP]
+internal = "a test hook that pauses an automation pass at a named point"
+
+[variables.RUSTFLOW_CATALOG_CRASH]
+internal = "fault injection for crash tests"
+
+[variables.RUSTFLOW_CONFIG_BATCH_SIZE]
+internal = "a value of a private typed-configuration test probe"
+
+[variables.RUSTFLOW_SECRET_CONFIG_TOKEN]
+internal = "a value of a private typed-configuration test probe"
+
+[variables.RUSTFLOW_EFFECT_COMMAND]
+internal = "test controls of the effect stores"
+
+[variables.RUSTFLOW_EFFECT_FIXTURE]
+internal = "test controls of the effect stores"
+
+[variables.RUSTFLOW_EFFECT_OPERATION]
+internal = "test controls of the effect stores"
+
+[variables.RUSTFLOW_EFFECT_PROFILE]
+internal = "test controls of the effect stores"
+
+[variables.RUSTFLOW_EFFECT_WORKFLOW]
+internal = "test controls of the effect stores"
+
+[variables.RUSTFLOW_HISTORY_CRASH]
+internal = "fault injection for crash tests"
+
+[variables.RUSTFLOW_HISTORY_PAUSE]
+internal = "a test hook that pauses a history read"
+
+[variables.RUSTFLOW_HISTORY_PAUSE_FIFO]
+internal = "a test hook that pauses a history read"
+
+[variables.RUSTFLOW_LINEAGE_CRASH]
+internal = "fault injection for crash tests"
+
+[variables.RUSTFLOW_LINEAGE_IMPORT_CRASH]
+internal = "fault injection for crash tests"
+
+[variables.RUSTFLOW_OBSERVER_CRASH]
+internal = "fault injection for crash tests"
+
+[variables.RUSTFLOW_PUBLICATION_COMMAND]
+internal = "test controls of task publication"
+
+[variables.RUSTFLOW_PUBLICATION_CRASH]
+internal = "fault injection for crash tests"
+
+[variables.RUSTFLOW_SCHEDULED_BATCH_OWNER_UID]
+internal = "read when the engine is compiled, not when it runs"
+
+[variables.RUSTFLOW_SEALED_JSON_STOPPED_FIXTURE]
+internal = "a test fixture"
+
+[variables.RUSTFLOW_SEAL_RECORD]
+internal = "a test hook of expansion discovery"

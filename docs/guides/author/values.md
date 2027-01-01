@@ -1,4 +1,6 @@
 # Pass values and store them
+<!-- generated: status values storage -->
+<!-- end generated: status values storage -->
 
 A task's return value goes to the tasks that take it as an input, and RustFlow
 encodes it once when the task returns, so you serialize nothing yourself. Small

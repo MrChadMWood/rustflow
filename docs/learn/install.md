@@ -15,12 +15,11 @@ minutes.
 
 ## Requirements
 
-- Linux with glibc 2.28 or newer on x86-64 or ARM64 (aarch64). That includes
-  Amazon Linux 2023, RHEL, Rocky and AlmaLinux 8 or newer, Debian 10 or newer
-  and Ubuntu 20.04 or newer, and their container images.
-- A standard, GIL-enabled CPython 3.11, 3.12, 3.13 or 3.14 with `venv` and
-  `pip`. One wheel serves every one of these versions; its metadata declares
-  `Requires-Python: >=3.11,<3.15`.
+- Linux with glibc 2.28 or newer, on x86-64 or ARM64.
+- A standard CPython 3.11, 3.12, 3.13 or 3.14 with `venv` and `pip`.
+
+[Supported platforms](../reference/platforms.md) lists the distributions,
+stores and filesystems that have been verified.
 
 SQLite is built into the wheel. PostgreSQL is optional; to use it, see
 [shared deployments](../guides/deploy/shared-deployment.md).
@@ -210,25 +209,3 @@ such as Docker Desktop on Apple silicon, it writes the ARM64 wheel. Copy
 `SHA256SUMS` and `release-manifest.json`, which names the source commit.
 `packaging/container/README.md` lists the build arguments and the commands
 for Docker without BuildKit.
-
-## Platform support
-
-| Platform | Wheel tag | What is verified |
-| --- | --- | --- |
-| x86-64 Linux, glibc 2.28+ | `py3-none-manylinux_2_28_x86_64` | The test suite: the release gate installs it on CPython 3.11 and 3.14, the full matrix also on 3.12 and 3.13; the tutorial on AlmaLinux 8 (glibc 2.28) with CPython 3.11, 3.13 and 3.14 |
-| ARM64 Linux, glibc 2.28+ | `py3-none-manylinux_2_28_aarch64` | Build and static checks in the test suite (cross-built on x86-64); the tutorial under QEMU user-mode emulation on AlmaLinux 8 (glibc 2.28) with CPython 3.11, 3.13 and 3.14, and on Debian 13 with CPython 3.14 |
-
-The build refuses to package an engine that needs a newer glibc symbol
-version, a library outside glibc, or the other architecture's loader, on
-either build host. The ARM64 wheel has not yet run on ARM64 hardware, and the
-test suite's installed journeys run on x86-64 only. A wheel built on an ARM64
-host gets the same static checks but no test suite run of its own yet.
-musl-based distributions, such as Alpine, are not supported.
-
-The store needs a local Linux filesystem, not a particular one. It has been
-verified on btrfs, ext4, tmpfs and container overlayfs on x86-64, and on tmpfs
-on ARM64 under emulation; xfs and other local filesystems are accepted but not
-yet verified. It
-refuses network filesystems (such as NFS and SMB), FUSE and FAT-family
-filesystems, where SQLite's write-ahead log or the store's file operations are
-not safe.

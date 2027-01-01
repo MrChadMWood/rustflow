@@ -1,4 +1,6 @@
 # Set up a first project target
+<!-- generated: status scheduled-command -->
+<!-- end generated: status scheduled-command -->
 
 A target names the deployment a project runs on: a SQLite file on one host,
 or one schema of a PostgreSQL database that several hosts share. This page

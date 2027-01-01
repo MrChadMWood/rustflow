@@ -1,4 +1,6 @@
 # Keep and remove old runs, values and artifacts
+<!-- generated: status retention -->
+<!-- end generated: status retention -->
 
 A shared deployment keeps every run until its project says otherwise. Set
 `retention.runs` in `rflow_project.yml`, apply it with `rflow project apply`,

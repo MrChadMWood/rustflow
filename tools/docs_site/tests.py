@@ -138,7 +138,14 @@ class SiteFixture(Fixture):
         (self.root / "tests/installed").mkdir(parents=True)
         for journey in (public_docs.ROOT / "tests/installed").glob("*.py"):
             shutil.copyfile(journey, self.root / "tests/installed" / journey.name)
-        for relative in public_docs.runtime_error_sources(public_docs.ROOT):
+        # The states and environment pages check their tables against the code.
+        for relative in (
+            *public_docs.runtime_error_sources(public_docs.ROOT),
+            *public_docs.environment_sources(public_docs.ROOT),
+            public_docs.STATES_SOURCE,
+            public_docs.STATES,
+            public_docs.ENVIRONMENT,
+        ):
             (self.root / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(public_docs.ROOT / relative, self.root / relative)
 
@@ -161,7 +168,15 @@ class Site(SiteFixture):
         self.assertFalse((site / "architecture/initial-release.html").exists())
 
         self.assertFalse((site / "python-api.html").exists())
-        text = (site / "reference/python-sdk.html").read_text()
+        sdk = sorted((site / "reference/sdk").glob("*.html"))
+        self.assertEqual(
+            [page.stem for page in sdk],
+            sorted(["index", *(slug for _, slug, _ in public_docs.SDK_GROUPS)]),
+        )
+        text = "".join(
+            (site / "reference/sdk" / f"{slug}.html").read_text()
+            for _, slug, _ in public_docs.SDK_GROUPS
+        )
         declared = subprocess.run(
             [
                 sys.executable,
@@ -174,10 +189,10 @@ class Site(SiteFixture):
             text=True,
             check=True,
         )
-        headings = re.findall(r"<h3[^>]*>(\w+)", text)
+        headings = re.findall(r"<h2[^>]*>(\w+)", text)
         exported = ast.literal_eval(declared.stdout)
         self.assertEqual(
-            headings[: len(exported)], sorted(exported, key=headings.index)
+            headings, [name for _, _, names in public_docs.SDK_GROUPS for name in names]
         )
         self.assertEqual(set(exported) - set(headings), set())
         self.assertIn("resource", headings)
@@ -280,8 +295,9 @@ class Generated(SiteFixture):
         module.write_bytes(
             module.read_bytes() + b"\nraise RuntimeError('must not execute')\n"
         )
-        text = public_docs.sdk_reference(self.root)
-        self.assertIn("### task\n", text)
+        pages, _ = public_docs.sdk_reference(self.root)
+        text = "".join(pages.values())
+        self.assertIn("## task\n", text)
         self.assertNotIn("must not execute", text)
 
     def test_committed_pages_are_current(self):

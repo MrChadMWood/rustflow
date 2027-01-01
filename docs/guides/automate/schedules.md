@@ -1,4 +1,6 @@
 # Run flows on a schedule
+<!-- generated: status schedules streams -->
+<!-- end generated: status schedules streams -->
 
 A schedule starts a run of one flow at the times it names. You declare it in
 `rflow_project.yml`, apply the project, and the deployment's workers do the

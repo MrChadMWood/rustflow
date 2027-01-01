@@ -1,4 +1,6 @@
 # Run workers on a shared deployment
+<!-- generated: status shared-deployment workers placement run-context sensors recovery-rules -->
+<!-- end generated: status shared-deployment workers placement run-context sensors recovery-rules -->
 
 A shared deployment is one PostgreSQL database that several machines use to
 run the same workflows, each through a `rflow worker` process. You submit runs

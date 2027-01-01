@@ -1,4 +1,6 @@
 # Partition assets
+<!-- generated: status partitions -->
+<!-- end generated: status partitions -->
 
 A partitioned asset is split by the keys of a *partition domain*: one key
 per day, per region, per customer. Declare the domain on the asset, once.

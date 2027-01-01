@@ -317,3 +317,47 @@ def render(declarations, facts, titles):
             reason = f" {feature[key]}" if key else ""
             lines.append(f"- **{feature['name']}.** {feature['summary']}{reason}\n")
     return "".join(lines)
+
+
+def status_note(feature_ids, declarations, facts, page):
+    """The body of a guide's `<!-- generated: status ID ... -->` region.
+
+    Empty while every named feature is plainly Available; otherwise one
+    admonition with a line per feature that is not. ``page`` is the guide's
+    docs-relative path, for the links.
+    """
+    by_id = {feature["id"]: feature for feature in declarations.get("feature", [])}
+    if unknown := [name for name in feature_ids if name not in by_id]:
+        raise ValueError(f"{page}: the status region names no feature {', '.join(unknown)}")
+    if len(set(feature_ids)) != len(feature_ids):
+        raise ValueError(f"{page}: the status region names a feature twice")
+    up = "../" * page.count("/")
+    lines = []
+    for name in feature_ids:
+        feature = by_id[name]
+        state, codes = status(feature, facts)
+        if state == AVAILABLE:
+            continue
+        if state == REFUSED:
+            text = ("available; a plan that combines it with certain other features "
+                    "or options is refused before anything runs: " + ", ".join(
+                        f"[`{code}`]({up}reference/diagnostics.md#{code})" for code in codes)
+                    + ".")
+        elif state == EARLIER:
+            text = ("runs on an earlier implementation with its own commands, and does "
+                    "not combine with a project target.")
+            instead = by_id.get(feature.get("replaced_by"))
+            if instead is not None:
+                target = instead.get("guide")
+                use = (f"[{instead['name']}]({up}{target})" if target
+                       else instead["name"])
+                text += f" Use {use} instead."
+        elif state == PLANNED:
+            text = "not implemented yet."
+        else:
+            text = f"not planned. {feature['not_planned']}"
+        lines.append(f"    **{feature['name']}:** {text}\n")
+    if not lines:
+        return ""
+    return ("\n!!! info \"Status\"\n\n" + "\n".join(lines)
+            + f"\n    [Feature status]({up}{PAGE}) lists every feature.\n\n")

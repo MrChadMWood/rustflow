@@ -98,9 +98,8 @@ These are true today and expected to change:
 - **No supported release.** Interfaces and stored formats can change
   between builds, with no upgrade path. Do not put data you cannot
   recreate behind it.
-- **Linux only**, x86-64 and ARM64, glibc 2.28 or newer, CPython 3.11 to
-  3.14. The ARM64 build has been run under emulation, not yet on ARM64
-  hardware. See [Install](../learn/install.md).
+- **Linux only.** [Supported platforms](../reference/platforms.md) lists
+  the CPUs, Python versions, stores and filesystems.
 - **Build it yourself.** No package is published on PyPI yet, and there
   are no prebuilt downloads. You build the wheel from source.
 - **Some features do not combine yet.** A few features still run on an
@@ -119,7 +118,7 @@ These are true today and expected to change:
 | Reaction to events in under a second | It wakes when something runs the command, or by polling. |
 | Hundreds of integrations out of the box | It has none. |
 | Graphs that are built while they run | Its graph is fixed before the run. |
-| Windows or macOS | Linux only. |
+| Windows or macOS | It runs on Linux only ([platforms](../reference/platforms.md)). |
 | A stable, supported version this quarter | It is an Alpha Preview. |
 | Streaming, record by record | It runs batch tasks. |
 

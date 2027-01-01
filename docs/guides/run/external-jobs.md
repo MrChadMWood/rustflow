@@ -1,4 +1,6 @@
 # Start an external job and wait for it
+<!-- generated: status external-jobs -->
+<!-- end generated: status external-jobs -->
 
 Many tasks start work in another system, such as a warehouse query, a batch
 job or a training run, and then wait for its result. Such a task should not

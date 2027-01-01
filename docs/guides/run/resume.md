@@ -1,4 +1,6 @@
 # Resume a run
+<!-- generated: status resume -->
+<!-- end generated: status resume -->
 
 When a run stops before every task has finished, `rflow resume` continues it in
 the same database and skips every task that already succeeded. Use it after the
