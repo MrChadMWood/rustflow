@@ -3288,8 +3288,7 @@ def _plan_command(options):
             print("warning: " + json.dumps(warning, sort_keys=True))
         if parsed["target"]["incarnation"] is None:
             print(f"target {parsed['target']['name']} has no deployment yet: everything is "
-                  "created; `rflow project apply` creates a SQLite target, and a PostgreSQL "
-                  "one needs `rflow deploy init` first")
+                  "created, and `rflow project apply` creates the deployment first")
         print(f"{parsed['changes']} changes; plan written to {out}")
     return 2 if options.detailed_exitcode and parsed["changes"] else 0
 

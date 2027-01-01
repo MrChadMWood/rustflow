@@ -62,7 +62,7 @@ the flows and resources another project applied instead of refusing them.
 
 | Member | Meaning |
 | --- | --- |
-| `target` | The target's name, the deployment's namespace and the deployment incarnation the plan was computed against: `null` for a target with no deployment yet, whose plan is computed against an empty deployment and creates everything. |
+| `target` | The target's name, the deployment's namespace and the deployment incarnation the plan was computed against: `null` for a SQLite target whose database does not exist yet: its plan is computed against an empty deployment and creates everything. |
 | `base` | The deployment's applied project generation, its routing policy generation and a digest of every applied flow and resource. Apply refuses a plan whose base is not current. |
 | `desired_digest` | A digest of every flow's and resource's values: equal projects have equal digests. |
 | `changes` | How many actions are not `none`. |

@@ -2448,26 +2448,14 @@ fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
     Ok(0)
 }
 
-/// Whether the profile's target has no deployment yet: no file at a SQLite
-/// path, or a PostgreSQL schema that does not exist or holds nothing. Any
-/// other state, an unreachable server included, is for the opening of the
-/// deployment to report.
+/// Whether the profile's target has no deployment yet and `rflow project
+/// apply` can create it: no file at a SQLite path. A PostgreSQL target is
+/// opened as it is, so that a missing schema or deployment is refused with
+/// the way to create it (`rflow deploy init`, or `create-schema`).
 fn no_deployment(profile: &Profile) -> bool {
     match &profile.backend {
         Backend::Sqlite(path) => !path.exists() && path.symlink_metadata().is_err(),
-        Backend::Postgres { endpoint, schema } => {
-            endpoint.connect().ok().is_some_and(|mut client| {
-                matches!(
-                    flow_store_postgres::v2::schema_state(&mut client, schema),
-                    Ok(None)
-                        | Ok(Some(flow_store_postgres::v2::SchemaState {
-                            count: 0,
-                            deployment: false,
-                            ..
-                        }))
-                )
-            })
-        }
+        Backend::Postgres { .. } => false,
     }
 }
 
