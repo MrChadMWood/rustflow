@@ -338,23 +338,12 @@ _SCHEDULED = ('the scheduled-job contract that one repeated plain `rflow run` co
               'one unfinished run or starts the next (the decision that orchestration is '
               'decoupled from scheduling); no r3.2 acceptance case states it yet')
 
-_WIDE_FLOWS = ('flows of 6 to 636 operations under named task caps applied with no barrier '
-               'tasks, 64- and 65-way fan-in, bounded and concurrent workers, a worker '
-               'restricted to one task behind 520 it may not run, and queues of 33, 65 and 90 '
-               'waiting runs that keep progressing; no r3.2 acceptance case states these '
-               'graph widths or queue depths')
-_DEFERRED_JOBS = ('deferred external-job stages under a two-slot limit with no worker alive '
-                  'while the remote system works, one acceptance per key across a SIGKILL, '
-                  'and a lost submission held with exit 4 for every later run until it is '
-                  'reconciled; no r3.2 acceptance case states this combination')
-_CALENDARS = ('Pacific daily schedule ticks across DST changes and leap days, a schedule '
-              'backfill inside the calendar a start extends, an early start that still fires, '
-              'and a sequential key backfill that rflow backfills wait takes to the end; no '
-              'r3.2 acceptance case states these calendars')
-_CONCURRENT_APPLY = ('four simultaneous first rflow run --apply commands on PostgreSQL create '
-                     'one deployment, apply once and run the work once, against a missing '
-                     'schema and an administrator-made one; no r3.2 acceptance case states '
-                     'concurrent first-run deployment creation')
+_CONCURRENT_APPLY = ('simultaneous first rflow run --apply commands on one uninitialised '
+                     'PostgreSQL target (a missing schema with create-schema: true, and an '
+                     'empty schema an administrator made for a login without database '
+                     'CREATE) all exit 0, create one deployment, apply the project once and '
+                     'claim and execute each task of the one run once; no r3.2 acceptance '
+                     'case states concurrent first-run deployment creation')
 _RETRY_ON = ('retry on named exception types: a raised listed type or subclass retries, an '
              'unlisted one fails at once, a lost attempt is still held; no r3.2 acceptance '
              'case states how a raised exception is classified for RetryPolicy')
@@ -378,12 +367,6 @@ UNBOUND_LANES = {
     'installed/postgres-first_target': _FIRST_TARGET,
     'installed/run_target_worker': _RUN_TARGET_WORKER,
     'installed/postgres-run_target_worker': _RUN_TARGET_WORKER,
-    'installed/wide_flow_graphs': _WIDE_FLOWS,
-    'installed/postgres-wide_flow_graphs': _WIDE_FLOWS,
-    'installed/deferred_job_recovery': _DEFERRED_JOBS,
-    'installed/postgres-deferred_job_recovery': _DEFERRED_JOBS,
-    'installed/schedule_calendar_history': _CALENDARS,
-    'installed/postgres-schedule_calendar_history': _CALENDARS,
     'installed/postgres-concurrent_first_apply': _CONCURRENT_APPLY,
     'installed/engine_retry_on': _RETRY_ON,
     'installed/postgres-engine_retry_on': _RETRY_ON,

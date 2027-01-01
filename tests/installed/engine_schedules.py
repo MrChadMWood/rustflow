@@ -71,7 +71,20 @@ adds are left out of the expectations.
    skip`` and ``rflow run --tick`` alike;
 7. every other run a schedule started succeeded, ``rflow schedules show`` lists
    recent requests newest first and its evaluations, and ``ahead``'s next
-   ticks carry the gap.
+   ticks carry the gap;
+8. a daily tick's interval is its civil day: ``days`` (daily 00:00 in
+   Europe/Berlin, ``paused``, so only an operator starts its ticks) and the
+   flow ``civil``, whose task returns ``run_context().interval``. For each
+   clock change of year Y, ``rflow run civil --schedule days --tick T`` of
+   the midnight that ends the change's day gives the body, and ``rflow
+   deploy inspect``'s context, the interval from the midnight before: 23
+   hours in March, 25 in October. ``rflow backfills create civil --schedule
+   days --from --to`` over the three days around each change (the day
+   before, the change and the day after: the fewest that show the short or
+   long day between two ordinary ones) has one member per civil midnight,
+   none missing and none twice; ``rflow backfills wait`` runs it to the end
+   and the three bodies read adjoining intervals of 24, 23 (or 25) and 24
+   hours.
 """
 
 import argparse
@@ -152,6 +165,12 @@ schedules:
     flow: orders
     cron: '0 0 * * *'
     start: '2009-06-01T00:00:00Z'
+  days:
+    flow: civil
+    cron: '0 0 * * *'
+    timezone: Europe/Berlin
+    paused: true
+    start: '{year}-01-01T00:00:00Z'
 """
 FLOW = """\
 from rflow.local import task
@@ -186,6 +205,14 @@ def tally():
     return {key: 1 for key in partition_keys(grid)}
 """
 GRID_RULE = "{hourly: previous, region: all}"
+CIVIL = """\
+from rflow.local import run_context, task
+
+
+@task
+def boundary():
+    return dict(run_context().interval)
+"""
 
 
 def hour_key(at_s):
@@ -233,6 +260,7 @@ class Case:
         (self.project / "flows" / "orders.py").write_text(FLOW)
         (self.project / "flows" / "hours.py").write_text(HOURS)
         (self.project / "flows" / "grid.py").write_text(GRID)
+        (self.project / "flows" / "civil.py").write_text(CIVIL)
         if postgres:
             journey.sql("postgres", f"CREATE DATABASE {DATABASE}")
             url = f"postgresql://postgres@{quote(str(journey.socket), safe='')}/{DATABASE}"
@@ -589,6 +617,57 @@ def finished(case, runs):
             f"skipped ahead: {shown['skipped_ahead']}")
 
 
+def civil_days(case):
+    # 8. A daily tick's interval is its civil day, across both clock changes.
+    for month, label, hours in ((3, "spring", 23), (10, "autumn", 25)):
+        change = date(case.year, month, last_sunday(case.year, month))
+
+        def midnight(day):
+            """00:00 in Europe/Berlin on ``day``, in UTC seconds. The clock
+            changes after midnight, so the change's own midnight still has
+            the offset of the day before."""
+            summer = day > change if month == 3 else day <= change
+            return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+                       .timestamp()) - (7200 if summer else 3600)
+
+        marks = [midnight(change + timedelta(days=n)) for n in (-1, 0, 1, 2)]
+        intervals = [{"start": rfc3339(start), "end": rfc3339(end)}
+                     for start, end in zip(marks, marks[1:])]
+        require([(end - start) // HOUR for start, end in zip(marks, marks[1:])]
+                == [24, hours, 24], f"{label}: the expected civil days are wrong: {marks}")
+        # An operator's tick of the midnight that ends the change's day.
+        run = f"days-{label}"
+        case.command(f"{label} tick", "run", "--target", "shared", "civil", "--schedule",
+                     "days", "--tick", intervals[1]["end"], "--run-id", run)
+        state = case.run_state(run)
+        require(state["state"] == "succeeded"
+                and state["tasks"]["boundary"]["value"] == intervals[1]
+                and state["context"]["interval"] == intervals[1]
+                and state["context"]["scheduled_at"] == intervals[1]["end"],
+                f"{run}: {state}")
+        # A backfill of the three days around the change: one member per
+        # civil midnight.
+        name = f"fill-{label}"
+        case.command(f"create {name}", "backfills", "create", "civil", "--schedule", "days",
+                     "--from", (change - timedelta(days=1)).isoformat(),
+                     "--to", (change + timedelta(days=2)).isoformat(),
+                     "--reprocess", "all", "--name", name, "--target", "shared")
+        case.command(f"wait {name}", "backfills", "wait", name, "--target", "shared")
+        shown = json.loads(case.command(f"show {name}", "backfills", "show", name, "--limit",
+                                        "100", "--target", "shared"))
+        members = {r["key"]: r["run"] for r in shown["requests"]}
+        require(shown["backfill"]["state"] == "completed"
+                and shown["coverage"]["succeeded"] == 3
+                and sorted(members) == [key(at) for at in marks[1:]],
+                f"{name}: {shown['backfill']} {shown['coverage']} {sorted(members)}")
+        for at, interval in zip(marks[1:], intervals):
+            state = case.run_state(members[key(at)])
+            require(state["state"] == "succeeded"
+                    and state["tasks"]["boundary"]["value"] == interval
+                    and state["context"]["interval"] == interval,
+                    f"{name} member {key(at)}: {state}")
+
+
 def run(journey, postgres):
     case = Case(journey, postgres)
     project(case)
@@ -598,6 +677,7 @@ def run(journey, postgres):
     runs += modes(case)
     runs += history(case)
     finished(case, runs)
+    civil_days(case)
 
 
 def main():

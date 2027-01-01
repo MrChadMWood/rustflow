@@ -663,8 +663,10 @@ _JOURNEY_GROUPS = (
             journey("run_concurrency"),
             postgres("run_concurrency"),
             # A backlog of runs waiting for their flow's active-run limit
-            # (34 runs, a two-slot named limit) drains run by run, and a
-            # worker allowed one task claims it behind 520 it may not run.
+            # (34 runs, a two-slot named limit) drains run by run and takes
+            # a submission meanwhile, a worker allowed one task claims it
+            # behind 520 it may not run, and two concurrent workers then
+            # claim each of those 520 once.
             journey("queued_runs_progress"),
             postgres("queued_runs_progress"),
             # Project plan and apply on a SQLite and a socket-only PostgreSQL
