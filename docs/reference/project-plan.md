@@ -14,8 +14,8 @@ rflow project plan [--target T] [--project DIR] --out FILE [--json] [--detailed-
 rflow project apply FILE [--target T | --backend NAME | --profile FILE] [--project DIR]
                         [--actor NAME] [--source-ref REF] [--json]
 rflow project status [--target T | --backend NAME | --profile FILE] [--project DIR] [--json]
-rflow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE)
-rflow policy publish POLICY.json (--backend NAME | --profile FILE) [--override-project]
+rflow deploy submit --flow NAME --run-id RUN (--backend NAME | --profile FILE | --target T)
+rflow policy publish POLICY.json (--backend NAME | --profile FILE | --target T) [--override-project]
 ```
 
 `plan` exits 0 and `apply` exits 0 on success; a refusal exits 2. With

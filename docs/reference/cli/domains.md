@@ -6,9 +6,10 @@ List, assign or release placement-domain owners.
 
 ```text
 usage:
-  rflow domains list (--backend NAME | --profile FILE)
-  rflow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
-  rflow domains release NAME (--backend NAME | --profile FILE)
+  rflow domains list (--backend NAME | --profile FILE | --target T)
+  rflow domains assign NAME --owner INCARNATION
+                      (--backend NAME | --profile FILE | --target T)
+  rflow domains release NAME (--backend NAME | --profile FILE | --target T)
 
 List, assign or release placement-domain owners.
 

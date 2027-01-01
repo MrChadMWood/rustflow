@@ -6,7 +6,8 @@ Explain which workers may run a task of a shared run.
 
 ```text
 usage:
-  rflow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
+  rflow tasks explain --run-id RUN --task TASK
+                     (--backend NAME | --profile FILE | --target T)
                      [--after INCARNATION] [--limit N]
 
 Explain which workers may run a task of a shared run.

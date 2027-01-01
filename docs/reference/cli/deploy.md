@@ -63,7 +63,7 @@ the domain's owner. A route may also `prefer` some of its eligible workers:
 A ready task then waits up to fallback_after_ms (database clock) for a
 preferred worker before any other eligible worker may claim it.
 Holds of a shared deployment are resolved with `rflow recovery list|inspect|
-resolve (--backend NAME | --profile FILE)`.
+resolve (--backend NAME | --profile FILE | --target T)`.
 --backend NAME reads $RUSTFLOW_PROFILE_DIR/NAME.json (default
 $XDG_CONFIG_HOME/rustflow/backends, else ~/.config/rustflow/backends).
 --profile FILE reads that file. A profile is JSON, version 1; keep it and

@@ -6,9 +6,9 @@ Publish or show a shared deployment's worker policy.
 
 ```text
 usage:
-  rflow policy publish POLICY.json (--backend NAME | --profile FILE)
+  rflow policy publish POLICY.json (--backend NAME | --profile FILE | --target T)
                       [--expect-generation N] [--override-project]
-  rflow policy show (--backend NAME | --profile FILE)
+  rflow policy show (--backend NAME | --profile FILE | --target T)
 
 Publish or show a shared deployment's worker policy.
 

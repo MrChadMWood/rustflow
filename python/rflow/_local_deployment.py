@@ -62,29 +62,33 @@ _USAGE = """usage:
            [--partition [DOMAIN=]KEY]... [--partitions [DOMAIN=]FIRST..LAST|all]
            [--asset KEY]... [--dry-run] [--schedule S --tick INSTANT] [--project DIR] [--apply]
            [worker options]
-  rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
-                    [--limit N]
-  rflow workers drain INCARNATION (--backend NAME | --profile FILE)
-  rflow workers inspect INCARNATION (--backend NAME | --profile FILE)
+  rflow workers list (--backend NAME | --profile FILE | --target T)
+                    [--after INCARNATION] [--limit N]
+  rflow workers drain INCARNATION (--backend NAME | --profile FILE | --target T)
+  rflow workers inspect INCARNATION (--backend NAME | --profile FILE | --target T)
                        [--run-id RUN] [--after TASK] [--limit N]
-  rflow tasks explain --run-id RUN --task TASK (--backend NAME | --profile FILE)
+  rflow tasks explain --run-id RUN --task TASK
+                     (--backend NAME | --profile FILE | --target T)
                      [--after INCARNATION] [--limit N]
-  rflow policy publish POLICY.json (--backend NAME | --profile FILE)
+  rflow policy publish POLICY.json (--backend NAME | --profile FILE | --target T)
                       [--expect-generation N] [--override-project]
-  rflow policy show (--backend NAME | --profile FILE)
-  rflow domains list (--backend NAME | --profile FILE)
-  rflow domains assign NAME --owner INCARNATION (--backend NAME | --profile FILE)
-  rflow domains release NAME (--backend NAME | --profile FILE)
+  rflow policy show (--backend NAME | --profile FILE | --target T)
+  rflow domains list (--backend NAME | --profile FILE | --target T)
+  rflow domains assign NAME --owner INCARNATION
+                      (--backend NAME | --profile FILE | --target T)
+  rflow domains release NAME (--backend NAME | --profile FILE | --target T)
   rflow maintenance status (--backend NAME | --profile FILE | --target T) [--json]
   rflow maintenance run (--backend NAME | --profile FILE | --target T)
                        [--job KIND]... [--dry-run] [--json]
                        [--artifact-root DIR | --object-store CONFIG]
-  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
-                         [--after RUN_ID] [--limit N]
-  rflow retention explain-automation NAME (--backend NAME | --profile FILE)
+  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE | --target T)
+                         [--json] [--after RUN_ID] [--limit N]
+  rflow retention explain-automation NAME
+                         (--backend NAME | --profile FILE | --target T)
                          [--after KEY] [--limit N]
-  rflow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
-  rflow retention unpin RUN_ID (--backend NAME | --profile FILE)
+  rflow retention pin RUN_ID [--reason TEXT]
+                         (--backend NAME | --profile FILE | --target T)
+  rflow retention unpin RUN_ID (--backend NAME | --profile FILE | --target T)
   rflow schedules list (--backend NAME | --profile FILE | --target T)
                       [--after NAME] [--limit N]
   rflow schedules show NAME (--backend NAME | --profile FILE | --target T)
@@ -602,7 +606,7 @@ preferred worker before any other eligible worker may claim it.
 """),
     (("deploy", "worker"), """\
 Holds of a shared deployment are resolved with `rflow recovery list|inspect|
-resolve (--backend NAME | --profile FILE)`.
+resolve (--backend NAME | --profile FILE | --target T)`.
 """),
 )
 

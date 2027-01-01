@@ -6,10 +6,10 @@ List, drain or inspect shared-deployment workers.
 
 ```text
 usage:
-  rflow workers list (--backend NAME | --profile FILE) [--after INCARNATION]
-                    [--limit N]
-  rflow workers drain INCARNATION (--backend NAME | --profile FILE)
-  rflow workers inspect INCARNATION (--backend NAME | --profile FILE)
+  rflow workers list (--backend NAME | --profile FILE | --target T)
+                    [--after INCARNATION] [--limit N]
+  rflow workers drain INCARNATION (--backend NAME | --profile FILE | --target T)
+  rflow workers inspect INCARNATION (--backend NAME | --profile FILE | --target T)
                        [--run-id RUN] [--after TASK] [--limit N]
 
 List, drain or inspect shared-deployment workers.

@@ -153,7 +153,10 @@ class Arguments(unittest.TestCase):
                 (["sensors", "evaluate"], "rflow sensors evaluate NAME", "rflow deploy init"),
                 (["deploy", "inspect"], "(--backend NAME | --profile FILE | --target T)",
                  "rflow deploy submit"),
-                (["backfills", "create"], "rflow backfills create", "rflow sensors")):
+                (["backfills", "create"], "rflow backfills create", "rflow sensors"),
+                (["workers", "drain"],
+                 "rflow workers drain INCARNATION (--backend NAME | --profile FILE | --target T)",
+                 "rflow workers list")):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(_local_deployment.main([*words, "--help"]), 0)

@@ -6,12 +6,14 @@ Explain, pin or unpin the retention of a shared deployment's runs.
 
 ```text
 usage:
-  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE) [--json]
-                         [--after RUN_ID] [--limit N]
-  rflow retention explain-automation NAME (--backend NAME | --profile FILE)
+  rflow retention explain [RUN_ID] (--backend NAME | --profile FILE | --target T)
+                         [--json] [--after RUN_ID] [--limit N]
+  rflow retention explain-automation NAME
+                         (--backend NAME | --profile FILE | --target T)
                          [--after KEY] [--limit N]
-  rflow retention pin RUN_ID [--reason TEXT] (--backend NAME | --profile FILE)
-  rflow retention unpin RUN_ID (--backend NAME | --profile FILE)
+  rflow retention pin RUN_ID [--reason TEXT]
+                         (--backend NAME | --profile FILE | --target T)
+  rflow retention unpin RUN_ID (--backend NAME | --profile FILE | --target T)
 
 Explain, pin or unpin the retention of a shared deployment's runs.
 
