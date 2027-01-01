@@ -62,7 +62,7 @@ the flows and resources another project applied instead of refusing them.
 
 | Member | Meaning |
 | --- | --- |
-| `target` | The target's name, the deployment's namespace and the deployment incarnation the plan was computed against. |
+| `target` | The target's name, the deployment's namespace and the deployment incarnation the plan was computed against: `null` for a target with no deployment yet, whose plan is computed against an empty deployment and creates everything. |
 | `base` | The deployment's applied project generation, its routing policy generation and a digest of every applied flow and resource. Apply refuses a plan whose base is not current. |
 | `desired_digest` | A digest of every flow's and resource's values: equal projects have equal digests. |
 | `changes` | How many actions are not `none`. |
@@ -169,8 +169,10 @@ manages the routing policy, `rflow policy publish` is refused with
 2. answers `replayed: true` and writes nothing if this plan was applied;
 3. refuses a plan whose `target.incarnation` or `base` is not the
    deployment's current state with `PROJECT_PLAN_STALE` and writes nothing.
-   Any other apply and any `rflow policy publish` after the plan make it
-   stale;
+   A plan with a `null` incarnation applies only to a deployment that no
+   project or policy has written yet; for a SQLite target that does not
+   exist, apply creates it first (`created: true` in the reply). Any other
+   apply and any `rflow policy publish` after the plan make it stale;
 4. writes every flow and resource whose action is not `none`, a new routing
    policy generation if the policy changed, and one project revision with
    the next generation, the plan without its bodies, `--actor`,

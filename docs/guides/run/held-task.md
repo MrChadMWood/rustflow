@@ -16,7 +16,9 @@ nothing proves what the attempt did:
 A held task's code may still be running, or may have finished. When the
 runner is killed, the task's own process can keep running and finish its
 work; the task stays held all the same, because RustFlow never accepted a
-result.
+result. Killing only the `rflow run` or `rflow resume` command stops its
+runner too: the runner stops the task processes it started and exits, so
+the run does not go on without the command.
 
 Two similar cases are failures, not holds, because the runner saw them
 happen. If the task's own process exits without returning a result, for

@@ -153,9 +153,10 @@ A run that the execution engine does not run yet (for example one with
 once-only tasks, body repair,
 partition mappings, assets or resources) uses an older form of the command:
 name the original database with `--from-db`, the tasks with `--task`, and a
-new database with `--db`, and continue it with `rflow resume-linked`. The
-[`rflow rerun` reference](../../reference/cli/rerun.md) lists every option, and
-`rflow.local.rerun` is the Python form; pass it the same `artifact_root`,
+new database with `--db`, and continue it with `rflow resume-linked`.
+`rflow rerun --help` and the [`rflow rerun` reference](../../reference/cli/rerun.md)
+describe the `--parent` form; `rflow.local.rerun` is the Python form of the
+older one; pass it the same `artifact_root`,
 `object_store` and `trust_codecs` as the command line.
 
 A task is reused only when every output of its parent result is intact. A

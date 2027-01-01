@@ -1841,39 +1841,12 @@ fn worker_json(row: &WorkerRow, capability: Option<&str>) -> Value {
 
 fn init(profile: Profile) -> Result<u8> {
     let deployment = match &profile.backend {
-        Backend::Sqlite(path) => {
-            if path.exists() {
-                return Err(refused(
-                    "DEPLOY_EXISTS",
-                    "a file is already at the profile's path; nothing was written",
-                ));
-            }
-            // The deployment's directory is created (private) when missing.
-            if let Some(directory) = path.parent().filter(|dir| !dir.exists()) {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(directory)
-                    .map_err(|error| {
-                        refused(
-                            "DEPLOY_STORE",
-                            format!(
-                                "cannot create the directory {}: {error}",
-                                directory.display()
-                            ),
-                        )
-                    })?;
-            }
-            Created {
-                deployment: flow_store::v2::SqliteStore::initialize(path, &profile.namespace)
-                    .map_err(store_error)
-                    .and_then(|store| Engine::open(store).map_err(engine_error))?
-                    .deployment()
-                    .clone(),
-                adopted: false,
-            }
-        }
+        Backend::Sqlite(path) => Created {
+            deployment: create_sqlite(path, &profile.namespace)?
+                .deployment()
+                .clone(),
+            adopted: false,
+        },
         Backend::Postgres { endpoint, schema } => {
             let client = endpoint
                 .connect()
@@ -1883,6 +1856,36 @@ fn init(profile: Profile) -> Result<u8> {
         }
     };
     created(&profile, &deployment)
+}
+
+/// Create a SQLite deployment at `path`, where no file is, and its directory
+/// (private) when that is missing.
+fn create_sqlite(path: &Path, namespace: &str) -> Result<Engine<flow_store::v2::SqliteStore>> {
+    if path.exists() {
+        return Err(refused(
+            "DEPLOY_EXISTS",
+            "a file is already at the profile's path; nothing was written",
+        ));
+    }
+    if let Some(directory) = path.parent().filter(|dir| !dir.exists()) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+            .map_err(|error| {
+                refused(
+                    "DEPLOY_STORE",
+                    format!(
+                        "cannot create the directory {}: {error}",
+                        directory.display()
+                    ),
+                )
+            })?;
+    }
+    flow_store::v2::SqliteStore::initialize(path, namespace)
+        .map_err(store_error)
+        .and_then(|store| Engine::open(store).map_err(engine_error))
 }
 
 /// Create the deployment in the new schema `schema`, or in an existing one
@@ -2431,9 +2434,13 @@ fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
         lower_submission(sdk.to_vec(), postgres, None).map(|lowered| lowered.plan)
     })?;
     desired.warnings.extend(grants::plan_warnings(&profile)?);
-    let plan = with_profile!(profile, |engine| engine
-        .plan_project(&desired)
-        .map_err(project_error))?;
+    let plan = if no_deployment(&profile) {
+        plan_for_new_target(&profile.namespace, &desired)?
+    } else {
+        with_profile!(profile, |engine| engine
+            .plan_project(&desired)
+            .map_err(project_error))?
+    };
     let mut out = std::io::stdout().lock();
     out.write_all(&plan.document)
         .and_then(|()| out.flush())
@@ -2441,7 +2448,72 @@ fn project_plan(profile: Profile, stdin: impl Read) -> Result<u8> {
     Ok(0)
 }
 
-/// `rflow project apply`: the plan document on stdin.
+/// Whether the profile's target has no deployment yet: no file at a SQLite
+/// path, or a PostgreSQL schema that does not exist or holds nothing. Any
+/// other state, an unreachable server included, is for the opening of the
+/// deployment to report.
+fn no_deployment(profile: &Profile) -> bool {
+    match &profile.backend {
+        Backend::Sqlite(path) => !path.exists() && path.symlink_metadata().is_err(),
+        Backend::Postgres { endpoint, schema } => {
+            endpoint.connect().ok().is_some_and(|mut client| {
+                matches!(
+                    flow_store_postgres::v2::schema_state(&mut client, schema),
+                    Ok(None)
+                        | Ok(Some(flow_store_postgres::v2::SchemaState {
+                            count: 0,
+                            deployment: false,
+                            ..
+                        }))
+                )
+            })
+        }
+    }
+}
+
+/// The plan of `desired` for a target with no deployment: computed on a new
+/// SQLite deployment of `namespace` in a private scratch directory, removed
+/// afterwards, so that every flow and resource is `create`
+/// ([`Engine::plan_project_for_new_deployment`]).
+fn plan_for_new_target(
+    namespace: &str,
+    desired: &flow_engine::project::Desired,
+) -> Result<flow_engine::project::ProjectPlan> {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let directory =
+        std::env::temp_dir().join(format!("rflow-plan-{}-{nonce:x}", std::process::id()));
+    let scratch_error = |error: std::io::Error| {
+        refused(
+            "DEPLOY_STORE",
+            format!("cannot create a scratch directory to plan a new target: {error}"),
+        )
+    };
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(scratch_error)?;
+    }
+    let scratch = Scratch(directory);
+    let mut engine = create_sqlite(&scratch.0.join("deployment.db"), namespace)?;
+    engine
+        .plan_project_for_new_deployment(desired)
+        .map_err(project_error)
+}
+
+/// `rflow project apply`: the plan document on stdin. A plan computed for a
+/// target with no deployment (its `target.incarnation` is null) creates a
+/// SQLite target that still does not exist, as `rflow run --apply` does,
+/// and applies to it.
 fn project_apply(
     profile: Profile,
     actor: Option<String>,
@@ -2453,12 +2525,23 @@ fn project_apply(
         .take(MAX_DESIRED_BYTES * 2 + 1)
         .read_to_end(&mut raw)
         .map_err(|_| Error::Contract)?;
+    let for_new_target = serde_json::from_slice::<Value>(&raw)
+        .is_ok_and(|plan| plan["target"]["incarnation"].is_null());
+    let mut created = false;
+    if let Backend::Sqlite(path) = &profile.backend
+        && for_new_target
+        && no_deployment(&profile)
+    {
+        create_sqlite(path, &profile.namespace)?;
+        created = true;
+    }
     let applied = with_profile!(profile, |engine| engine
         .apply_project(&raw, actor.as_deref(), source_ref.as_deref())
         .map_err(project_error))?;
     write_response(&json!({
         "version": 1,
         "deployment": profile.describe(),
+        "created": created,
         "generation": applied.generation,
         "plan_digest": applied.plan_digest,
         "replayed": applied.replayed,

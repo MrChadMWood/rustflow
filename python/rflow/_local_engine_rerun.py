@@ -14,7 +14,8 @@ as ``rflow run --target T`` does, a ``rflow worker --once`` of the target
 then does the work available; the reply is the new run's report after it.
 
 ``rflow restore status|deactivate|copy|validate|activate`` passes through to
-``flow-local restore``. ``rflow rerun`` without ``--parent`` is parsed by
+``flow-local restore``. ``rflow rerun --help`` describes the linked rerun;
+the older ``rflow rerun SOURCE --from-db PATH`` form is parsed by
 ``_local_cli``.
 """
 
@@ -61,8 +62,14 @@ Check, copy and reactivate an execution-engine deployment:
 
 
 def owns(argv):
-    """Whether this module serves the command line."""
-    return (argv[:1] == ["rerun"] and "--parent" in argv) or argv[:1] == ["restore"]
+    """Whether this module serves the command line: every `rflow restore`,
+    and `rflow rerun` with --parent or asking for help. `_local_cli` parses
+    the older form, `rflow rerun SOURCE --from-db PATH`."""
+    if argv[:1] == ["rerun"]:
+        return "--parent" in argv or (
+            ("--help" in argv or "-h" in argv) and "--from-db" not in argv
+        )
+    return argv[:1] == ["restore"]
 
 
 @contextlib.contextmanager

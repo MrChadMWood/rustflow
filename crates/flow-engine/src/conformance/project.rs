@@ -17,6 +17,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
             stale_plans,
         ),
         (
+            "a_plan_for_a_new_target_applies_to_the_deployment_created_for_it",
+            new_target_plans,
+        ),
+        (
             "an_edited_project_plan_is_refused_by_its_digest",
             edited_plan,
         ),
@@ -207,6 +211,54 @@ fn stale_plans<B: Backend>(h: &mut Harness<B>) {
     assert_eq!(policy["action"], "drifted");
     let applied = e.apply_project(&d.document, None, None).unwrap();
     assert_eq!(applied.policy_generation, 3);
+}
+
+fn new_target_plans<B: Backend>(h: &mut Harness<B>) {
+    let mut e = h.engine();
+    let want = desired("sales", "90d");
+    let ordinary = e.plan_project(&want).unwrap();
+    let plan = e.plan_project_for_new_deployment(&want).unwrap();
+    assert_eq!(
+        e.plan_project_for_new_deployment(&want).unwrap(),
+        plan,
+        "planning is deterministic"
+    );
+    let (parsed, expected) = (document(&plan.document), document(&ordinary.document));
+    assert_eq!(parsed["target"]["incarnation"], Json::Null);
+    assert!(expected["target"]["incarnation"].is_string());
+    assert_eq!(
+        (&parsed["actions"], &parsed["base"], plan.changes),
+        (&expected["actions"], &expected["base"], 3),
+        "everything is created, as on an empty deployment"
+    );
+
+    // Another plan for the same new target, computed before the apply below.
+    let other = desired("sales", "30d");
+    let earlier = e.plan_project_for_new_deployment(&other).unwrap();
+
+    // It applies to this deployment, of another incarnation, while nothing
+    // was applied here, and then replays.
+    let applied = e.apply_project(&plan.document, None, None).unwrap();
+    assert_eq!((applied.generation, applied.changes), (1, 3));
+    assert!(
+        e.apply_project(&plan.document, None, None)
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(e.plan_project(&want).unwrap().changes, 0);
+
+    // Once a project was applied the deployment is no longer new: a plan for
+    // a new target computed before is stale, and none is computed on it.
+    let before = counts(&mut e);
+    assert_eq!(
+        code(e.apply_project(&earlier.document, None, None)),
+        "PROJECT_PLAN_STALE"
+    );
+    assert_eq!(counts(&mut e), before, "a stale plan writes nothing");
+    assert_eq!(
+        code(e.plan_project_for_new_deployment(&other)),
+        "PROJECT_PLAN_STALE"
+    );
 }
 
 fn edited_plan<B: Backend>(h: &mut Harness<B>) {

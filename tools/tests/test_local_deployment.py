@@ -103,12 +103,50 @@ class Arguments(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(_local_cli.main(["deploy", "--help"]), 0)
+        self.assertIn("rflow deploy submit SOURCE", out.getvalue())
+        self.assertNotIn("rflow worker (", out.getvalue())
+        # Each noun prints its own help: its commands, worker options only
+        # where they apply.
+        helps = {}
+        for noun in ("worker", "workers", "tasks", "policy", "domains", "schedules",
+                     "consumers"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(_local_cli.main([noun, "--help"]), 0)
+            helps[noun] = out.getvalue()
+            self.assertIn(f"rflow {noun} ", helps[noun])
+        self.assertEqual(len(set(helps.values())), len(helps))
+        self.assertIn("--allow-group", helps["worker"])
+        self.assertNotIn("--allow-group", helps["schedules"])
+        self.assertIn("rflow consumers reprocess", helps["consumers"])
+        self.assertIn("rflow schedules skip NAME", helps["schedules"])
+        self.assertNotIn("rflow deploy init", helps["schedules"])
+        # A missing operation is a usage error naming that noun's commands.
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(_local_cli.main(["workers"]), 2)
-        self.assertIn("rflow worker (--backend NAME | --profile FILE | --target T)", out.getvalue())
-        for command in ("rflow tasks explain", "rflow policy publish", "rflow domains assign",
-                        "rflow workers inspect", "--allow-group"):
-            self.assertIn(command, out.getvalue())
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("rflow workers inspect", err.getvalue())
+        self.assertNotIn("rflow deploy init", err.getvalue())
+        self.assertIn("`rflow workers --help`", err.getvalue())
 
+
+    def test_rerun_help_describes_the_linked_rerun(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exited:
+            _local_cli.main(["rerun", "--help"])
+        self.assertEqual(exited.exception.code, 0)
+        self.assertIn("--parent RUN", out.getvalue())
+        self.assertIn("--from T", out.getvalue())
+        self.assertNotIn("--from-db", out.getvalue())
+        # `rflow --help` lists the commands other modules parse.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            _local_cli.main(["--help"])
+        listed = out.getvalue()
+        for noun in ("deploy", "schedules", "consumers", "recovery", "restore"):
+            self.assertRegex(listed, rf"\n    {noun} +\S")
+        self.assertIn("rerun selected tasks of a run as a new linked run", listed)
 
     def test_two_word_help_prints_that_command_and_exits_0(self):
         for words, shown, hidden in (
@@ -122,11 +160,12 @@ class Arguments(unittest.TestCase):
             self.assertIn(shown, out.getvalue())
             self.assertNotIn(hidden, out.getvalue())
             self.assertNotIn("usage: rflow deploy init", out.getvalue())
-        # An unknown verb prints every command.
+        # An unknown verb prints that noun's commands.
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(_local_deployment.main(["sensors", "nosuch", "--help"]), 0)
-        self.assertIn("rflow deploy init", out.getvalue())
+        self.assertIn("rflow sensors reset NAME", out.getvalue())
+        self.assertNotIn("rflow deploy init", out.getvalue())
 
     def test_run_states_give_the_exit_status_and_name_the_runs(self):
         def status(**counts):
@@ -505,6 +544,52 @@ def fetch(): return {key: 1 for key in partition_keys(sources)}
         code, lines, err = self.run_target(project, "parts", "--partition", "alpha")
         self.assertEqual(code, 0, err)
 
+    def test_a_plan_for_a_new_target_is_applied_by_creating_it(self):
+        project = self.directory / "planned"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n"
+            "    backend: {sqlite: .rflow/lite.db}\n")
+        (project / "flows" / "sales.py").write_text(
+            "from rflow.local import task\n@task\ndef load(): return 1\n", encoding="utf-8")
+        database = project / ".rflow" / "lite.db"
+        out = self.directory / "new.json"
+        plan = ["project", "plan", "--target", "lite", "--project", str(project), "--out"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.flow_text(*plan, str(out))
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("create flow sales", self.stdout_text())
+        self.assertIn("target lite has no deployment yet", self.stdout_text())
+        self.assertFalse(database.parent.exists())
+        with contextlib.redirect_stderr(err):
+            code, _ = self.flow_text("project", "apply", str(out), "--project", str(project))
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("created the deployment", self.stdout_text() + err.getvalue())
+        self.assertEqual(database.parent.stat().st_mode & 0o777, 0o700)
+        code, report = self.flow(*plan, str(self.directory / "again.json"), "--json")
+        self.assertEqual((code, report["changes"]), (0, 0))
+        # Applying the same plan again replays its receipt.
+        with contextlib.redirect_stderr(err):
+            code, _ = self.flow_text("project", "apply", str(out), "--project", str(project))
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("already applied as generation 1", self.stdout_text())
+
+    def flow_text(self, *args):
+        stdout = self.directory / "stdout"
+        with stdout.open("w+") as out, patch("sys.stdout", out):
+            saved = os.dup(1)
+            os.dup2(out.fileno(), 1)
+            try:
+                code = _local_cli.main(list(args))
+            finally:
+                os.dup2(saved, 1)
+                os.close(saved)
+        return code, None
+
+    def stdout_text(self):
+        return (self.directory / "stdout").read_text()
+
     def test_a_fresh_target_runs_values_assets_and_retry_safe_tasks(self):
         project = self.directory / "fresh"
         (project / "flows").mkdir(parents=True)
@@ -524,14 +609,17 @@ def publish(table):
 def summary(table): return table["rows"]
 """, encoding="utf-8")
         database = project / ".rflow" / "lite.db"
-        # A plan against a target that does not exist says how to create it.
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code, _ = self.flow("project", "plan", "--target", "lite", "--project",
-                                str(project), "--out", str(self.directory / "plan.json"))
-        self.assertNotEqual(code, 0)
-        self.assertIn("DEPLOY_NOT_FOUND", err.getvalue())
-        self.assertIn("rflow deploy init", err.getvalue())
+        # A plan against a target that does not exist yet lists everything as
+        # created, and creates nothing.
+        code, report = self.flow("project", "plan", "--target", "lite", "--project",
+                                 str(project), "--out", str(self.directory / "plan.json"),
+                                 "--json")
+        self.assertEqual(code, 0)
+        self.assertGreater(report["changes"], 0)
+        plan = json.loads((self.directory / "plan.json").read_text())
+        self.assertIsNone(plan["target"]["incarnation"])
+        self.assertEqual({action["action"] for action in plan["actions"]}, {"create"})
+        self.assertFalse(database.parent.exists())
         # --apply creates the directory, and the tasks see the worker's environment.
         with patch.dict(os.environ, {"RFLOW_TRIAL_PROBE": "3"}):
             code, lines, err = self.run_target(project, "sales", "--apply", "--run-id", "r1")

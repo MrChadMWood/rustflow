@@ -13,8 +13,7 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | [`rflow run`](run.md) | run a local Python DAG, or continue its unfinished run |
 | [`rflow inspect`](inspect.md) | read the stored report |
 | [`rflow resume`](resume.md) | continue a submitted DAG, with or without a retry policy |
-| [`rflow rerun`](rerun.md) | select tasks by name or declared asset key |
-| [`rflow rerun --parent`](rerun.md#rflow-rerun-parent) | rerun selected tasks of an execution-engine run as a new linked run |
+| [`rflow rerun`](rerun.md) | rerun selected tasks of a run as a new linked run |
 | [`rflow cancel`](cancel.md) | request cancellation of one stored task or the whole run |
 | [`rflow resume-linked`](resume-linked.md) | continue eligible work in an existing linked rerun target |
 | [`rflow runs`](runs.md) | list a deployment's runs, or operate operator-approved PostgreSQL runs |
@@ -32,7 +31,8 @@ The `rflow` command is installed with the `rflow` package. Each command page sho
 | Command | Summary |
 | --- | --- |
 | [`rflow project`](project.md) | show, plan and apply a project's flows and configuration |
-| [`rflow limits`](deploy.md) | list, show, pause or resume the named limits a project applied, or show the native size limits |
+| [`rflow run --target`](run.md#rflow-run-target) | the single scheduled-job command: run a flow of a project on target T, then work its deployment and exit |
+| [`rflow limits`](limits.md) | list, show, pause or resume the named limits a project applied, or show the native size limits |
 
 ## Automate a project
 
@@ -40,14 +40,14 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 
 | Command | Summary |
 | --- | --- |
-| [`rflow schedules`](deploy.md) | list, show, pause, resume or skip the schedules a project applied |
-| [`rflow triggers`](deploy.md) | list, show, pause or resume the triggers a project applied |
-| [`rflow sensors`](deploy.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |
-| [`rflow backfills`](deploy.md) | create, list, show, pause, resume, cancel, repair or wait for backfill campaigns |
-| [`rflow partitions`](deploy.md) | list or show partition domains, add and retire dynamic keys, or show an asset's status |
-| [`rflow streams`](deploy.md) | list or show ordered streams, or start a stream and pass a unit |
-| [`rflow sources`](deploy.md) | list or show the sources capturing tasks poll, page their polls, or reset one |
-| [`rflow consumers`](deploy.md) | list or show consumers and their pending versions, reprocess one or skip versions |
+| [`rflow schedules`](schedules.md) | list, show, pause, resume or skip the schedules a project applied |
+| [`rflow triggers`](triggers.md) | list, show, pause or resume the triggers a project applied |
+| [`rflow sensors`](sensors.md) | list, show, pause, resume, reset or dry-run the sensors a project applied |
+| [`rflow backfills`](backfills.md) | create, list, show, pause, resume, cancel, repair or wait for backfills |
+| [`rflow partitions`](partitions.md) | list or show partition domains, add and retire dynamic keys, or show an asset's status |
+| [`rflow streams`](streams.md) | list or show ordered streams, or start a stream and pass a unit |
+| [`rflow sources`](sources.md) | list or show the sources capturing tasks poll, page their polls, or reset one |
+| [`rflow consumers`](consumers.md) | list or show consumers and their pending versions, reprocess one or skip versions |
 
 ## Materialize assets
 
@@ -63,13 +63,13 @@ Workers on a project target evaluate what these commands list: the `schedules:` 
 | Command | Summary |
 | --- | --- |
 | [`rflow deploy`](deploy.md) | initialize, inspect or submit runs to a shared deployment |
-| [`rflow worker`](deploy.md) | run one shared-deployment worker until it is drained |
-| [`rflow workers`](deploy.md) | list, drain or inspect shared-deployment workers |
-| [`rflow tasks`](deploy.md) | explain which workers may run a task of a shared run |
-| [`rflow policy`](deploy.md) | publish or show a shared deployment's worker policy |
-| [`rflow domains`](deploy.md) | list, assign or release placement-domain owners |
-| [`rflow maintenance`](deploy.md) | show a deployment's maintenance jobs, or run the jobs that delete now |
-| [`rflow retention`](deploy.md) | explain, pin or unpin the retention of a shared deployment's runs |
+| [`rflow worker`](worker.md) | run one shared-deployment worker until it is drained |
+| [`rflow workers`](workers.md) | list, drain or inspect shared-deployment workers |
+| [`rflow tasks`](tasks.md) | explain which workers may run a task of a shared run |
+| [`rflow policy`](policy.md) | publish or show a shared deployment's worker policy |
+| [`rflow domains`](domains.md) | list, assign or release placement-domain owners |
+| [`rflow maintenance`](maintenance.md) | show a deployment's maintenance jobs, or run the jobs that delete now |
+| [`rflow retention`](retention.md) | explain, pin or unpin the retention of a shared deployment's runs |
 
 ## Recover
 

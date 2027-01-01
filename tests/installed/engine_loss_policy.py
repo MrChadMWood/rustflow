@@ -26,16 +26,23 @@ body is then released and returns into a dead worker:
   still retried and epoch 3 is accepted;
 - ``wide``: a 64-task plan whose 60 other consumers wait on the retry-safe
   ``producer``: after the recovery every one of them is found and runs once;
+- ``killed_command``: only the ``rflow run`` command is SIGKILLed while the
+  retry-safe ``producer``'s first attempt runs: its engine stops with it and
+  stops that body (which never returns), leaving the run unfinished instead of
+  going on unobserved; ``rflow resume`` then recovers the lost attempt and
+  settles the run;
 - ``yaml``: the YAML declaration ``loss_policy: retry_safe``, beside
   ``retry`` on the same producer and an ``all_done`` join after it, recovers
   the same way.
 
+The other cases SIGKILL the engine itself, which leaves the body running.
 Every wait polls a condition bounded by the process that can make it true.
 """
 
 import argparse
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -49,6 +56,7 @@ from local_preview import ROOT, require
 from postgres_preview import Journey
 
 BODIES = """\
+import os
 from pathlib import Path
 from time import sleep
 IMPORT
@@ -66,7 +74,7 @@ def dispatches(name):
 
 def lose():
     # Held until the journey has killed the engine; no time budget of its own.
-    Path("lost.marker").write_bytes(b"")
+    Path("lost.marker").write_text(str(os.getpid()))
     while not Path("release").is_file():
         sleep(0.01)
     mark("late_return")
@@ -350,6 +358,48 @@ def check_wide(journey, postgres):
             f"wide: effects {case.effects()}")
 
 
+def check_killed_command(journey, postgres):
+    case = Case(journey, postgres, "killed_command", dag(SAFE))
+    log = (case.cwd / "run.stderr").open("wb")
+    cli = subprocess.Popen(case.args("run"), cwd=case.cwd, env=case.env,
+                           stdout=subprocess.DEVNULL, stderr=log)
+    fds = []
+    try:
+        case.wait("the producer body to wait", (case.cwd / "lost.marker").exists, cli)
+        children = Path(f"/proc/{cli.pid}/task/{cli.pid}/children").read_text().split()
+        require(len(children) == 1, f"killed_command: expected one engine child: {children}")
+        engine = os.pidfd_open(int(children[0]))
+        fds.append(engine)
+        body = os.pidfd_open(int((case.cwd / "lost.marker").read_text()))
+        fds.append(body)
+        cli.kill()
+        require(cli.wait() == -signal.SIGKILL, "killed_command: rflow did not die by SIGKILL")
+        # The engine ends once its command is gone, and stops the body first.
+        select.select([engine], [], [])
+        require(select.select([body], [], [], 0)[0] == [body],
+                "killed_command: the body outlived its engine")
+        lost = case.attempts()
+        require([row[0] for row in lost["producer"]] == [1]
+                and lost["producer"][0][1] != "succeeded" and "consumer" not in lost,
+                f"killed_command: the run went on after its command was killed: {lost}")
+    finally:
+        (case.cwd / "release").touch()
+        if cli.poll() is None:
+            cli.kill()
+        cli.wait()
+        for fd in fds:
+            os.close(fd)
+    report = case.call("resume")
+    require(report["state"] == "succeeded" and report["tasks"]["consumer"]["value"] == 99,
+            f"killed_command: {report}")
+    attempts = case.attempts()
+    require([row[0] for row in attempts["producer"]] == [1, 2]
+            and attempts["producer"][-1][1] == "succeeded",
+            f"killed_command: producer attempts {attempts['producer']}")
+    require(case.effects() == {"a_seed": 1, "consumer": 1, "producer": 2, "z_independent": 1},
+            f"killed_command: effects {case.effects()}")
+
+
 def check_yaml(journey, postgres):
     case = Case(journey, postgres, "yaml", yaml_tasks(), yaml=YAML)
     lost = case.lose()
@@ -367,7 +417,8 @@ def check_yaml(journey, postgres):
                                "z_independent": 1}, f"yaml: effects {case.effects()}")
 
 
-CASES = (check_hold, check_retry_safe, check_retry, check_wide, check_yaml)
+CASES = (check_hold, check_retry_safe, check_retry, check_wide, check_killed_command,
+         check_yaml)
 
 
 def main():

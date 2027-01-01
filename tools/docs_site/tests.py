@@ -186,11 +186,15 @@ class Site(SiteFixture):
         cli = (site / "reference/cli/run.html").read_text()
         self.assertIn("usage: rflow run", unescape(cli))
         rerun = unescape((site / "reference/cli/rerun.html").read_text())
-        self.assertIn('id="rflow-rerun-parent"', rerun)
         self.assertIn("usage: rflow rerun SOURCE --parent RUN", rerun)
+        self.assertNotIn("--from-db", rerun)
         self.assertNotIn("usage: usage:", rerun)
+        schedules = unescape((site / "reference/cli/schedules.html").read_text())
+        self.assertIn("rflow schedules skip NAME", schedules)
+        self.assertNotIn("rflow deploy init", schedules)
         index = (site / "reference/cli/index.html").read_text()
-        for page in ("run.html", "deploy.html", "recovery.html", "restore.html"):
+        for page in ("run.html", "deploy.html", "schedules.html", "worker.html",
+                     "recovery.html", "restore.html"):
             self.assertIn(f'href="{page}"', index)
         diagnostics = (site / "reference/diagnostics.html").read_text()
         self.assertIn('id="PLAN_TOO_LARGE"', diagnostics)

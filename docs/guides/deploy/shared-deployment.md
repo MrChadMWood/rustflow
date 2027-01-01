@@ -430,9 +430,11 @@ on; one whose worker is alive is renewed and waited for until it ends. A
 limit paused with no end, or whose slots recovery holds retain, is not
 waited for.
 A SQLite target that does not exist yet is refused like any
-target that never applied the project (`rflow project plan` names
-`DEPLOY_NOT_FOUND`); `--apply` initializes it, creating its directory,
-applies and runs.
+target that never applied the project; `--apply` initializes it, creating
+its directory, applies and runs. `rflow project plan` on such a target lists
+everything the project creates, and `rflow project apply` of that plan
+creates the SQLite deployment first (a PostgreSQL target needs
+`rflow deploy init`).
 
 The output is JSON lines on standard output: with `FLOW`, first the new
 run's submission reply (its `run` is the run id), then the worker's

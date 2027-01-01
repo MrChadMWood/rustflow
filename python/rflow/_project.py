@@ -3286,6 +3286,10 @@ def _plan_command(options):
                           f"  ({value['origin']}, {value['source']})")
         for warning in parsed["warnings"]:
             print("warning: " + json.dumps(warning, sort_keys=True))
+        if parsed["target"]["incarnation"] is None:
+            print(f"target {parsed['target']['name']} has no deployment yet: everything is "
+                  "created; `rflow project apply` creates a SQLite target, and a PostgreSQL "
+                  "one needs `rflow deploy init` first")
         print(f"{parsed['changes']} changes; plan written to {out}")
     return 2 if options.detailed_exitcode and parsed["changes"] else 0
 
@@ -3317,6 +3321,8 @@ def _apply_command(options):
     elif report["replayed"]:
         print(f"already applied as generation {report['generation']}; nothing written")
     else:
+        if report.get("created"):
+            print("created the deployment")
         print(f"applied generation {report['generation']} ({report['changes']} changes)")
         for action in json.loads(plan).get("actions", ()):
             for change in _capture_changes(action, ("added", "removed")):
