@@ -1677,6 +1677,7 @@ mod tests {
                     parameter: None,
                     optional: false,
                     binding: 0,
+                    seen: flow_store_api::PredecessorOutcome::of(state),
                 },
                 state,
                 acceptance: accepted,

@@ -691,33 +691,72 @@ impl SqliteTx<'_> {
         )
     }
 
-    fn dependent(&self, row: InvocationRow) -> StoreResult<Dependent> {
-        let mut query = self
+    /// `row` with its counts and its first edges: the one from `from`, or
+    /// every one.
+    fn dependent(&self, row: InvocationRow, from: Option<&str>) -> StoreResult<Dependent> {
+        let counts = self
             .tx
             .prepare(
-                "SELECT e.predecessor, p.state, e.kind FROM edge e
-                 JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
-                 WHERE (e.run, e.task) = (?1, ?2) AND e.binding = 0 ORDER BY e.predecessor",
+                "SELECT predecessors_open, predecessors_succeeded, predecessors_failed,
+                        predecessors_skipped, predecessors_ordering
+                 FROM invocation WHERE (run, task) = (?1, ?2)",
             )
+            .and_then(|mut query| {
+                query.query_row(params![row.id.run, row.id.task], |r| {
+                    Ok(PredecessorCounts {
+                        open: r.get(0)?,
+                        succeeded: r.get(1)?,
+                        failed: r.get(2)?,
+                        skipped: r.get(3)?,
+                        ordering: r.get(4)?,
+                    })
+                })
+            })
             .map_err(db)?;
-        let predecessors = query
-            .query_map(params![row.id.run, row.id.task], |r| {
-                Ok((
-                    r.get(0)?,
-                    word(r, 1, InvocationState::parse)?,
-                    word(r, 2, EdgeKind::parse)?,
-                ))
+        // Every first edge, or the one from `from` and those not counted
+        // yet (`pending`), each read by its own index.
+        let sql = if from.is_none() {
+            "SELECT e.predecessor, e.kind, e.seen, p.state FROM edge e
+             JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
+             WHERE (e.run, e.task) = (?1, ?2) AND e.binding = 0 AND ?3 IS NULL
+             ORDER BY e.predecessor"
+        } else {
+            "SELECT e.predecessor, e.kind, e.seen, p.state FROM edge e
+             JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
+             WHERE e.run = ?1 AND e.task = ?2 AND e.predecessor = ?3 AND e.binding = 0
+             UNION ALL
+             SELECT e.predecessor, e.kind, e.seen, p.state FROM edge e INDEXED BY edge_pending
+             JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
+             WHERE e.run = ?1 AND e.task = ?2 AND e.seen IN ('pending')
+               AND e.predecessor <> ?3 AND e.binding = 0
+             ORDER BY 1"
+        };
+        let mut query = self.tx.prepare(sql).map_err(db)?;
+        let edges = query
+            .query_map(params![row.id.run, row.id.task, from], |r| {
+                Ok(DependentEdge {
+                    predecessor: r.get(0)?,
+                    kind: word(r, 1, EdgeKind::parse)?,
+                    seen: word(r, 2, PredecessorOutcome::parse)?,
+                    state: word(r, 3, InvocationState::parse)?,
+                })
             })
             .and_then(Iterator::collect)
             .map_err(db)?;
         Ok(Dependent {
             invocation: row,
-            predecessors,
+            counts,
+            edges,
         })
     }
 
-    /// The `waiting` invocations among `tasks` of `run`, with their predecessor states.
-    fn waiting_dependents(&self, run: &str, tasks: &[String]) -> StoreResult<Vec<Dependent>> {
+    /// The `waiting` invocations among `tasks` of `run`, each with its edge from `from`.
+    fn waiting_dependents(
+        &self,
+        run: &str,
+        from: &str,
+        tasks: &[String],
+    ) -> StoreResult<Vec<Dependent>> {
         let mut query = self
             .tx
             .prepare(&format!(
@@ -732,7 +771,7 @@ impl SqliteTx<'_> {
                 .optional()
                 .map_err(db)?
             {
-                dependents.push(self.dependent(row)?);
+                dependents.push(self.dependent(row, Some(from))?);
             }
         }
         Ok(dependents)
@@ -837,7 +876,7 @@ impl Tx for SqliteTx<'_> {
             .prepare(
                 "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional, p.state,
                         a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms,
-                        e.binding
+                        e.binding, e.seen
                  FROM edge e JOIN invocation p ON (p.run, p.task) = (e.run, e.predecessor)
                  LEFT JOIN binding b ON (b.run, b.task) = (e.run, e.predecessor)
                  LEFT JOIN acceptance a ON a.commit_id = coalesce(b.commit_id,
@@ -875,6 +914,7 @@ impl Tx for SqliteTx<'_> {
                                 parameter: r.get(3)?,
                                 optional: r.get(4)?,
                                 binding: r.get(12)?,
+                                seen: word(r, 13, PredecessorOutcome::parse)?,
                             },
                             state: word(r, 5, InvocationState::parse)?,
                             acceptance,
@@ -923,7 +963,7 @@ impl Tx for SqliteTx<'_> {
                 if successors.len() > fanout as usize {
                     Dependents::Deferred
                 } else {
-                    Dependents::Loaded(self.waiting_dependents(&id.run, &successors)?)
+                    Dependents::Loaded(self.waiting_dependents(&id.run, &id.task, &successors)?)
                 }
             }
         };
@@ -1161,7 +1201,7 @@ impl Tx for SqliteTx<'_> {
         let more = examined.len() > limit as usize;
         examined.truncate(limit as usize);
         Ok(Some(PropagationPage {
-            dependents: self.waiting_dependents(&row.run, &examined)?,
+            dependents: self.waiting_dependents(&row.run, &row.task, &examined)?,
             next: examined.pop().filter(|_| more),
             row,
             moved: false,
@@ -1201,7 +1241,7 @@ impl Tx for SqliteTx<'_> {
             next: rows.last().filter(|_| more).map(|row| row.id.clone()),
             dependents: rows
                 .into_iter()
-                .map(|row| self.dependent(row))
+                .map(|row| self.dependent(row, None))
                 .collect::<StoreResult<_>>()?,
         })
     }
@@ -2631,9 +2671,10 @@ impl SqliteTx<'_> {
                 "INSERT INTO invocation (run, revision, task, state, epoch, retries_used, not_before_ms,
                     deadline_at_ms, attempt_timeout_ms, definition, inputs, output_contract, output_slots,
                     loss_policy, queue, trigger_rule, retry, failure, cancel_requested, writes, once,
-                    placement, checkpoint, assets, gate)
+                    placement, checkpoint, assets, gate, predecessors_open, predecessors_succeeded,
+                    predecessors_failed, predecessors_skipped, predecessors_ordering)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                    ?20, ?21, ?22, ?23, ?24, ?25)",
+                    ?20, ?21, ?22, ?23, ?24, ?25, 0, 0, 0, 0, 0)",
                 params![
                     row.id.run,
                     row.id.revision,
@@ -2664,8 +2705,9 @@ impl SqliteTx<'_> {
             ),
             Mutation::InsertEdge(row) => self.one(
                 "edge",
-                "INSERT INTO edge (run, task, predecessor, kind, slot, parameter, optional, binding)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO edge (run, task, predecessor, kind, slot, parameter, optional, binding,
+                    seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     row.run,
                     row.task,
@@ -2674,9 +2716,50 @@ impl SqliteTx<'_> {
                     row.slot,
                     row.parameter,
                     row.optional,
-                    row.binding
+                    row.binding,
+                    row.seen.as_str()
                 ],
             ),
+            Mutation::CountPredecessors {
+                run,
+                task,
+                expect,
+                counts,
+                seen,
+            } => {
+                self.one(
+                    "predecessor counts changed",
+                    "UPDATE invocation SET predecessors_open = ?8, predecessors_succeeded = ?9,
+                        predecessors_failed = ?10, predecessors_skipped = ?11,
+                        predecessors_ordering = ?12
+                     WHERE (run, task) = (?1, ?2) AND predecessors_open = ?3
+                       AND predecessors_succeeded = ?4 AND predecessors_failed = ?5
+                       AND predecessors_skipped = ?6 AND predecessors_ordering = ?7",
+                    params![
+                        run,
+                        task,
+                        expect.open,
+                        expect.succeeded,
+                        expect.failed,
+                        expect.skipped,
+                        expect.ordering,
+                        counts.open,
+                        counts.succeeded,
+                        counts.failed,
+                        counts.skipped,
+                        counts.ordering
+                    ],
+                )?;
+                for (predecessor, outcome) in seen {
+                    self.one(
+                        "counted edge missing",
+                        "UPDATE edge SET seen = ?4
+                         WHERE (run, task, predecessor, binding) = (?1, ?2, ?3, 0)",
+                        params![run, task, predecessor, outcome.as_str()],
+                    )?;
+                }
+                Ok(())
+            }
             Mutation::InsertWorker(row) => self.one(
                 "worker",
                 "INSERT INTO worker (incarnation, deployment_incarnation, logical_id, host,

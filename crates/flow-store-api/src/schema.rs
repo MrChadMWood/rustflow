@@ -14,7 +14,7 @@ use crate::sources::PollCoverage;
 
 /// On-disk format marker. Stored in `deployment.format` on both backends and
 /// as SQLite `user_version`. Any other value is refused, never interpreted.
-pub const FORMAT: i64 = 231;
+pub const FORMAT: i64 = 235;
 pub const SQLITE_APPLICATION_ID: i32 = 0x5246_5431;
 /// Default PostgreSQL schema name. The name is a parameter of the renderer.
 pub const POSTGRES_SCHEMA: &str = "flow_native_v2";
@@ -300,6 +300,13 @@ pub const TABLES: &[Table] = &[
             col("assets", Text),
             // Guard 9's gate: canonical JSON, `{}` when none.
             col("gate", Text),
+            // `PredecessorCounts`: the trigger rule's inputs, moved with
+            // `edge.seen` by `CountPredecessors`.
+            col("predecessors_open", Int).mutable(),
+            col("predecessors_succeeded", Int).mutable(),
+            col("predecessors_failed", Int).mutable(),
+            col("predecessors_skipped", Int).mutable(),
+            col("predecessors_ordering", Int).mutable(),
         ],
         primary_key: &["run", "task"],
         indexes: &[
@@ -311,7 +318,15 @@ pub const TABLES: &[Table] = &[
             // Run concurrency budget.
             index("invocation_running", &["run"]).where_in("state", &["running"]),
         ],
-        checks: &["epoch >= 0", "retries_used >= 0"],
+        checks: &[
+            "epoch >= 0",
+            "retries_used >= 0",
+            "predecessors_open >= 0",
+            "predecessors_succeeded >= 0",
+            "predecessors_failed >= 0",
+            "predecessors_skipped >= 0",
+            "predecessors_ordering >= 0",
+        ],
         deletable: OF_RUN,
     },
     Table {
@@ -325,9 +340,17 @@ pub const TABLES: &[Table] = &[
             col("parameter", Text).null(),
             col("optional", Bool),
             col("binding", Int),
+            col("seen", Text)
+                .mutable()
+                .one_of(PredecessorOutcome::NAMES),
         ],
         primary_key: &["run", "task", "predecessor", "binding"],
-        indexes: &[index("edge_successor", &["run", "predecessor", "task"])],
+        indexes: &[
+            index("edge_successor", &["run", "predecessor", "task"]),
+            // The edges an expansion's sealing inserted that no count
+            // includes yet: a readiness load counts them first.
+            index("edge_pending", &["run", "task", "predecessor"]).where_in("seen", &["pending"]),
+        ],
         checks: &[],
         deletable: OF_RUN,
     },

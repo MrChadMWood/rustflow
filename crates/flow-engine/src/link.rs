@@ -547,6 +547,21 @@ fn topological(plan: &PlanSpec) -> Vec<&str> {
     order
 }
 
+/// How a task of a run counts in its dependants' trigger rules when the
+/// run is submitted: as [`initial_state`] starts it, `succeeded` when bound,
+/// `skipped` when skipped, otherwise open. `decision` is the run's link
+/// decision, `None` for a run that is not linked.
+pub fn initial_outcome(decision: Option<&RerunDecision>, task: &str) -> PredecessorOutcome {
+    match decision
+        .and_then(|decision| decision.task(task))
+        .map(|d| d.action)
+    {
+        Some(Action::Bind) => PredecessorOutcome::Succeeded,
+        Some(Action::Skip) => PredecessorOutcome::Skipped,
+        _ => PredecessorOutcome::Open,
+    }
+}
+
 /// The state a linked run's invocation starts in.
 /// `producers` are the tasks the invocation has `asset` edges from: they
 /// order only, so a producer that is bound or skipped (terminal from the

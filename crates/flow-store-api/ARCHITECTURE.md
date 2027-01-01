@@ -68,7 +68,8 @@ depend on `flow-store`).
    command again from `begin`; a backend may also retry internally only if it restarts the
    transaction, because the decision must be made again from fresh rows.
 7. **Format.** Every load that returns the deployment row fails with
-   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (231). A
+   `StoreError::Format { found }` unless `deployment.format` is `schema::FORMAT` (235; format 235 adds the predecessor
+   counts and `edge.seen`). A
    backend's `open` also checks its physical marker (SQLite `application_id` and
    `user_version`; for PostgreSQL the schema and the deployment row) and changes nothing
    in a database it refuses. There is no reader or converter for any other format.
@@ -181,12 +182,18 @@ The method documentation in `src/tx.rs` is normative. Points that are easy to ge
   `dependents` is `Loaded(vec![])`. With a commit, `prior` is the attempt that already
   carries that commit id on **any** invocation, and `dependents` is `Deferred` when the
   task has more than `fanout` direct successors in any state (then none is loaded or
-  locked), else the `waiting` ones. Each dependent lists every first edge's predecessor
-  with its state and edge kind, so the engine can leave `asset` edges out of the trigger
-  rule.
+  locked), else the `waiting` ones. Each dependent carries its `PredecessorCounts` and
+  only its first edge from the completing task (kind, `seen` and the predecessor's
+  state) and any edge whose `seen` is `pending`, so a completion reads one edge per
+  waiting successor however wide it is.
 - `load_propagation` examines up to `limit` successors after the row's cursor, returns the
-  `waiting` ones among them, and sets `next` to the last examined successor only when
-  more remain.
+  `waiting` ones among them, each with its counts, its one edge from the row's task
+  and its `pending` edges, and sets `next` to the last examined successor only when more remain.
+- `load_waiting` (reconcile) returns each waiting invocation with its counts and every
+  first edge, so the engine can recount it.
+- `Mutation::CountPredecessors` replaces an invocation's counts and the `seen` of the
+  edges it names, only if the stored counts are `expect` (else a conflict). It is
+  written only under that invocation's own row lock (lock 4 or 6).
 - `load_expiring` returns running attempts by lease end whether or not they have expired.
 - `load_maintenance` returns every `maintenance_job` row in `(kind, scope)` order, locked
   `FOR UPDATE` under `Intent::Write`. `load_unreferenced_workers(after, limit)` pages the
@@ -293,8 +300,8 @@ queries read a fresh READ COMMITTED snapshot.
 | `deployment`, `deployment_incarnation` | singleton / incarnation | namespace, current incarnation, active flag, format marker, `limits` (set by the first `named_limit` insert and never cleared: a claim reads no limit row while it is unset); incarnation history |
 | `plan` | `revision` | plan document bytes, stored once |
 | `run` | `run` | revision, parameters digest, deadline, `max_running`, task count (`tasks`: the declared tasks, raised by each expansion's children, format 231), `sealed`, cancel intent, the registered `flow` it was submitted as (`NULL` for a plan submitted directly; immutable, partial index `(flow, run)`), the creation time (index `run_created (created_at_ms, run)` for the newest-first run list, and partial index `run_flow_created (flow, created_at_ms, run)` for one flow's), and its `context` (why it started, canonical JSON, immutable, `NULL` without one) |
-| `invocation` | `(run, task)` | state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag, `assets` (the task's asset declarations: slot per asset and checks, `{}` when none) |
-| `edge` | `(run, task, predecessor)` | kind (`data`, `control`, or `expansion`: a join's wait for the children its predecessor names), slot, parameter, optional |
+| `invocation` | `(run, task)` | predecessor counts (format 235: `predecessors_open`, `_succeeded`, `_failed`, `_skipped` over counted first edges, `predecessors_ordering` over asset edges whose producer is not terminal; zero at insert), state, epoch, `retries_used`, `not_before_ms`, deadline, timeout, pinned digests, `output_slots`, `checkpoint` contract, loss policy, queue, trigger rule, retry policy, failure, cancel flag, `assets` (the task's asset declarations: slot per asset and checks, `{}` when none) |
+| `edge` | `(run, task, predecessor)` | kind (`data`, `control`, or `expansion`: a join's wait for the children its predecessor names), slot, parameter, optional, `seen` (format 235: the outcome the edge is counted as in its task's counts, `open`, `succeeded`, `failed` or `skipped`, or `pending` for an edge an expansion's sealing inserted, not yet counted; partial index `edge_pending (run, task, predecessor)` where `pending`) |
 | `expansion` | `(run, producer)` | one sealed expansion (format 231): the template, the accepting commit, the canonical JSON map of key to child task, the child count and the seal time; inserted once by `InsertExpansion` in the transaction that accepts the producer's success, with the children's invocations and edges; immutable; deleted with its run |
 | `attempt` | `id`; unique `(run, task, epoch)`; unique `commit_id` | worker and deployment incarnation, state, lease, timing, commit id, status, outcome digest, failure class, report |
 | `acceptance` | `commit_id`; unique `(run, task)` | the one outcome dependants bind to |

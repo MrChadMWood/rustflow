@@ -6,13 +6,15 @@ A fresh venv installs only the wheel. The journey writes a project whose
 target is a SQLite deployment or (``--postgres``) a disposable socket-only
 PostgreSQL 16.4 deployment. Through the installed ``rflow``:
 
-1. four flows with no intermediate barrier tasks: ``wide`` and ``huge``
-   (a ``finish`` task after 65 and 1,000 roots, two of them data inputs) and
-   ``wide_inputs`` and ``huge_inputs`` (``finish`` binds all 65 and all 1,000
-   roots as data inputs): ``rflow plan`` accepts each file, ``rflow project
-   plan`` and ``apply`` apply them, and ``rflow run --target T FLOW`` runs
-   each to success. ``finish`` runs once, after every root, and receives every
-   input's value;
+1. five flows with no intermediate barrier tasks: ``wide``, ``huge`` and
+   ``full`` (a ``finish`` task after 65, 1,000 and 10,000 roots, the engine's
+   bound, two of them data inputs) and ``wide_inputs`` and ``huge_inputs``
+   (``finish`` binds all 65 and all 1,000 roots as data inputs): ``rflow
+   plan`` accepts each file, ``rflow project plan`` and ``apply`` apply them,
+   and ``rflow run --target T FLOW`` runs each to success. ``finish`` runs
+   once, after every root, and receives every input's value. Readiness is
+   incremental (each completion reads one edge of the waiting join), so the
+   10,000-wide join costs its run linear work;
 2. a task over the engine's bound is refused by ``rflow plan`` and by
    ``rflow project plan`` (the apply step) with the same
    ``TASK_PREDECESSORS_LIMIT`` sentence, naming the task, its count and the
@@ -48,8 +50,9 @@ GATE_LANES = {
         "`max_edges_per_task`), its "
         "named refusal and the shared static check of `rflow plan` and "
         "`rflow project plan` are native wire rules and engine admission on "
-        "SQLite and PostgreSQL, driven through the installed `rflow`; the "
-        "Python bodies only return values."
+        "SQLite and PostgreSQL, driven through the installed `rflow`, with "
+        "incremental readiness up to a 10,000-wide join; the Python bodies "
+        "return values and may nest as deep as Python compiles."
     ),
     "lanes": {"engine_fan_in": (), "postgres-engine_fan_in": ("--postgres",)},
 }
@@ -66,21 +69,23 @@ targets:
 """
 EDGES = 10_000
 # Flow name: (roots after which `finish` runs, how many of them are inputs).
-SHAPES = {"wide": (65, 2), "huge": (1000, 2),
+SHAPES = {"wide": (65, 2), "huge": (1000, 2), "full": (EDGES, 2),
           "wide_inputs": (65, 65), "huge_inputs": (1000, 1000)}
 
 
 def flow(roots, *, inputs=0, marks=None):
     """``finish`` after ``roots`` roots; its first ``inputs`` roots are also
     data inputs. With ``marks``, ``finish`` appends the sum of its inputs
-    there."""
+    there. A root only returns a value, so it is ``retry_safe``: a lease a
+    starved host lets lapse during a long run replays the root instead of
+    holding the run for an operator."""
     lines = ["from pathlib import Path", "from rflow.local import task", ""]
     for at in range(roots):
-        lines += ["@task", f"def r{at}():", f"    return {at}", ""]
+        lines += ['@task(loss_policy="retry_safe")', f"def r{at}():", f"    return {at}", ""]
     bindings = ", ".join(f'"x{at}": "r{at}"' for at in range(inputs))
     after = ", ".join(f'"r{at}"' for at in range(roots))
     parameters = ", ".join(f"x{at}" for at in range(inputs))
-    # A flat list: a 1,000-term `+` chain nests past Python's recursion limit.
+    # A flat sum keeps these bodies shallow; step 4 covers a deep one.
     total = f"sum([{parameters}])"
     lines += [f"@task(inputs={{{bindings}}}, after=[{after}])", f"def finish({parameters}):"]
     if marks is not None:
@@ -124,8 +129,8 @@ class Case:
 
 
 def wide_joins_run(case):
-    # 1. Joins of 65 and 1,000 predecessors, and of 65 and 1,000 data inputs,
-    # apply and run without barriers.
+    # 1. Joins of 65, 1,000 and 10,000 predecessors, and of 65 and 1,000 data
+    # inputs, apply and run without barriers.
     marks = {name: case.root / f"{name}.marks" for name in SHAPES}
     for name, (roots, inputs) in SHAPES.items():
         path = case.project / "flows" / f"{name}.py"
@@ -185,7 +190,7 @@ def deep_body_flow(marks):
     ``a0 + a1 + ...`` chain, a left-nested expression as deep as it is long."""
     lines = ["from pathlib import Path", "from rflow.local import task", ""]
     for at in range(DEEP_ROOTS):
-        lines += ["@task", f"def r{at}():", f"    return {at}", ""]
+        lines += ['@task(loss_policy="retry_safe")', f"def r{at}():", f"    return {at}", ""]
     bindings = ", ".join(f'"a{at}": r{at}' for at in range(DEEP_ROOTS))
     parameters = ", ".join(f"a{at}" for at in range(DEEP_ROOTS))
     total = " + ".join(f"a{at}" for at in range(DEEP_ROOTS))

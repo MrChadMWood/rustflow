@@ -38,6 +38,8 @@ pub struct Controls {
     /// Named-limit loads so far, of every kind.
     limit_reads: Arc<AtomicU64>,
     on_output_read: Arc<Mutex<Option<OutputReadHook>>>,
+    /// Dependant edges returned by readiness loads so far.
+    dependent_edge_reads: Arc<AtomicU64>,
 }
 
 impl Default for Controls {
@@ -50,6 +52,7 @@ impl Default for Controls {
             expiry_scans: Arc::default(),
             limit_reads: Arc::default(),
             on_output_read: Arc::default(),
+            dependent_edge_reads: Arc::default(),
         }
     }
 }
@@ -109,6 +112,20 @@ impl Controls {
     /// `Tx::load_limit_*`) any handle has made.
     pub fn limit_reads(&self) -> u64 {
         self.limit_reads.load(Ordering::SeqCst)
+    }
+
+    /// How many dependant edges (each with its predecessor's state) the
+    /// readiness loads of any handle returned: completion contexts,
+    /// propagation pages and waiting pages. It measures the readiness work
+    /// of a run whatever the backend.
+    pub fn dependent_edge_reads(&self) -> u64 {
+        self.dependent_edge_reads.load(Ordering::SeqCst)
+    }
+
+    fn read_dependents(&self, dependents: &[Dependent]) {
+        let edges: usize = dependents.iter().map(|d| d.edges.len()).sum();
+        self.dependent_edge_reads
+            .fetch_add(edges as u64, Ordering::SeqCst);
     }
 }
 
@@ -191,6 +208,9 @@ impl<T: Tx> Tx for ControlledTx<T> {
     ) -> StoreResult<CompletionContext> {
         let mut context = self.inner.load_completion_context(fence, commit, fanout)?;
         context.now_ms = self.now(context.now_ms);
+        if let Dependents::Loaded(dependents) = &context.dependents {
+            self.controls.read_dependents(dependents);
+        }
         Ok(context)
     }
 
@@ -228,7 +248,11 @@ impl<T: Tx> Tx for ControlledTx<T> {
     }
 
     fn load_propagation(&mut self, limit: u32) -> StoreResult<Option<PropagationPage>> {
-        self.inner.load_propagation(limit)
+        let page = self.inner.load_propagation(limit)?;
+        if let Some(page) = &page {
+            self.controls.read_dependents(&page.dependents);
+        }
+        Ok(page)
     }
 
     fn load_waiting(
@@ -236,7 +260,9 @@ impl<T: Tx> Tx for ControlledTx<T> {
         after: Option<&InvocationId>,
         limit: u32,
     ) -> StoreResult<WaitingPage> {
-        self.inner.load_waiting(after, limit)
+        let page = self.inner.load_waiting(after, limit)?;
+        self.controls.read_dependents(&page.dependents);
+        Ok(page)
     }
 
     fn load_attempt_by_commit(&mut self, commit: &str) -> StoreResult<Option<AttemptRow>> {

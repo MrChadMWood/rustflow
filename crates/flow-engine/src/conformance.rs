@@ -32,6 +32,7 @@ mod gates;
 mod generation;
 mod grouped;
 mod history;
+mod joins;
 mod limit_pacing;
 mod limit_rates;
 mod limit_throttles;
@@ -219,6 +220,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(artifacts::cases::<B>());
     cases.extend(eligibility::cases::<B>());
     cases.extend(linked::cases::<B>());
+    cases.extend(joins::cases::<B>());
     cases.extend(checkpoints::cases::<B>());
     cases.extend(maintenance::cases::<B>());
     cases.extend(project::cases::<B>());
@@ -333,10 +335,6 @@ fn core_cases<B: Backend>() -> Vec<Case<B>> {
         (
             "wide_fanout_is_deferred_to_bounded_propagation",
             wide_fanout,
-        ),
-        (
-            "a_join_at_the_edge_bound_becomes_ready_once_after_its_last_predecessor",
-            wide_join,
         ),
         ("run_budget_and_queues_select_work", budget_and_queues),
         ("inline_outputs_follow_the_pinned_contract", output_contract),
@@ -2032,106 +2030,6 @@ fn wide_fanout<B: Backend>(h: &mut Harness<B>) {
     drain(&mut helper);
     assert_eq!(ready(&mut e), 5);
     assert!(!e.propagate(1).unwrap());
-}
-
-/// The wide join a backend runs end to end: more predecessors and more data
-/// inputs than the older routes' 64. Each completion reads every predecessor
-/// state of the waiting join, so the run at the full bound is quadratic in
-/// it; the full bound is proven at submission and by the trigger rule.
-const WIDE_JOIN: usize = 150;
-const WIDE_INPUTS: usize = 100;
-
-/// A plan of `roots` roots and a `join` after all of them, the first
-/// `inputs` of them bound as data inputs.
-fn wide_join_plan(roots: &[&str], inputs: usize) -> PlanSpec {
-    let mut tasks: Vec<TaskSpec> = roots.iter().map(|name| task(name)).collect();
-    let mut join = after("join", TriggerRule::AllSuccess, roots);
-    for (at, edge) in join.after.iter_mut().take(inputs).enumerate() {
-        edge.kind = EdgeKind::Data;
-        edge.slot = Some("return".into());
-        edge.parameter = Some(format!("x{at}"));
-    }
-    tasks.push(join);
-    plan_of(tasks)
-}
-
-/// A join with exactly `max_edges_per_task` predecessors (the bound `rflow
-/// plan` and apply admit, W5), data inputs among them, is accepted; one more
-/// edge is refused at submission with nothing written. The trigger rule
-/// keeps such a join waiting until its last predecessor succeeds. A wide
-/// join run end to end stays waiting until its last predecessor succeeds,
-/// then becomes ready and is admitted once with every data input pinned to
-/// its producer's success.
-fn wide_join<B: Backend>(h: &mut Harness<B>) {
-    let mut e = h.engine();
-    let edges = Limits::default().max_edges_per_task;
-    assert_eq!(edges, plan::MAX_EDGES_PER_TASK);
-    let names: Vec<String> = (0..=edges).map(|at| format!("p{at:05}")).collect();
-    let over: Vec<&str> = names.iter().map(String::as_str).collect();
-    match e.submit(
-        &wide_join_plan(&over, WIDE_INPUTS),
-        &request("over-the-bound"),
-    ) {
-        Err(Error::Invalid(found)) => assert_eq!(found[0].code, "LIMIT_EXCEEDED"),
-        other => panic!("{other:?}"),
-    }
-    assert!(e.runs(None, 10).unwrap().is_empty());
-    let roots = &over[..WIDE_JOIN];
-    let run = e
-        .submit(&wide_join_plan(roots, WIDE_INPUTS), &request("wide-join"))
-        .unwrap();
-    let worker = e.register_worker("worker", "host").unwrap();
-    let join = id(&run, "join");
-    for name in roots {
-        assert_eq!(state(&mut e, &join), InvocationState::Waiting);
-        let admission = admit(&mut e, &worker, &id(&run, name));
-        e.complete(&succeed(&admission, name)).unwrap();
-    }
-    drain(&mut e);
-    assert_eq!(state(&mut e, &join), InvocationState::Ready);
-    let admitted = admit(&mut e, &worker, &join);
-    assert_eq!(admitted.inputs.len(), WIDE_JOIN);
-    let data: Vec<_> = admitted
-        .inputs
-        .iter()
-        .filter(|input| input.edge.kind == EdgeKind::Data)
-        .collect();
-    assert_eq!(data.len(), WIDE_INPUTS);
-    for input in data {
-        assert_eq!(input.state, InvocationState::Succeeded);
-        let evidence = input.evidence.as_ref().unwrap();
-        assert_eq!(evidence.commit, input.edge.predecessor);
-    }
-    assert!(claim(&mut e, &worker, &join).is_none());
-    e.complete(&succeed(&admitted, "join")).unwrap();
-    assert_eq!(state(&mut e, &join), InvocationState::Succeeded);
-    // Last, so the wide run does not read past these waiting roots.
-    let bound = e
-        .submit(
-            &wide_join_plan(&over[..edges], edges),
-            &request("at-the-bound"),
-        )
-        .unwrap();
-    assert_eq!(state(&mut e, &id(&bound, "join")), InvocationState::Waiting);
-    let states = |succeeded: usize| {
-        (0..edges).map(move |at| {
-            let state = if at < succeeded {
-                InvocationState::Succeeded
-            } else {
-                InvocationState::Ready
-            };
-            (state, EdgeKind::Data)
-        })
-    };
-    let rule = TriggerRule::AllSuccess;
-    assert_eq!(
-        decide::readiness(rule, states(edges - 1)),
-        trigger::Readiness::Pending
-    );
-    assert_eq!(
-        decide::readiness(rule, states(edges)),
-        trigger::Readiness::Ready
-    );
 }
 
 fn budget_and_queues<B: Backend>(h: &mut Harness<B>) {

@@ -26,6 +26,10 @@ pub(super) fn cases<B: Backend>() -> Vec<Case<B>> {
         ),
         ("a_join_reads_the_children_of_the_expansion", joins),
         (
+            "a_join_counts_every_child_of_a_full_expansion_once_inline_and_by_propagation",
+            counted_children,
+        ),
+        (
             "a_reconciled_or_cancelled_producer_seals_like_a_completion",
             reconciled_and_cancelled,
         ),
@@ -188,6 +192,59 @@ fn seals<B: Backend>(h: &mut Harness<B>) {
     // A sealed run replays its submission; nothing is rediscovered.
     assert!(e.submit(&plan, &request("run")).unwrap().replayed);
     assert_eq!(states(&mut e, &run).len(), 5);
+}
+
+/// A join after an expansion at `Limits::expansion_children` counts the
+/// sealed children once each: when the sealing completion advances it
+/// (fan-out within the bound) and when a propagation page does (fan-out 0,
+/// the children's edges still `pending` when the first child completes).
+/// It waits for the last child, never before, and each completion reads one
+/// edge of it, plus the `pending` edges once.
+fn counted_children<B: Backend>(h: &mut Harness<B>) {
+    use InvocationState as S;
+    let width = Limits::default().expansion_children;
+    let keys: Vec<String> = (0..width).map(|at| format!("k{at:05}")).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    for (name, fanout) in [("inline", Limits::default().fanout), ("deferred", 0)] {
+        let mut e = h.engine_with(Limits {
+            fanout,
+            ..Limits::default()
+        });
+        let worker = e.register_worker("worker", "host").unwrap();
+        let plan = expanding(
+            vec![
+                task("discover"),
+                join("gather", TriggerRule::AllSuccess, "discover"),
+            ],
+            "discover",
+        );
+        let run = e.submit(&plan, &request(name)).unwrap();
+        let before = h.controls.dependent_edge_reads();
+        let producer = admit(&mut e, &worker, &id(&run, "discover"));
+        e.complete(&expand(&producer, &format!("{name}-discover"), &keys))
+            .unwrap();
+        let (last, first) = keys.split_last().unwrap();
+        for key in first {
+            let admission = admit(&mut e, &worker, &id(&run, &child(key)));
+            e.complete(&succeed(&admission, &format!("{name}-{key}")))
+                .unwrap();
+        }
+        drain(&mut e);
+        assert_eq!(state(&mut e, &id(&run, "gather")), S::Waiting, "{name}");
+        let admission = admit(&mut e, &worker, &id(&run, &child(last)));
+        e.complete(&succeed(&admission, &format!("{name}-{last}")))
+            .unwrap();
+        drain(&mut e);
+        assert_eq!(state(&mut e, &id(&run, "gather")), S::Ready, "{name}");
+        // The producer's edge, every child's edge once as `pending` and
+        // once at its completion.
+        let reads = h.controls.dependent_edge_reads() - before;
+        assert!(reads <= 1 + 2 * width as u64, "{name}: {reads} edges read");
+        let gather = admit(&mut e, &worker, &id(&run, "gather"));
+        e.complete(&succeed(&gather, &format!("{name}-gather")))
+            .unwrap();
+        assert_eq!(state(&mut e, &id(&run, "gather")), S::Succeeded);
+    }
 }
 
 fn stable_identities<B: Backend>(h: &mut Harness<B>) {

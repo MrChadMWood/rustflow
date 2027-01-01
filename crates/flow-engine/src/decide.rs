@@ -9,7 +9,7 @@ use crate::generation::GenerationSettings;
 use crate::plan::SlotContract;
 use crate::protect;
 use crate::retry::RetryPolicy;
-use crate::trigger::{Readiness, evaluate};
+use crate::trigger::{self, Readiness};
 use flow_model::identity::blob_digest;
 use flow_model::native_task::{
     Cancellation, Completion, Deployment, Fence, Invocation, InvocationId, LossPolicy,
@@ -305,22 +305,18 @@ pub fn readiness(
     rule: TriggerRule,
     edges: impl IntoIterator<Item = (InvocationState, EdgeKind)>,
 ) -> Readiness {
-    let mut ordering = false;
-    let counted: Vec<InvocationState> = edges
-        .into_iter()
-        .filter_map(|(state, kind)| {
-            if kind == EdgeKind::Asset {
-                ordering |= !state.is_terminal();
-                None
-            } else if kind == EdgeKind::Expansion && state == InvocationState::Succeeded {
-                None
-            } else {
-                Some(state)
-            }
-        })
-        .collect();
-    match evaluate(rule, counted) {
-        Readiness::Ready if ordering => Readiness::Pending,
+    let counts = PredecessorCounts::of(
+        edges
+            .into_iter()
+            .map(|(state, kind)| (kind, PredecessorOutcome::of(state))),
+    );
+    counted_readiness(rule, &counts)
+}
+
+/// [`readiness`] over stored [`PredecessorCounts`].
+pub fn counted_readiness(rule: TriggerRule, counts: &PredecessorCounts) -> Readiness {
+    match trigger::decide(rule, counts) {
+        Readiness::Ready if counts.ordering > 0 => Readiness::Pending,
         decided => decided,
     }
 }
@@ -1466,8 +1462,14 @@ pub fn next_state(
     )
 }
 
-/// Evaluate waiting dependants. `settled` overlays the state a task reaches
-/// in this same transaction over the loaded predecessor states.
+/// Evaluate waiting dependants from their stored counts. Each loaded edge
+/// whose predecessor's outcome differs from what the counts count for it
+/// (`seen`) moves the counts by that one edge, written with
+/// [`Mutation::CountPredecessors`] before any settlement of the dependant.
+/// `settled` overlays the state a task reaches in this same transaction
+/// over the loaded predecessor states. The work is one step per loaded
+/// edge, so a dependant loaded once per predecessor costs its number of
+/// predecessors over the whole run, not their square.
 pub fn advance_dependents(
     dependents: &[Dependent],
     settled: Option<(&str, InvocationState)>,
@@ -1479,14 +1481,30 @@ pub fn advance_dependents(
         if row.state != InvocationState::Waiting {
             continue;
         }
-        let edges = dependent
-            .predecessors
-            .iter()
-            .map(|(task, state, kind)| match settled {
-                Some((settled, state)) if settled == task => (state, *kind),
-                _ => (*state, *kind),
+        let mut counts = dependent.counts;
+        let mut seen = Vec::new();
+        for edge in &dependent.edges {
+            let state = match settled {
+                Some((task, state)) if task == edge.predecessor => state,
+                _ => edge.state,
+            };
+            let outcome = PredecessorOutcome::of(state);
+            if outcome != edge.seen {
+                counts.remove(edge.kind, edge.seen);
+                counts.add(edge.kind, outcome);
+                seen.push((edge.predecessor.clone(), outcome));
+            }
+        }
+        if !seen.is_empty() {
+            mutations.push(Mutation::CountPredecessors {
+                run: row.id.run.clone(),
+                task: row.id.task.clone(),
+                expect: dependent.counts,
+                counts,
+                seen,
             });
-        match readiness(row.trigger_rule, edges) {
+        }
+        match counted_readiness(row.trigger_rule, &counts) {
             Readiness::Pending => {}
             Readiness::Ready => mutations.push(update(row, |set| {
                 set.state = InvocationState::Ready;

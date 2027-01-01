@@ -165,7 +165,7 @@ queries! {
     RUNNING = "SELECT count(*) FROM @invocation WHERE run = $1 AND state = 'running'";
     CLAIM_PREDECESSORS = "SELECT e.predecessor, e.kind, e.slot, e.parameter, e.optional,
         p.state, a.commit_id, a.epoch, a.attempt, a.status, a.outcome, a.accepted_at_ms,
-        e.binding
+        e.binding, e.seen
         FROM @edge e JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
         LEFT JOIN @binding b ON b.run = e.run AND b.task = e.predecessor
         LEFT JOIN @acceptance a ON a.commit_id = coalesce(b.commit_id,
@@ -202,16 +202,48 @@ queries! {
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
         i.failure, i.cancel_requested, i.writes, i.once, i.placement, i.checkpoint, i.assets,
-        i.gate
+        i.gate, i.predecessors_open, i.predecessors_succeeded, i.predecessors_failed,
+        i.predecessors_skipped, i.predecessors_ordering
         FROM @invocation i JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON i.run = k.run AND i.task = k.task
         WHERE i.state = 'waiting' ORDER BY i.run, i.task /*lock*/ FOR UPDATE OF i";
-    // Always a statement after `WAITING`, so it sees every commit before the lock.
-    DEPENDANT_PREDECESSORS = "SELECT e.run, e.task, e.predecessor, p.state, e.kind
+    // Always a statement after `WAITING`, so it sees every commit before the
+    // lock. With `$3` only the edge from that predecessor.
+    DEPENDANT_PREDECESSORS = "SELECT e.run, e.task, e.predecessor, p.state, e.kind, e.seen
         FROM @edge e JOIN unnest($1::text[], $2::text[]) AS k(run, task)
           ON e.run = k.run AND e.task = k.task
         JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
-        WHERE e.binding = 0 ORDER BY e.run, e.task, e.predecessor";
+        WHERE e.binding = 0
+        ORDER BY e.run, e.task, e.predecessor";
+    // The edge from $3 and the edges not counted yet (partial index
+    // `edge_pending`), each by its own index.
+    DEPENDANT_EDGE = "SELECT e.run, e.task, e.predecessor, p.state, e.kind, e.seen
+        FROM @edge e JOIN unnest($1::text[], $2::text[]) AS k(run, task)
+          ON e.run = k.run AND e.task = k.task
+        JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
+        WHERE e.binding = 0 AND e.predecessor = $3::text
+        UNION ALL
+        SELECT e.run, e.task, e.predecessor, p.state, e.kind, e.seen
+        FROM @edge e JOIN unnest($1::text[], $2::text[]) AS k(run, task)
+          ON e.run = k.run AND e.task = k.task
+        JOIN @invocation p ON p.run = e.run AND p.task = e.predecessor
+        WHERE e.binding = 0 AND e.seen IN ('pending') AND e.predecessor <> $3::text
+        ORDER BY 1, 2, 3";
+    // Written only under the invocation's own lock (4 or 6).
+    COUNT_PREDECESSORS = "UPDATE @invocation i SET predecessors_open = k.open,
+        predecessors_succeeded = k.succeeded, predecessors_failed = k.failed,
+        predecessors_skipped = k.skipped, predecessors_ordering = k.ordering
+        FROM unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::bigint[],
+          $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[], $11::bigint[],
+          $12::bigint[])
+          AS k(run, task, was_open, was_succeeded, was_failed, was_skipped, was_ordering,
+            open, succeeded, failed, skipped, ordering)
+        WHERE i.run = k.run AND i.task = k.task AND i.predecessors_open = k.was_open
+          AND i.predecessors_succeeded = k.was_succeeded AND i.predecessors_failed = k.was_failed
+          AND i.predecessors_skipped = k.was_skipped AND i.predecessors_ordering = k.was_ordering";
+    SEE_EDGES = "UPDATE @edge e SET seen = k.seen
+        FROM unnest($3::text[], $4::text[]) AS k(predecessor, seen)
+        WHERE e.run = $1 AND e.task = $2 AND e.predecessor = k.predecessor AND e.binding = 0";
     RUN_PAGE = "SELECT i.run, i.revision, i.task, i.state, i.epoch, i.retries_used,
         i.not_before_ms, i.deadline_at_ms, i.attempt_timeout_ms, i.definition, i.inputs,
         i.output_contract, i.output_slots, i.loss_policy, i.queue, i.trigger_rule, i.retry,
@@ -313,16 +345,18 @@ queries! {
     INSERT_INVOCATIONS = "INSERT INTO @invocation (run, revision, task, state, epoch,
         retries_used, not_before_ms, deadline_at_ms, attempt_timeout_ms, definition, inputs,
         output_contract, output_slots, loss_policy, queue, trigger_rule, retry, failure,
-        cancel_requested, writes, once, placement, checkpoint, assets, gate)
-        SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[],
-        $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[], $11::text[],
-        $12::text[], $13::text[], $14::text[], $15::text[], $16::text[], $17::text[],
-        $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[], $23::text[],
-        $24::text[], $25::text[])";
+        cancel_requested, writes, once, placement, checkpoint, assets, gate,
+        predecessors_open, predecessors_succeeded, predecessors_failed, predecessors_skipped,
+        predecessors_ordering)
+        SELECT *, 0, 0, 0, 0, 0 FROM unnest($1::text[], $2::text[], $3::text[], $4::text[],
+        $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::text[],
+        $11::text[], $12::text[], $13::text[], $14::text[], $15::text[], $16::text[],
+        $17::text[], $18::text[], $19::boolean[], $20::text[], $21::boolean[], $22::text[],
+        $23::text[], $24::text[], $25::text[])";
     INSERT_EDGES = "INSERT INTO @edge (run, task, predecessor, kind, slot, parameter, optional,
-        binding)
+        binding, seen)
         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-        $6::text[], $7::boolean[], $8::bigint[])";
+        $6::text[], $7::boolean[], $8::bigint[], $9::text[])";
     INSERT_WORKER = "INSERT INTO @worker (incarnation, deployment_incarnation, logical_id,
         host, registered_at_ms, capability_revision, drain_requested_at_ms, last_seen_at_ms,
         named, exited_at_ms)
@@ -1441,9 +1475,14 @@ impl PostgresTx<'_> {
         self.attempt(Q::ATTEMPT_AT, &[&row.id.run, &row.id.task, &row.epoch])
     }
 
-    /// Lock the `waiting` invocations among `keys`, then read their
-    /// predecessors' states in a later statement.
-    fn waiting_dependents(&mut self, keys: &[(String, String)]) -> StoreResult<Vec<Dependent>> {
+    /// Lock the `waiting` invocations among `keys`, then read their counts
+    /// and, in a later statement, their edges from `from` (every edge
+    /// when `None`) with the predecessors' states.
+    fn waiting_dependents(
+        &mut self,
+        keys: &[(String, String)],
+        from: Option<&str>,
+    ) -> StoreResult<Vec<Dependent>> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
@@ -1452,32 +1491,56 @@ impl PostgresTx<'_> {
         let locked = self
             .query(Q::WAITING, &[&runs, &tasks])?
             .iter()
-            .map(invocation)
+            .map(|row| {
+                Ok((
+                    invocation(row)?,
+                    PredecessorCounts {
+                        open: get(row, 25)?,
+                        succeeded: get(row, 26)?,
+                        failed: get(row, 27)?,
+                        skipped: get(row, 28)?,
+                        ordering: get(row, 29)?,
+                    },
+                ))
+            })
             .collect::<StoreResult<Vec<_>>>()?;
         if locked.is_empty() {
             return Ok(Vec::new());
         }
-        let runs: Vec<&str> = locked.iter().map(|row| row.id.run.as_str()).collect();
-        let tasks: Vec<&str> = locked.iter().map(|row| row.id.task.as_str()).collect();
-        let edges = self.query(Q::DEPENDANT_PREDECESSORS, &[&runs, &tasks])?;
+        let runs: Vec<&str> = locked.iter().map(|(row, _)| row.id.run.as_str()).collect();
+        let tasks: Vec<&str> = locked.iter().map(|(row, _)| row.id.task.as_str()).collect();
+        let edges = match from {
+            None => self.query(Q::DEPENDANT_PREDECESSORS, &[&runs, &tasks])?,
+            Some(from) => self.query(Q::DEPENDANT_EDGE, &[&runs, &tasks, &from])?,
+        };
         let mut dependents: Vec<Dependent> = locked
             .into_iter()
-            .map(|row| Dependent {
+            .map(|(row, counts)| Dependent {
                 invocation: row,
-                predecessors: Vec::new(),
+                counts,
+                edges: Vec::new(),
             })
             .collect();
+        // Both are ordered by `(run, task)`: walk them together.
+        let mut at = 0;
         for edge in &edges {
             let (run, task): (String, String) = (get(edge, 0)?, get(edge, 1)?);
+            while dependents.get(at).is_some_and(|d| {
+                (d.invocation.id.run.as_str(), d.invocation.id.task.as_str())
+                    < (run.as_str(), task.as_str())
+            }) {
+                at += 1;
+            }
             let dependent = dependents
-                .iter_mut()
-                .find(|d| d.invocation.id.run == run && d.invocation.id.task == task)
+                .get_mut(at)
+                .filter(|d| d.invocation.id.run == run && d.invocation.id.task == task)
                 .ok_or_else(|| corrupt("predecessor of an unlocked dependant"))?;
-            dependent.predecessors.push((
-                get(edge, 2)?,
-                word(edge, 3, InvocationState::parse)?,
-                word(edge, 4, EdgeKind::parse)?,
-            ));
+            dependent.edges.push(DependentEdge {
+                predecessor: get(edge, 2)?,
+                state: word(edge, 3, InvocationState::parse)?,
+                kind: word(edge, 4, EdgeKind::parse)?,
+                seen: word(edge, 5, PredecessorOutcome::parse)?,
+            });
         }
         Ok(dependents)
     }
@@ -1624,6 +1687,7 @@ impl Tx for PostgresTx<'_> {
                         parameter: get(r, 3)?,
                         optional: get(r, 4)?,
                         binding: get(r, 12)?,
+                        seen: word(r, 13, PredecessorOutcome::parse)?,
                     },
                     state: word(r, 5, InvocationState::parse)?,
                     acceptance,
@@ -1678,7 +1742,7 @@ impl Tx for PostgresTx<'_> {
                         .into_iter()
                         .map(|task| (id.run.clone(), task))
                         .collect();
-                    Dependents::Loaded(self.waiting_dependents(&keys)?)
+                    Dependents::Loaded(self.waiting_dependents(&keys, Some(&id.task))?)
                 };
                 (prior, dependents)
             }
@@ -1905,7 +1969,7 @@ impl Tx for PostgresTx<'_> {
         // cursor meanwhile (it waited for that one's lock 6) evaluated
         // these successors itself: the page is reported moved, and the
         // step writes nothing.
-        let dependents = self.waiting_dependents(&keys)?;
+        let dependents = self.waiting_dependents(&keys, Some(&row.task))?;
         let current = self.query_opt(Q::PROPAGATION, &[&row.run, &row.task])?;
         let moved = match current.map(|current| get::<Option<String>>(&current, 0)) {
             Some(Ok(after)) => after != row.after,
@@ -1945,7 +2009,7 @@ impl Tx for PostgresTx<'_> {
             .collect::<StoreResult<Vec<_>>>()?;
         let more = keys.len() > limit as usize;
         keys.truncate(limit as usize);
-        let dependents = self.waiting_dependents(&keys)?;
+        let dependents = self.waiting_dependents(&keys, None)?;
         let next = match keys.last() {
             Some((run, task)) if more => {
                 // The cursor names a position; its revision is that of the
@@ -3151,8 +3215,11 @@ impl Tx for PostgresTx<'_> {
             ));
         }
         let mut mutations = mutations.into_iter().peekable();
+        // A submission's initial counts: no edge to move, so after the
+        // inserts of the same run of mutations.
+        let initial = |mutation: &Mutation| matches!(mutation, Mutation::CountPredecessors { seen, .. } if seen.is_empty());
         while let Some(mutation) = mutations.next() {
-            let (mut invocations, mut edges) = (Vec::new(), Vec::new());
+            let (mut invocations, mut edges, mut counts) = (Vec::new(), Vec::new(), Vec::new());
             match mutation {
                 Mutation::InsertInvocation(row) => invocations.push(row),
                 Mutation::InsertEdge(row) => edges.push(row),
@@ -3174,17 +3241,30 @@ impl Tx for PostgresTx<'_> {
             }
             // Inserts into two tables without keys between them commute, so
             // a run of them is written as one statement per table.
-            while let Some(Mutation::InsertInvocation(_) | Mutation::InsertEdge(_)) =
-                mutations.peek()
-            {
+            while let Some(next) = mutations.peek() {
+                if !matches!(
+                    next,
+                    Mutation::InsertInvocation(_) | Mutation::InsertEdge(_)
+                ) && !initial(next)
+                {
+                    break;
+                }
                 match mutations.next() {
                     Some(Mutation::InsertInvocation(row)) => invocations.push(row),
                     Some(Mutation::InsertEdge(row)) => edges.push(row),
+                    Some(Mutation::CountPredecessors {
+                        run,
+                        task,
+                        expect,
+                        counts: to,
+                        ..
+                    }) => counts.push((run, task, expect, to)),
                     _ => unreachable!("peeked"),
                 }
             }
             self.insert_invocations(invocations)?;
             self.insert_edges(edges)?;
+            self.count_predecessors(counts)?;
         }
         Ok(())
     }
@@ -3303,6 +3383,42 @@ impl PostgresTx<'_> {
                 &optional(|r| r.parameter.as_deref()),
                 &rows.iter().map(|r| r.optional).collect::<Vec<_>>(),
                 &rows.iter().map(|r| r.binding).collect::<Vec<_>>(),
+                &text(|r| r.seen.as_str()),
+            ],
+        )
+    }
+
+    /// `CountPredecessors` without edges, one statement for all of them.
+    fn count_predecessors(
+        &mut self,
+        rows: Vec<(String, String, PredecessorCounts, PredecessorCounts)>,
+    ) -> StoreResult<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let text = |f: fn(&(String, String, PredecessorCounts, PredecessorCounts)) -> &str| {
+            rows.iter().map(f).collect::<Vec<_>>()
+        };
+        let int = |f: fn(&(String, String, PredecessorCounts, PredecessorCounts)) -> i64| {
+            rows.iter().map(f).collect::<Vec<_>>()
+        };
+        self.rows(
+            "predecessor counts changed",
+            Q::COUNT_PREDECESSORS,
+            rows.len(),
+            &[
+                &text(|r| &r.0),
+                &text(|r| &r.1),
+                &int(|r| r.2.open),
+                &int(|r| r.2.succeeded),
+                &int(|r| r.2.failed),
+                &int(|r| r.2.skipped),
+                &int(|r| r.2.ordering),
+                &int(|r| r.3.open),
+                &int(|r| r.3.succeeded),
+                &int(|r| r.3.failed),
+                &int(|r| r.3.skipped),
+                &int(|r| r.3.ordering),
             ],
         )
     }
@@ -3363,6 +3479,29 @@ impl PostgresTx<'_> {
             ),
             Mutation::InsertInvocation(row) => self.insert_invocations(vec![row]),
             Mutation::InsertEdge(row) => self.insert_edges(vec![row]),
+            Mutation::CountPredecessors {
+                run,
+                task,
+                expect,
+                counts,
+                seen,
+            } => {
+                self.count_predecessors(vec![(run.clone(), task.clone(), expect, counts)])?;
+                if seen.is_empty() {
+                    return Ok(());
+                }
+                let (predecessors, outcomes): (Vec<String>, Vec<&str>) = seen
+                    .into_iter()
+                    .map(|(predecessor, outcome)| (predecessor, outcome.as_str()))
+                    .unzip();
+                let expected = predecessors.len();
+                self.rows(
+                    "counted edge missing",
+                    Q::SEE_EDGES,
+                    expected,
+                    &[&run, &task, &predecessors, &outcomes],
+                )
+            }
             Mutation::InsertWorker(row) => self.one(
                 "worker",
                 Q::INSERT_WORKER,

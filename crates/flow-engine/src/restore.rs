@@ -13,7 +13,8 @@
 //! request names a run that exists or its tombstone, and each sensor's
 //! latest evaluator run exists; each source's polls and each consumer's
 //! applications name what they were given (a stored materialization, or
-//! one retention removed with its run). Activation revalidates in its
+//! one retention removed with its run); each waiting invocation's
+//! predecessor counts agree with its edges. Activation revalidates in its
 //! own write transaction, refuses while an unsettled invocation carries an
 //! absolute deadline (a restore never renews a cutoff on another clock), then
 //! records a fresh incarnation that was never recorded before and settles
@@ -126,10 +127,36 @@ fn scan<T: Tx + ?Sized>(
         after_hold = Some((last.run.clone(), last.task.clone(), last.epoch));
         report.open_holds += holds.len() as u64;
     }
+    scan_readiness(tx, report)?;
     scan_automation(tx, report)?;
     scan_partitions(tx, report)?;
     scan_orders(tx, report)?;
     scan_capture(tx, report)
+}
+
+/// Each waiting invocation's predecessor counts are the sum of what its
+/// first edges' `seen` outcomes count. An edge whose predecessor has since
+/// settled is no problem: the next propagation or reconcile moves it.
+fn scan_readiness<T: Tx + ?Sized>(tx: &mut T, report: &mut RestoreReport) -> StoreResult<()> {
+    let mut after: Option<InvocationId> = None;
+    loop {
+        let page = tx.load_waiting(after.as_ref(), PAGE)?;
+        for dependent in &page.dependents {
+            let counted =
+                PredecessorCounts::of(dependent.edges.iter().map(|edge| (edge.kind, edge.seen)));
+            if counted != dependent.counts {
+                let id = &dependent.invocation.id;
+                report.problems.push(format!(
+                    "invocation {}/{}: predecessor counts {:?} disagree with its edges {:?}",
+                    id.run, id.task, dependent.counts, counted
+                ));
+            }
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(()),
+        }
+    }
 }
 
 /// The streams a stored gate names: every string under a `stream` key.

@@ -127,6 +127,94 @@ vocabulary! {
 }
 
 vocabulary! {
+    /// How one predecessor counts in its dependant's trigger rule:
+    /// `failed` stands for `failed`, `upstream_failed` and `cancelled`, and
+    /// `open` for every state that is not terminal. A first edge
+    /// (`binding = 0`) stores the outcome its dependant's
+    /// [`PredecessorCounts`] last counted for it (`edge.seen`).
+    PredecessorOutcome {
+        Open => "open",
+        Succeeded => "succeeded",
+        Failed => "failed",
+        Skipped => "skipped",
+        // Only as `edge.seen`: an edge an expansion's sealing inserted that
+        // no count includes yet. The first readiness load of its dependant
+        // returns it ([`crate::Dependent`]) and counts it.
+        Pending => "pending",
+    }
+}
+
+impl PredecessorOutcome {
+    pub const fn of(state: InvocationState) -> Self {
+        use InvocationState as S;
+        match state {
+            S::Succeeded => Self::Succeeded,
+            S::Failed | S::UpstreamFailed | S::Cancelled => Self::Failed,
+            S::Skipped => Self::Skipped,
+            S::Waiting | S::Ready | S::Running | S::Deferred | S::RetryWait | S::Held => Self::Open,
+        }
+    }
+}
+
+/// What a dependant's trigger rule reads, kept on its invocation row
+/// (`invocation.predecessors_*`) so that a predecessor's terminal state is
+/// one counter move, not a read of every predecessor. It is the sum, over
+/// the dependant's first edges, of each edge's `seen` outcome: `data` and
+/// `control` edges count by outcome, an `asset` edge only orders while its
+/// producer is open, an `expansion` edge counts as its producer until the
+/// producer succeeds and for nothing afterwards (the `control` edges to the
+/// sealed children count then), and a `pending` edge counts for nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PredecessorCounts {
+    pub open: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    /// `asset` edges whose producer is open.
+    pub ordering: i64,
+}
+
+impl PredecessorCounts {
+    /// The counts of `edges`, each `(kind, outcome)`.
+    pub fn of(edges: impl IntoIterator<Item = (EdgeKind, PredecessorOutcome)>) -> Self {
+        let mut counts = Self::default();
+        for (kind, outcome) in edges {
+            counts.add(kind, outcome);
+        }
+        counts
+    }
+
+    pub fn add(&mut self, kind: EdgeKind, outcome: PredecessorOutcome) {
+        self.shift(kind, outcome, 1);
+    }
+
+    pub fn remove(&mut self, kind: EdgeKind, outcome: PredecessorOutcome) {
+        self.shift(kind, outcome, -1);
+    }
+
+    /// The counted edges (`data` and `control`).
+    pub fn total(&self) -> i64 {
+        self.open + self.succeeded + self.failed + self.skipped
+    }
+
+    fn shift(&mut self, kind: EdgeKind, outcome: PredecessorOutcome, by: i64) {
+        use PredecessorOutcome as O;
+        let slot = match (kind, outcome) {
+            (_, O::Pending) => return,
+            (EdgeKind::Asset, O::Open) => &mut self.ordering,
+            // A producer that is no longer open orders nothing.
+            (EdgeKind::Asset, _) => return,
+            (EdgeKind::Expansion, O::Succeeded) => return,
+            (_, O::Open) => &mut self.open,
+            (_, O::Succeeded) => &mut self.succeeded,
+            (_, O::Failed) => &mut self.failed,
+            (_, O::Skipped) => &mut self.skipped,
+        };
+        *slot += by;
+    }
+}
+
+vocabulary! {
     /// What an `event_outbox` row reports. One row per transition, never per replay.
     EventKind {
         Succeeded => "succeeded",
@@ -860,6 +948,11 @@ pub struct EdgeRow {
     /// Ordinal of this edge among the task's edges from one predecessor:
     /// 0, or 1, 2, ... for further parameters bound to the same producer.
     pub binding: i64,
+    /// On a first edge (`binding = 0`), the predecessor's outcome as the
+    /// task's [`PredecessorCounts`] count it; it moves only with them
+    /// ([`crate::Mutation::CountPredecessors`]). Further bindings keep the
+    /// value they were inserted with and are never read.
+    pub seen: PredecessorOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
