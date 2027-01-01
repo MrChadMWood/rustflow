@@ -197,7 +197,7 @@ def values(case):
         tasks = case.inspect(report["runs"]["started"], target)["tasks"]
         require(tasks["consume"]["state"] == "succeeded"
                 and tasks["consume"]["value"] == total, f"{target}: {tasks}")
-    objects = case.project / ".rflow/artifacts/objects"
+    objects = case.project / ".rflow/artifacts/sha256"
     require(objects.is_dir() and any(path.is_file() for path in objects.rglob("*")),
             "the local target's directory holds no object")
     keys = [key for key, _, _ in case.minio.versions(BUCKET, "values/team/")]
