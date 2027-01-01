@@ -86,6 +86,11 @@ PAGES = {
     f"{TUTORIAL}/backfill.md": "orders",
     f"{TUTORIAL}/shared.md": "orders",
     f"{TUTORIAL}/observe.md": "orders",
+    "guides/automate/projects.md": "project",
+    "guides/automate/plan-apply.md": "plan-apply",
+    "guides/automate/schedules.md": "schedules",
+    "guides/automate/triggers.md": "triggers",
+    "guides/automate/backfills.md": "backfills",
 }
 # Pages another installed journey runs, with the journey.
 OTHER_LANES = {
@@ -114,8 +119,6 @@ UNRUN = {
     "guides/author/yaml.md": "its commands are run by journeys that do not read the page",
     "guides/data/partitions.md": "its commands are run by journeys that do not read the page",
     "guides/data/consumers.md": "its commands are run by journeys that do not read the page",
-    "guides/automate/projects.md": "its commands are run by journeys that do not read the page",
-    "guides/automate/schedules.md": "its commands are run by journeys that do not read the page",
     "guides/deploy/shared-deployment.md": "its commands are run by journeys that do not read the page",
     "guides/deploy/retention.md": "its commands are run by journeys that do not read the page",
 }

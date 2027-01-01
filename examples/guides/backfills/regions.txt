@@ -1,0 +1,4 @@
+# one region per line
+us
+eu
+apac

@@ -68,9 +68,12 @@ PUBLIC_PAGES = {
     "Cancel work": "guides/run/cancel.md",
     "Run workers on a shared deployment": "guides/deploy/shared-deployment.md",
     "Lay out a project": "guides/automate/projects.md",
+    "Plan and apply": "guides/automate/plan-apply.md",
     "Set up a first project target": "guides/deploy/scheduled-command.md",
     "Keep and remove old runs, values and artifacts": "guides/deploy/retention.md",
     "Run flows on a schedule": "guides/automate/schedules.md",
+    "Start a flow when something happens": "guides/automate/triggers.md",
+    "Backfill": "guides/automate/backfills.md",
     "Partition assets": "guides/data/partitions.md",
     "Load each new version once": "guides/data/consumers.md",
     "Project file": "reference/project-file.md",
@@ -147,7 +150,10 @@ NAV_SECTIONS = {
         ]),
         ("Automate", [
             "guides/automate/projects.md",
+            "guides/automate/plan-apply.md",
             "guides/automate/schedules.md",
+            "guides/automate/triggers.md",
+            "guides/automate/backfills.md",
         ]),
         ("Deploy and operate", [
             "guides/deploy/scheduled-command.md",
