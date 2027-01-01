@@ -373,6 +373,12 @@ class Worker:
         self.output.seek(0)
         require(code == 0, f"{self.name}: exit {code}: {self.output.read()[-2000:]!r}")
 
+    def tail(self):
+        """The end of this worker's output so far."""
+        self.output.flush()
+        with open(self.output.name, "rb") as output:
+            return output.read()[-2000:]
+
     def kill(self):
         os.killpg(self.process.pid, signal.SIGKILL)
         self.process.wait()
@@ -443,7 +449,8 @@ class Case:
             value = predicate()
             if value:
                 return value
-            require(not ended, f"every process exited before {what}")
+            require(not ended, f"every process exited before {what}: " + "; ".join(
+                f"{p.name} exit {p.process.returncode}: {p.tail()!r}" for p in processes))
             time.sleep(0.1)
 
     def count(self, table, where):

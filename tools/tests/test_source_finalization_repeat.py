@@ -114,10 +114,10 @@ class SourceFinalizationRepeat(unittest.TestCase):
         self.check_source_construction_loss(recover=True, selected=True)
 
     def check_source_construction_loss(self, recover=False, failed=False, lose_birth=False, lose_child=False, selected=False):
-        # Only the closed-child case has expiry as its oracle: it waits for the
-        # recorded overall deadline. The others prove identities and replay, so
-        # their budget sits inside the raised profile owner lifetime.
-        overall, segment = ('30000', '30000') if lose_child else ('600000', '300000')
+        # The budget sits inside the raised profile owner lifetime, so no
+        # segment expires under load. Only the closed-child case has expiry as
+        # its oracle: it moves the invocation clock of the later drivers past
+        # the recorded overall deadline instead of waiting for it.
         self.enable_source_recovery(invocation=True, successor=True, birth=recover)
         db = self.workspace / 'metadata.sqlite'
         with database(db) as connection:
@@ -131,7 +131,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                                       invocation_policy=dict(version=2,
                                           clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
                                           recovery='QUIESCENT_NEVER_ADMITTED:1', maximum_segments='3',
-                                          overall_deadline_ms=overall, segment_deadline_ms=segment)))
+                                          overall_deadline_ms='600000', segment_deadline_ms='300000')))
         if selected:
             command['arguments']['targets'] = [dict(task_path='produce',output_name='result')]
         request = self.root / 'construction-request.json'
@@ -300,9 +300,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
                         if lose_child:
                             closed = self.lose_source_successor([*argv,'recover-source-closed'],'SOURCE_SUCCESSOR_CHILD_CLOSED')
                             self.assertEqual(closed['workflow']['execution'],'SUCCEEDED')
-                            delay = max(0,(int(parent['invocation_budget']['deadline_lower_ms'])-boottime_lower_ms())/1000)+0.1
-                            time.sleep(delay)
-                            resumed = subprocess.run([*argv,'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
+                            resumed = subprocess.run([*argv,'recover'],env=self.past_overall_deadline(command),capture_output=True,text=True)
                         else:
                             resumed = subprocess.run([*argv,'recover-source'],capture_output=True,text=True)
                         self.assertEqual(resumed.returncode,0,resumed.stdout+resumed.stderr)
@@ -379,13 +377,12 @@ class SourceFinalizationRepeat(unittest.TestCase):
                        arguments=dict(source=str(self.source), interpreter=sys.executable,
                                        cwd=str(self.root), trust_project=True))
         if before_steps:
-            # Only the closed-successor case has expiry as its oracle: it waits
-            # for its own recorded overall deadline. Every other case proves the
-            # anchor, origin and segment count, so its budget sits inside the
-            # raised profile owner lifetime and no segment expires under load.
-            overall, segment = ('30000', '30000') if successor_stop=='closed' else ('600000', '300000')
+            # The budget sits inside the raised profile owner lifetime, so no
+            # segment expires under load. Only the closed-successor case has
+            # expiry as its oracle: it moves the invocation clock of the later
+            # drivers past its recorded overall deadline instead of waiting.
             command['arguments']['invocation_policy']=dict(version=2,clock_kind='LINUX_BOOTTIME_TIME_NAMESPACE_CS:2',
-                recovery='QUIESCENT_NEVER_ADMITTED:1',maximum_segments='3',overall_deadline_ms=overall,segment_deadline_ms=segment)
+                recovery='QUIESCENT_NEVER_ADMITTED:1',maximum_segments='3',overall_deadline_ms='600000',segment_deadline_ms='300000')
         request = self.root / 'request.json'
         request.write_text(json.dumps(command))
         observations = []
@@ -613,13 +610,11 @@ class SourceFinalizationRepeat(unittest.TestCase):
             self.assertEqual(observed['workflow']['execution'],'SUCCEEDED')
             with database(db) as connection:
                 self.assertIsNone(connection.execute('SELECT terminal_sequence FROM source_commands').fetchone()[0])
-            # The second controller is physically gone before this wait. Metadata
-            # closure must authenticate historical evidence after overall expiry:
-            # wait until the recorded overall deadline has passed on BOOTTIME.
-            deadline_ms=int(intended['invocation_budget']['deadline_lower_ms'])
-            while boottime_lower_ms()<=deadline_ms+100:
-                time.sleep(max(0.01,(deadline_ms+100-boottime_lower_ms())/1000))
-            recovered=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
+            # The second controller is physically gone. Metadata closure must
+            # authenticate historical evidence after overall expiry: every
+            # later driver observes the invocation clock past the recorded
+            # overall deadline.
+            recovered=subprocess.run([*argv[:-1],'recover'],env=self.past_overall_deadline(command),capture_output=True,text=True)
         else:
             recovered=subprocess.run(argv,capture_output=True,text=True)
         self.assertEqual(recovered.returncode,0,recovered.stdout+recovered.stderr)
@@ -671,7 +666,7 @@ class SourceFinalizationRepeat(unittest.TestCase):
         inspected=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(inspected.returncode,0,inspected.stdout+inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['data'],result)
-        replay=subprocess.run([*argv[:-1],'recover'],env={'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
+        replay=subprocess.run([*argv[:-1],'recover'],env=self.past_overall_deadline(command) if stop=='closed' else {'PATH':'/nonexistent','HOME':str(self.root)},capture_output=True,text=True)
         self.assertEqual(replay.returncode,0,replay.stdout+replay.stderr)
         self.assertEqual(json.loads(replay.stdout)['result'],result)
         with database(db) as connection:
@@ -744,6 +739,22 @@ class SourceFinalizationRepeat(unittest.TestCase):
                 restored=subprocess.run(source_argv(self,'inspect',intent=command['command_id']),capture_output=True,text=True)
                 self.assertEqual(restored.returncode,0,restored.stdout+restored.stderr)
                 self.assertEqual(json.loads(restored.stdout)['data'],result)
+
+    def past_overall_deadline(self, command):
+        """The environment of a driver that observes its invocation clock past
+        the overall deadline of `command`'s policy, with no PATH.
+
+        The expiry is the oracle, so the test moves the driver's clock
+        (`SOURCE_FINALIZATION_CLOCK_ADVANCE`) rather than waiting: an
+        observation is now plus the advance, the anchor was observed before
+        now, so it lies past anchor plus the overall deadline however long
+        the steps before took."""
+        advance = self.root / 'expiry-advance'
+        overall = int(command['arguments']['invocation_policy']['overall_deadline_ms'])
+        staged = self.root / 'expiry-advance.tmp'
+        staged.write_text(str(overall + 1000))
+        staged.replace(advance)
+        return {'PATH':'/nonexistent','HOME':str(self.root),'SOURCE_FINALIZATION_CLOCK_ADVANCE':str(advance)}
 
     def lose_source_successor(self,argv,state):
         stderr_path=self.root / (argv[-1]+'.stderr')
