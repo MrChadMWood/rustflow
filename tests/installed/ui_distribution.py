@@ -264,8 +264,7 @@ def metadata_check(wheel, root):
         require(f"rflow-ui {wrong} does not match rflow {version}" in result.stderr
                 and f'pip install "rflow[ui]=={version}"' in result.stderr,
                 f"{verb} mismatch: {result.stderr!r}")
-    run([venv.dir / "bin/rflow", "inspect", "--db", work / "run.sqlite"], venv.env, work)
-    run([venv.dir / "bin/rflow", "runs", "list", "--db", work / "run.sqlite"], venv.env, work)
+    inspect_newest(venv, work)
 
     # The matching version again, with one changed web file: the engine
     # refuses it before writing, on each export path that verifies the files.
@@ -280,10 +279,18 @@ def metadata_check(wheel, root):
             result = venv.catalog(verb, argv, code=2)
             require("UI_FILES_INVALID" in result.stdout + result.stderr,
                     f"{verb} tampered: {result.stderr!r}")
-    run([venv.dir / "bin/rflow", "inspect", "--db", work / "run.sqlite"], venv.env, work)
+    inspect_newest(venv, work)
     print(f"metadata: rflow and rflow-ui {version} resolve offline from the cut's two wheels; "
           f"a mismatched rflow-ui is refused by {len(exports)} catalog exports and a changed "
           "web file by the engine")
+
+
+def inspect_newest(venv, work):
+    """List the tutorial's runs and inspect the newest: neither uses browser files."""
+    rflow, db = venv.dir / "bin/rflow", work / "run.sqlite"
+    listed = run([rflow, "runs", "list", "--db", db, "--newest", "--limit", "1"], venv.env, work)
+    newest = json.loads(listed.stdout)["runs"][0]["run"]
+    run([rflow, "inspect", "--db", db, "--run-id", newest], venv.env, work)
 
 
 def catalog_exports(venv, work):
