@@ -1,6 +1,6 @@
 # Create a shared deployment
-<!-- generated: status shared-deployment run-context -->
-<!-- end generated: status shared-deployment run-context -->
+<!-- generated: status shared-deployment -->
+<!-- end generated: status shared-deployment -->
 
 A shared deployment is one schema of a PostgreSQL database that workers on
 several hosts use to run the same project. Create one when more than one
@@ -86,6 +86,9 @@ rflow deploy submit --flow orders --run-id orders-1 --param day=2026-12-25 --tar
 ```text title="Standard error, exit status 2"
 rflow: DEPLOY_RUN_CONFLICT: the run id names another submission
 ```
+
+A task reads the parameters with `run_context()`; see
+[Read run parameters](../author/run-context.md).
 
 ## Let the first run create the schema
 
