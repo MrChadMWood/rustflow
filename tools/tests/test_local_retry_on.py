@@ -15,11 +15,13 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
 from rflow import _engine_worker, _values, local
-from rflow.local import RetryTask, Throttled
+from rflow.local import RetryTask
+from local_plan_check import use_engine
 
 _IMPORT = "from rflow.local import task\n"
 _VALID = _IMPORT + "@task\ndef source():\n    return False\n"
@@ -86,6 +88,24 @@ class Declaration(unittest.TestCase):
         for on in ([], ["Nope"], ["E", "E"], "TimeoutError"):
             with self.subTest(on=on):
                 self.assertIsNone(local._literal_retry_policy({"delay_ms": 1, "on": on}))
+
+
+class YamlDeclaration(unittest.TestCase):
+    def test_a_manifest_lists_the_same_names_with_the_key_quoted(self):
+        use_engine(self)
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "tasks.py").write_text("def load():\n    return 1\n", encoding="utf-8")
+        (folder / "dag.yml").write_text(textwrap.dedent("""\
+            schema_version: 1
+            dag_id: sales
+            producers:
+              load:
+                callable: tasks.load
+                retry: {delay_ms: 5, "on": [requests.exceptions.Timeout, ConnectionError]}
+        """), encoding="utf-8")
+        [load] = local.plan(folder / "tasks.py", yaml=folder / "dag.yml")["tasks"]
+        self.assertEqual(load["retry"], {"delay_ms": 5,
+                                         "on": ["ConnectionError", "requests.exceptions.Timeout"]})
 
 
 class Outer:
