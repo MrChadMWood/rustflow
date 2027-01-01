@@ -76,6 +76,27 @@ const MIN_IDLE: Duration = Duration::from_millis(1);
 const VALUE_CACHE: usize = 1024;
 /// Times a completion naming objects the sweep is removing is tried again.
 const STORE_AGAIN_ROUNDS: u32 = 3;
+/// The most commands one commit group carries (see [`Group`]). A group
+/// holds the store's writer lock from its first write to its commit, so it
+/// stays short: one pass's completions and claims, at most this many.
+const GROUP_COMMANDS: usize = 16;
+
+/// The commit group of one loop pass ([`Engine::group`]): the completions
+/// of the bodies that finished and the claims they make possible share one
+/// durable commit, on a store that groups (SQLite, whose writer lock is its
+/// whole lock order). Nothing the group decided is acted on before it
+/// commits: its claims are started, and its completions counted, only then.
+#[derive(Default)]
+struct Group {
+    /// The store holds an open group for this worker.
+    open: bool,
+    /// Commands sent in the group.
+    commands: usize,
+    /// Completions the group accepted, with their outcome.
+    accepted: Vec<(Envelope, OutcomeStatus)>,
+    /// Claims the group admitted, each with the lease clock before it.
+    claimed: Vec<(Admission, Instant)>,
+}
 
 struct Job {
     attempt: Attempt,
@@ -536,6 +557,16 @@ struct Worker<'a, S: Store> {
     /// Since the worker last made progress, it has already run the
     /// automation pass an idle exit asks for when an automation is due.
     exit_automated: bool,
+    /// The open commit group.
+    group: Group,
+    /// Completions and claims may join a group now: the part of a loop pass
+    /// from its finished bodies to its last claim.
+    grouping: bool,
+    /// The store groups commands; `false` once it answered that it does not.
+    groups: bool,
+    /// A body that finished while the loop waited, settled at the start of
+    /// the next pass with the others.
+    arrived: Option<Done>,
 }
 
 /// What the look at the store before an idle exit found.
@@ -835,6 +866,10 @@ pub(super) fn run<S: Store>(
         exit_taken: Vec::new(),
         unsure: false,
         exit_automated: false,
+        group: Group::default(),
+        grouping: false,
+        groups: true,
+        arrived: None,
     };
     let mut quit_guard = None;
     if let Some(hook) = options.on_stall.clone() {
@@ -862,6 +897,7 @@ pub(super) fn run<S: Store>(
     }
     let result = worker.work();
     if result.is_err() {
+        worker.close_group();
         worker.abandon();
     }
     // However the loop ended, this incarnation admits nothing again: record
@@ -944,7 +980,11 @@ impl<S: Store> Worker<'_, S> {
                 }
             }
             let mut progressed = false;
-            while let Ok(done) = self.done.try_recv() {
+            // From here to the last claim of this pass, completions and
+            // the claims they make possible share a commit group.
+            self.grouping = true;
+            let mut arrived = self.arrived.take();
+            while let Some(done) = arrived.take().or_else(|| self.done.try_recv().ok()) {
                 self.finished(done)?;
                 // Many bodies can end at once: renew what is due between
                 // their completions.
@@ -964,6 +1004,7 @@ impl<S: Store> Worker<'_, S> {
                 .deadline
                 .is_some_and(|limit| started.elapsed() >= limit);
             if interrupted || overdue {
+                self.flush()?;
                 self.abandon();
                 let status = self.status()?;
                 let exit = if interrupted {
@@ -973,19 +1014,16 @@ impl<S: Store> Worker<'_, S> {
                 };
                 return Ok((exit, status));
             }
-            if let Some(status) = &settled
-                && self.running.is_empty()
-                && !self.undecided()
-            {
-                return Ok((Exit::Settled, Some(status.clone())));
+            if settled.is_some() && self.quiet()? {
+                return Ok((Exit::Settled, settled));
             }
 
-            if self.draining && self.running.is_empty() && !self.undecided() {
+            if self.draining && self.quiet()? {
                 let status = self.status()?;
                 return Ok((Exit::Drained, status));
             }
             let bounded = self.bounded();
-            if bounded && self.running.is_empty() && !self.undecided() {
+            if bounded && self.quiet()? {
                 let status = self.status()?;
                 return Ok((Exit::Bounded, status));
             }
@@ -995,7 +1033,7 @@ impl<S: Store> Worker<'_, S> {
                     .options
                     .max_attempts
                     .is_some_and(|limit| self.report.claimed >= limit);
-            if spent && self.running.is_empty() && !self.undecided() {
+            if spent && self.quiet()? {
                 let status = self.status()?;
                 return Ok((Exit::AttemptLimit, status));
             }
@@ -1009,6 +1047,7 @@ impl<S: Store> Worker<'_, S> {
             // task claims, so a run it dispatches is claimed at once.
             if self.evaluates && !spent && self.automation_at.is_none_or(|at| Instant::now() >= at)
             {
+                self.flush()?;
                 progressed |= self.automate()?;
             }
             let mut claimed = false;
@@ -1016,7 +1055,7 @@ impl<S: Store> Worker<'_, S> {
                 && !spent
                 && self.claims_tasks
                 && !self.bounded()
-                && self.running.len() < self.options.slots
+                && self.running.len() + self.group.claimed.len() < self.options.slots
                 && self
                     .options
                     .max_attempts
@@ -1027,6 +1066,10 @@ impl<S: Store> Worker<'_, S> {
                 }
                 claimed = true;
             }
+            // The group ends with this pass's claims: commit it and start
+            // what it admitted.
+            self.flush()?;
+            self.grouping = false;
             progressed |= claimed;
             let starved = settled.is_none() && !spent && self.running.len() < self.options.slots;
             if (starved && !claimed) || last_control.elapsed() >= CONTROL_INTERVAL {
@@ -1203,7 +1246,9 @@ impl<S: Store> Worker<'_, S> {
             wait = wait.min(at.saturating_duration_since(Instant::now()));
         }
         if let Ok(done) = self.done.recv_timeout(wait.max(MIN_IDLE)) {
-            self.finished(done)?;
+            // Settled with any others, and the claims they make possible,
+            // at the start of the next pass.
+            self.arrived = Some(done);
             *idle_wait = MIN_IDLE;
         }
         Ok(())
@@ -1956,6 +2001,10 @@ impl<S: Store> Worker<'_, S> {
             .filter(|(_, running)| !running.lost && !running.capped && running.renew_at <= now)
             .map(|(attempt, _)| attempt.clone())
             .collect();
+        // A renewal is never part of a group: what it returns is acted on.
+        if !due.is_empty() {
+            self.flush()?;
+        }
         for attempt in due {
             let fence = self.running[&attempt].fence.clone();
             let before = clock.now();
@@ -1992,11 +2041,13 @@ impl<S: Store> Worker<'_, S> {
         Ok(())
     }
 
-    /// Claim one invocation and start its body. `false` when nothing is claimable.
+    /// Claim one invocation and start its body, or, in a commit group,
+    /// once the group commits. `false` when nothing is claimable.
     fn claim(&mut self) -> Result<bool, ExecError> {
         // Claims follow each other in one pass of the loop: renew what is
         // due before each.
         self.renew_due()?;
+        let grouped = self.join()?;
         let lease_before = self.options.lease_clock.now();
         let span = trace::start();
         let claimed = self.engine.claim(
@@ -2028,6 +2079,17 @@ impl<S: Store> Worker<'_, S> {
             Err(error) => return Err(error.into()),
         };
         self.report.claimed += 1;
+        if grouped {
+            self.group.claimed.push((admission, lease_before));
+        } else {
+            self.start(admission, lease_before)?;
+        }
+        Ok(true)
+    }
+
+    /// Start the body of a committed claim; `lease_before` is the lease
+    /// clock before the claim.
+    fn start(&mut self, admission: Admission, lease_before: Instant) -> Result<(), ExecError> {
         self.report.worked_on(&admission.fence.invocation.run);
         let stop = self.stop_for(&admission, lease_before)?;
         let (deadline_at_ms, capped) = (
@@ -2090,8 +2152,7 @@ impl<S: Store> Worker<'_, S> {
         if let Some((class, why)) = refusal {
             // Established before any task code: recorded as a failure that
             // did not start, never left to expire.
-            self.finish(&attempt, Outcome::not_started(class, why), None)?;
-            return Ok(true);
+            return self.finish(&attempt, Outcome::not_started(class, why), None);
         }
         let (Ok(program), Ok((inputs, fetch, asset_inputs, asset_fetch))) = (program, inputs)
         else {
@@ -2132,7 +2193,135 @@ impl<S: Store> Worker<'_, S> {
         {
             return Err(ExecError::Options("slot threads ended unexpectedly"));
         }
+        Ok(())
+    }
+
+    /// Whether the next completion or claim joins a commit group, opening
+    /// one if none is open; a full group is committed first.
+    fn join(&mut self) -> Result<bool, ExecError> {
+        if !self.grouping || !self.groups {
+            return Ok(false);
+        }
+        if self.group.open && self.group.commands >= GROUP_COMMANDS {
+            self.flush()?;
+        }
+        if !self.group.open {
+            if !self.engine.group()? {
+                self.groups = false;
+                return Ok(false);
+            }
+            self.group.open = true;
+        }
+        self.group.commands += 1;
         Ok(true)
+    }
+
+    /// Commit the open group, then act on what it decided: count its
+    /// completions and start its claims. After an unknown commit each
+    /// completion is decided by identity, as after its own unknown commit,
+    /// and each claim by renewing its fence ([`Self::confirm`]).
+    fn flush(&mut self) -> Result<(), ExecError> {
+        if !self.group.open {
+            return Ok(());
+        }
+        let group = std::mem::take(&mut self.group);
+        let span = trace::start();
+        let committed = self.engine.commit_group();
+        trace::end(span, "group", None);
+        match committed {
+            Ok(()) => {
+                for (_, status) in &group.accepted {
+                    self.count(*status);
+                }
+                // A claim refused before its body completes on its own.
+                let grouping = std::mem::replace(&mut self.grouping, false);
+                let started = group
+                    .claimed
+                    .into_iter()
+                    .try_for_each(|(admission, before)| self.start(admission, before));
+                self.grouping = grouping;
+                started
+            }
+            Err(Error::CommitUnknown) => {
+                // What the group's commands found proves nothing about
+                // what is stored.
+                self.unsure = true;
+                self.pending
+                    .extend(group.accepted.into_iter().map(|(envelope, _)| envelope));
+                let grouping = std::mem::replace(&mut self.grouping, false);
+                let confirmed = group
+                    .claimed
+                    .into_iter()
+                    .try_for_each(|(admission, before)| self.confirm(admission, before));
+                self.grouping = grouping;
+                confirmed
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// A claim of a group whose commit is unknown. Renewing its fence tells
+    /// whether it took effect: then it is started (its lease is counted
+    /// from before the claim, as always); a stale fence means it never took
+    /// effect and its task is claimable again. A renewal that cannot tell
+    /// either leaves the claim, as an unknown claim of its own, to its lease
+    /// and loss policy.
+    fn confirm(&mut self, admission: Admission, lease_before: Instant) -> Result<(), ExecError> {
+        self.report.unknown_claims += 1;
+        let span = trace::start();
+        let renewed = self.engine.renew(&admission.fence, self.options.lease_ms);
+        trace::end(span, "renew", Some(&admission.fence.attempt));
+        match renewed {
+            Ok(_) => {
+                self.report.renewals += 1;
+                self.start(admission, lease_before)
+            }
+            Err(Error::Rejected(Rejection::Inactive)) => Err(ExecError::Inactive),
+            Err(
+                Error::Rejected(_) | Error::CommitUnknown | Error::Store(StoreError::Transient(_)),
+            ) => {
+                self.report.claimed -= 1;
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The loop ended with an error: keep what the open group decided and
+    /// start none of its claims, which are left to their leases.
+    fn close_group(&mut self) {
+        if !self.group.open {
+            return;
+        }
+        let group = std::mem::take(&mut self.group);
+        self.report.abandoned += group.claimed.len() as u64;
+        match self.engine.commit_group() {
+            Ok(()) => {
+                for (_, status) in &group.accepted {
+                    self.count(*status);
+                }
+            }
+            Err(_) => self
+                .pending
+                .extend(group.accepted.into_iter().map(|(envelope, _)| envelope)),
+        }
+    }
+
+    /// Nothing runs and nothing awaits a decision, once the open group is
+    /// committed: what it decided is what the worker then reports.
+    fn quiet(&mut self) -> Result<bool, ExecError> {
+        if !self.running.is_empty() || self.undecided() {
+            return Ok(false);
+        }
+        self.flush()?;
+        Ok(self.running.is_empty() && !self.undecided())
+    }
+
+    fn count(&mut self, status: OutcomeStatus) {
+        match status {
+            OutcomeStatus::Succeeded => self.report.succeeded += 1,
+            OutcomeStatus::Failed => self.report.failed += 1,
+        }
     }
 
     /// The clock bounds of an attempt on the worker's [`LeaseClock`];
@@ -2352,7 +2541,9 @@ impl<S: Store> Worker<'_, S> {
         self.overslept |= overslept(&running, self.options.lease_clock.now());
         // Recorded against the outputs, the attempt ended and the
         // invocation ready again behind guard 8. The command is idempotent
-        // per fence, so an unknown commit is simply repeated.
+        // per fence, so an unknown commit is simply repeated. It is never
+        // part of a group.
+        self.flush()?;
         loop {
             match self
                 .engine
@@ -2671,8 +2862,10 @@ impl<S: Store> Worker<'_, S> {
         self.defer(deferral, false)
     }
 
-    /// Send a deferral. `again` says this is a repeat after an unknown commit.
+    /// Send a deferral. `again` says this is a repeat after an unknown
+    /// commit. A deferral is never part of a group.
     fn defer(&mut self, deferral: Deferral, again: bool) -> Result<(), ExecError> {
+        self.flush()?;
         let mut result = self.engine.defer(&deferral);
         for _ in 0..STORE_AGAIN_ROUNDS {
             let Err(Error::StoreAgain(rows)) = &result else {
@@ -2752,9 +2945,22 @@ impl<S: Store> Worker<'_, S> {
     }
 
     fn complete(&mut self, envelope: &Envelope) -> Result<Completed, ExecError> {
+        let mut grouped = self.join()?;
         let span = trace::start();
         let mut result = self.engine.complete(envelope);
         trace::end(span, "complete", Some(&envelope.fence.attempt));
+        // A completion sent again after the orphan sweep's confirmations
+        // or in place of a superseded capture goes on outside the group:
+        // those confirmations commit on their own.
+        if grouped
+            && matches!(
+                result,
+                Err(Error::StoreAgain(_) | Error::SourceSuperseded(_))
+            )
+        {
+            self.flush()?;
+            grouped = false;
+        }
         // Values whose objects the orphan sweep is removing: kept when the
         // objects are confirmed and recorded, else the attempt fails as a
         // store failure and the retry policy decides.
@@ -2814,11 +3020,16 @@ impl<S: Store> Worker<'_, S> {
             result = self.engine.complete(&failure);
         }
         match result {
+            // Counted when the group commits, or left to be decided by
+            // identity when its commit is unknown.
+            Ok(receipt) if grouped => {
+                self.group
+                    .accepted
+                    .push((envelope.clone(), receipt.completion.status));
+                Ok(Completed::Accepted)
+            }
             Ok(receipt) => {
-                match receipt.completion.status {
-                    OutcomeStatus::Succeeded => self.report.succeeded += 1,
-                    OutcomeStatus::Failed => self.report.failed += 1,
-                }
+                self.count(receipt.completion.status);
                 Ok(Completed::Accepted)
             }
             // A sweep row changed while it was confirmed: try again later.
@@ -2842,6 +3053,11 @@ impl<S: Store> Worker<'_, S> {
     /// Decide retained envelopes by identity: a stored receipt settles it;
     /// without one the identical envelope is completed again.
     fn resolve_pending(&mut self) -> Result<bool, ExecError> {
+        if !self.undecided() {
+            return Ok(false);
+        }
+        // Lookups and repeats are never part of a group.
+        self.flush()?;
         let mut decided = false;
         let undecided = std::mem::take(&mut self.pending_deferrals);
         let before = undecided.len();
@@ -2886,6 +3102,11 @@ impl<S: Store> Worker<'_, S> {
 
     /// Stop every body and leave its attempt to the loss policy.
     fn abandon(&mut self) {
+        if let Some(done) = self.arrived.take()
+            && self.running.remove(&done.attempt).is_some()
+        {
+            self.report.abandoned += 1;
+        }
         self.jobs = None;
         for running in self.running.values() {
             running.stop.interrupt();

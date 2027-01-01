@@ -424,11 +424,7 @@ mod schedules {
             if let Some(fault) = fault {
                 controls.fail_next_commit(fault);
             }
-            Engine::open(Controlled {
-                inner: self.store.clone(),
-                controls,
-            })
-            .unwrap()
+            Engine::open(Controlled::new(self.store.clone(), controls)).unwrap()
         }
 
         fn step(&mut self, op: usize) {
@@ -707,11 +703,7 @@ mod sensors {
             if let Some(fault) = fault {
                 controls.fail_next_commit(fault);
             }
-            Engine::open(Controlled {
-                inner: self.store.clone(),
-                controls,
-            })
-            .unwrap()
+            Engine::open(Controlled::new(self.store.clone(), controls)).unwrap()
         }
 
         /// Claim one task and complete it: an evaluator body requests

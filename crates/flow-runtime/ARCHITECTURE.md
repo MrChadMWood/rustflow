@@ -9,9 +9,9 @@ route-based runtime, which is frozen and unrelated to this module.
 loop (one coordinator thread, owns the engine handle):
   complete finished bodies         one transaction each; Unknown is resolved by lookup
   renew leases that are due        the only renewal mechanism
+  claim while a slot is free       one transaction each; with the completions, one commit group
+  resolve program, fetch inputs    outside any transaction, once the group committed
   bounded control work             expiry recovery, readiness propagation, reconcile when idle
-  claim while a slot is free       one transaction each
-  resolve program, fetch inputs    outside any transaction
   hand the attempt to a slot       the body runs on a slot thread, never on the coordinator
   wait: a finished body, the next renewal, or a bounded poll
 ```
@@ -24,6 +24,27 @@ loop (one coordinator thread, owns the engine handle):
 | `src/exec/child.rs` | The one child launch: process group, one request frame, one reply frame |
 | `src/exec/python.rs` | `CodeRef` (a plan's code reference: source bundle or installed module), `PythonPrograms` and its per-process bundle cache, and the `rflow._engine_worker` exchange |
 | `src/exec/trace.rs` | The opt-in phase trace (`RUSTFLOW_ATTEMPT_TRACE`): one JSON line per claim, preparation, slot, child exchange, completion, renewal and control step, for [the attempt overhead bench](../../benchmarks/attempt-overhead.md); off, nothing is measured |
+
+## Commit groups
+
+On a store whose writers hold one lock for the whole deployment (SQLite), the completions
+one loop pass settles and the claims after them share one durable commit
+(`Engine::group`, `Engine::commit_group`): each command is a savepoint of one
+`BEGIN IMMEDIATE`, decides exactly what it would alone, and sees what the commands before
+it wrote, so a completion and the dependant's claim it makes possible, or a fan's several
+claims, cost one commit. A group carries at most 16 commands (`GROUP_COMMANDS`) and ends
+before anything else the loop does: a renewal, a deferral, a lookup, automation or control
+work commits the open group first and then commits on its own. Nothing the group decided is
+acted on before its commit returns: its claims are started, and its completions counted, only
+then. A worker that stops first loses the whole group, exactly as if it had stopped before
+its first command. After an unknown group commit each completion is decided by lookup, and
+each claim by renewing its fence: a renewed claim is started, a stale one never took effect
+and its task is claimable again. PostgreSQL takes row locks in the canonical order, which a
+group would hold across commands, so it does not group: every command commits on its own.
+The engine conformance cases in `flow-engine/src/conformance/commit_groups.rs` prove the
+atomicity, stop and unknown-commit rules on every backend;
+`each_completion_commits_with_the_claims_it_makes_possible` counts commits through the
+test store's hook.
 
 ## Public API
 

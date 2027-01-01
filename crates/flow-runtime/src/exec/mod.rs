@@ -498,7 +498,9 @@ pub struct WorkerReport {
     pub recovered_held: u64,
     /// Completions whose commit was unknown and was decided through lookup.
     pub unknown_commits: u64,
-    /// Claims whose commit was unknown. A claim that did take effect runs out
+    /// Claims whose commit was unknown. A claim of a commit group whose
+    /// commit was unknown is confirmed by renewing its fence and started
+    /// when it took effect; any other claim that did take effect runs out
     /// its lease and follows the loss policy.
     pub unknown_claims: u64,
     /// Attempts returned before their body started because committed input

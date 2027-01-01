@@ -85,6 +85,44 @@ pub trait Store {
 
     /// Dropping the transaction without `commit` rolls it back.
     fn begin(&mut self, intent: Intent) -> StoreResult<Self::Tx<'_>>;
+
+    /// Start a commit group: until [`Store::commit_group`], the
+    /// transactions this handle begins share one durable commit. Each is
+    /// still atomic on its own: its `commit` keeps exactly what it applied
+    /// and dropping it rolls back exactly that, as without a group, and a
+    /// later transaction of the group reads what an earlier one kept. What
+    /// the group kept becomes durable, and visible to other handles, only
+    /// at `commit_group`, all together or not at all; a handle dropped (a
+    /// process that stops) before then loses the whole group, as a crash
+    /// before its first commit would.
+    ///
+    /// Answers `false` when this backend does not group: every transaction
+    /// then commits on its own, exactly as without a group, and
+    /// `commit_group` has nothing to do. Only a backend whose writers
+    /// already hold one lock for the whole deployment may group (SQLite's
+    /// writer lock, `ARCHITECTURE.md`): one that takes row locks in the
+    /// canonical order would hold a command's locks into the next
+    /// command's, and break that order. The caller keeps a group short and
+    /// bounded, because the group holds the writer lock from its first
+    /// write to `commit_group`.
+    fn group(&mut self) -> StoreResult<bool> {
+        Ok(false)
+    }
+
+    /// Make the open group durable, or nothing when none is open or it wrote
+    /// nothing. `Unknown` when the backend cannot tell whether it took
+    /// effect: every transaction of the group is then undecided together,
+    /// and the caller resolves each by identity, as after an unknown
+    /// commit of its own.
+    fn commit_group(&mut self) -> StoreResult<CommitOutcome> {
+        Ok(CommitOutcome::Committed)
+    }
+
+    /// Roll the open group back and end it, as closing the handle would:
+    /// nothing of it is ever durable.
+    fn abandon_group(&mut self) -> StoreResult<()> {
+        Ok(())
+    }
 }
 
 /// Position in claim order: `(not_before_ms, run, task)` ascending.

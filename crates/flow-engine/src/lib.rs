@@ -450,6 +450,41 @@ impl<S: Store> Engine<S> {
         &mut self.store
     }
 
+    /// Start a commit group ([`Store::group`]): the commands that follow,
+    /// until [`Engine::commit_group`], share one durable commit. Each
+    /// command decides and applies exactly what it would alone, in the same
+    /// order, and sees what the commands before it in the group wrote; a
+    /// command that fails keeps nothing, as alone. So a completion and the
+    /// claims it makes possible, or several completions, cost one durable
+    /// commit instead of one each.
+    ///
+    /// What a command of the group returns is its decision, not yet its
+    /// durable outcome: nothing may act on it (dispatch a claim, report an
+    /// outcome) before `commit_group` returns `Ok`. A process that stops
+    /// first loses the whole group, exactly as if it had stopped before the
+    /// group's first command; recovery finds what it finds today after such
+    /// a stop. `false`: this store commits every command on its own, and
+    /// the group changes nothing.
+    pub fn group(&mut self) -> Result<bool> {
+        Ok(self.store.group()?)
+    }
+
+    /// Make the open group durable. [`Error::CommitUnknown`] when the store
+    /// cannot tell: every command of the group is then undecided, and each
+    /// is resolved by identity as after its own unknown commit (a completion
+    /// by [`Engine::lookup`], a claim by its lease).
+    pub fn commit_group(&mut self) -> Result<()> {
+        match self.store.commit_group()? {
+            CommitOutcome::Committed => Ok(()),
+            CommitOutcome::Unknown => Err(Error::CommitUnknown),
+        }
+    }
+
+    /// Roll the open group back: none of its commands is ever durable.
+    pub fn abandon_group(&mut self) -> Result<()> {
+        Ok(self.store.abandon_group()?)
+    }
+
     /// The backend clock every decision of this deployment uses.
     pub fn now_ms(&mut self) -> Result<i64> {
         Ok(self.store.begin(Intent::Read)?.load_deployment()?.1)

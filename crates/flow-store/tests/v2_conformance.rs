@@ -647,6 +647,173 @@ fn a_waiting_write_goes_before_a_busy_writer_writes_again() {
     );
 }
 
+/// Inside a commit group each transaction is a savepoint: one that fails
+/// or is dropped keeps nothing and leaves the group's other writes, which
+/// other connections see only once the group commits. An abandoned group
+/// keeps nothing, and a read-only store does not group.
+#[test]
+fn a_commit_group_keeps_each_transaction_atomic_as_a_savepoint() {
+    use flow_store_api::{Intent, Mutation, Store, Tx};
+    let scratch = Scratch::new("group-savepoints");
+    let path = scratch.database();
+    let mut engine = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let mut other = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let names = |engine: &mut Engine<SqliteStore>| -> Vec<String> {
+        let mut names: Vec<String> = engine
+            .workers(None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.logical_id)
+            .collect();
+        names.sort();
+        names
+    };
+    assert!(engine.group().unwrap());
+    let kept = engine.register_worker("kept", "host").unwrap();
+    let row = engine.worker(&kept).unwrap().expect("read in the group");
+    // A write that fails (an existing key) keeps nothing.
+    {
+        let mut tx = engine.store_mut().begin(Intent::Write).unwrap();
+        let error = tx
+            .apply(vec![Mutation::InsertWorker(row.clone())])
+            .unwrap_err();
+        assert!(matches!(error, StoreError::Conflict(_)), "{error:?}");
+    }
+    // A transaction dropped without commit keeps nothing either.
+    {
+        let mut tx = engine.store_mut().begin(Intent::Write).unwrap();
+        let mut dropped = row.clone();
+        dropped.incarnation = "f".repeat(32);
+        dropped.logical_id = "dropped".into();
+        tx.apply(vec![Mutation::InsertWorker(dropped)]).unwrap();
+    }
+    engine.register_worker("after", "host").unwrap();
+    assert_eq!(names(&mut engine), ["after", "kept"]);
+    assert!(
+        names(&mut other).is_empty(),
+        "nothing is visible before the group commits"
+    );
+    engine.commit_group().unwrap();
+    assert_eq!(names(&mut other), ["after", "kept"]);
+    // Abandoned: nothing of it is kept, and the next command commits alone.
+    assert!(engine.group().unwrap());
+    engine.register_worker("abandoned", "host").unwrap();
+    engine.abandon_group().unwrap();
+    engine.register_worker("alone", "host").unwrap();
+    assert_eq!(names(&mut other), ["after", "alone", "kept"]);
+    // A group that wrote nothing commits nothing; a dropped handle loses
+    // its open group.
+    assert!(engine.group().unwrap());
+    engine.commit_group().unwrap();
+    assert!(engine.group().unwrap());
+    engine.register_worker("lost", "host").unwrap();
+    drop(engine);
+    assert_eq!(names(&mut other), ["after", "alone", "kept"]);
+    // SQLite rolled the group's transaction back on its own (as after an
+    // I/O error): no later command runs outside it, and its commit is
+    // unknown, so each command is resolved by identity.
+    let mut engine = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    assert!(engine.group().unwrap());
+    engine.register_worker("rolled-back", "host").unwrap();
+    engine
+        .store_mut()
+        .connection()
+        .execute_batch("ROLLBACK")
+        .unwrap();
+    let error = engine.register_worker("outside", "host").unwrap_err();
+    assert!(
+        matches!(error, Error::Store(StoreError::Transient(_))),
+        "{error:?}"
+    );
+    assert!(matches!(engine.commit_group(), Err(Error::CommitUnknown)));
+    assert_eq!(names(&mut other), ["after", "alone", "kept"]);
+    engine.register_worker("next", "host").unwrap();
+    assert_eq!(names(&mut other), ["after", "alone", "kept", "next"]);
+    let mut reader = Engine::open(SqliteStore::open_read_only(&path).unwrap()).unwrap();
+    assert!(!reader.group().unwrap());
+    assert_eq!(names(&mut reader), ["after", "alone", "kept", "next"]);
+}
+
+/// A commit group ([`Engine::group`]) is one turn: its commands commit
+/// with one COMMIT, and a write that waited for the lock meanwhile goes
+/// before the busy writer's next group, exactly as before its next single
+/// write. Its first group holds two commands and is paused inside its
+/// COMMIT until the waiting write has met the lock.
+#[test]
+fn a_waiting_write_goes_before_a_busy_writers_next_commit_group() {
+    use std::sync::{Arc, Mutex};
+    let scratch = Scratch::new("group-turns");
+    let path = scratch.database();
+    let mut busy = Engine::open(SqliteStore::initialize(&path, "deployment").unwrap()).unwrap();
+    let mut waiting = Engine::open(SqliteStore::open(&path).unwrap()).unwrap();
+    let commits = Arc::new(Mutex::new(Vec::<&str>::new()));
+    let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (in_commit, busy_in_commit) = mpsc::channel();
+    let (blocked, waiting_is_blocked) = mpsc::channel::<()>();
+    let (asked, busy_asked) = mpsc::channel::<()>();
+    {
+        let (commits, second) = (commits.clone(), second.clone());
+        let mut paused = Some((in_commit, waiting_is_blocked));
+        busy.store_mut()
+            .connection()
+            .commit_hook(Some(move || {
+                let again = second.load(Ordering::SeqCst);
+                commits
+                    .lock()
+                    .unwrap()
+                    .push(if again { "busy again" } else { "busy" });
+                if let Some((in_commit, waiting_is_blocked)) = paused.take() {
+                    return in_commit.send(()).is_err() || waiting_is_blocked.recv().is_err();
+                }
+                false
+            }))
+            .unwrap();
+    }
+    {
+        let commits = commits.clone();
+        waiting
+            .store_mut()
+            .connection()
+            .commit_hook(Some(move || {
+                commits.lock().unwrap().push("waiting");
+                false
+            }))
+            .unwrap();
+    }
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            assert!(busy.group().unwrap());
+            busy.register_worker("busy", "host").unwrap();
+            busy.register_worker("busy-too", "host").unwrap();
+            busy.commit_group().unwrap();
+            second.store(true, Ordering::SeqCst);
+            asked.send(()).unwrap();
+            assert!(busy.group().unwrap());
+            busy.register_worker("busy-again", "host").unwrap();
+            busy.commit_group().unwrap();
+        });
+        busy_in_commit.recv().unwrap();
+        TURN_BLOCKED.with(|slot| slot.replace(Some((blocked, busy_asked))));
+        waiting
+            .store_mut()
+            .connection()
+            .busy_handler(Some(report_blocked_until_asked))
+            .unwrap();
+        waiting.register_worker("waiting", "host").unwrap();
+        writer.join().unwrap();
+    });
+    assert!(
+        TURN_BLOCKED.with(|slot| slot.borrow().is_none()),
+        "the waiting write really met the lock"
+    );
+    assert_eq!(
+        *commits.lock().unwrap(),
+        ["busy", "waiting", "busy again"],
+        "one COMMIT per group, and the waiting write takes its turn between groups"
+    );
+    assert_eq!(busy.workers(None, 10).unwrap().len(), 4);
+}
+
 /// A writer that holds the turn but never takes the free lock (its process
 /// stopped while it waited) is passed: the next write begins.
 #[test]

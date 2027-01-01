@@ -20,6 +20,7 @@ mod automation_retention;
 mod backfills;
 mod catalog;
 mod checkpoints;
+mod commit_groups;
 mod condition_slices;
 mod conditions;
 mod consumers;
@@ -148,10 +149,7 @@ impl<B: Backend> Harness<B> {
     }
 
     pub fn engine_with(&mut self, limits: Limits) -> E<B> {
-        let store = Controlled {
-            inner: self.backend.connect(),
-            controls: self.controls.clone(),
-        };
+        let store = Controlled::new(self.backend.connect(), self.controls.clone());
         Engine::open_with(store, limits).expect("open a v2 deployment")
     }
 }
@@ -270,6 +268,7 @@ pub fn cases<B: Backend>() -> Vec<Case<B>> {
     cases.extend(consumers::cases::<B>());
     cases.extend(protected_consumers::cases::<B>());
     cases.extend(expansions::cases::<B>());
+    cases.extend(commit_groups::cases::<B>());
     cases
 }
 

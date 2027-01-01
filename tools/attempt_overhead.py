@@ -411,6 +411,10 @@ def table(report):
     lines.append("| last completion to run exit |" + " | ".join(
         fmt(s.get("last_completion_to_exit_ms")) for *_, s in cells) + " |")
     lines.append("| renewal tx | " + " | ".join(fmt(s.get("renew_tx_ms")) for *_, s in cells) + " |")
+    group = lambda s: s.get("loop_per_attempt", {}).get("group")  # noqa: E731
+    lines.append("| commit group per attempt: commits, wall ms | " + " | ".join(
+        "-" if group(s) is None else f"{group(s)['calls']:.2f}, {group(s)['wall_ms']:.2f}"
+        for *_, s in cells) + " |")
     lines.append("| repetitions (quiet) | " + " | ".join(
         f"{s['repetitions']} ({s['quiet_repetitions']})" for *_, s in cells) + " |")
     return "\n".join(lines) + "\n"

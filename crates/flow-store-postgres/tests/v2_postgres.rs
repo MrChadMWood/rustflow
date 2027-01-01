@@ -470,11 +470,7 @@ type E = Engine<Controlled<PostgresStore>>;
 
 /// One handle; `controls` moves only this handle's clock.
 fn engine(schema: &str, controls: &Controls) -> E {
-    Engine::open(Controlled {
-        inner: open(schema),
-        controls: controls.clone(),
-    })
-    .unwrap()
+    Engine::open(Controlled::new(open(schema), controls.clone())).unwrap()
 }
 
 fn pid(engine: &mut E) -> i32 {
@@ -1494,10 +1490,7 @@ fn concurrent_propagation_steps_on_one_row_both_succeed() {
     };
     let open_engine = || {
         Engine::open_with(
-            Controlled {
-                inner: open(&schema),
-                controls: clock.clone(),
-            },
+            Controlled::new(open(&schema), clock.clone()),
             limits.clone(),
         )
         .unwrap()
@@ -2592,10 +2585,7 @@ fn the_last_slot_of_a_limit_has_one_winner_and_a_release_never_loses_a_waiter() 
     };
     let open_engine = || {
         Engine::open_with(
-            Controlled {
-                inner: open(&schema),
-                controls: clock.clone(),
-            },
+            Controlled::new(open(&schema), clock.clone()),
             limits.clone(),
         )
         .unwrap()
@@ -2729,10 +2719,7 @@ fn discovery_never_holds_a_parked_waiter_from_the_wake() {
     };
     let open_engine = || {
         Engine::open_with(
-            Controlled {
-                inner: open(&schema),
-                controls: clock.clone(),
-            },
+            Controlled::new(open(&schema), clock.clone()),
             limits.clone(),
         )
         .unwrap()

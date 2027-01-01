@@ -366,6 +366,13 @@ from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
 import rflow
+# Every export loads on first use, to its defining module's own object.
+assert "rflow._inbox_resolution" not in sys.modules
+assert "rflow._protected_recovery" not in sys.modules
+assert set(rflow.__all__) <= set(dir(rflow))
+for name in rflow.__all__:
+    module = importlib.import_module("rflow." + rflow._EXPORTS[name])
+    assert getattr(rflow, name) is getattr(module, name), name
 from rflow import (ExclusionReleaseUnknown, NativeCommandError, RepeatOnceUnknown,
                       exclusion_release_history, inspect_recovery_hold, release_without_repeat,
                       repeat_once)
