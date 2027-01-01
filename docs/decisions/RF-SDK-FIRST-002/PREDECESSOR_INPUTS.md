@@ -1,7 +1,7 @@
 # Finite predecessor completeness assertions
 
 This specifies LF-DX008's coherent successor boundary and schema adaptation under
-RF-SDK-FIRST-002. For implementation progress, use the [coordinator state route](../../development/WORKFLOW.md#start-or-recover).
+RF-SDK-FIRST-002.
 It is not increment acceptance, owner approval, task exit or release qualification.
 Until the boundary below is joined and exercised, public admission stays closed.
 
