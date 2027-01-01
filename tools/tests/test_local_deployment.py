@@ -438,6 +438,29 @@ class SqliteProfile(unittest.TestCase):
         self.assertEqual((code, lines), (2, []))
         self.assertIn("the plan retires flow daily", err)
 
+    def test_run_apply_that_loses_a_concurrent_first_apply_says_so(self):
+        project = self.directory / "race"
+        (project / "flows").mkdir(parents=True)
+        (project / "rflow_project.yml").write_text(
+            "version: 1\nname: team\ntargets:\n  lite:\n    backend: {sqlite: lite.db}\n")
+        (project / "flows" / "daily.py").write_text(_DAG, encoding="utf-8")
+        call = _project._call
+
+        def another_process_applies_first(args, frame):
+            # Another `run --apply` commits the same plan between this
+            # command's plan and its apply: this apply replays.
+            if args[:2] == ["project", "apply"]:
+                call(args, frame)
+            return call(args, frame)
+
+        with patch.object(_project, "_call", another_process_applies_first):
+            code, lines, err = self.run_target(project, "daily", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(err, r"rflow: target lite: project generation 1 was already applied "
+                              r"by another process \(create flow daily, [^\n]*\); nothing written")
+        self.assertNotIn("rflow: applied", err)
+        self.assertEqual(lines[0]["action"], "started")
+
     def test_run_target_exits_nonzero_for_a_failed_run_and_an_unknown_key(self):
         project = self.directory / "exits"
         (project / "flows").mkdir(parents=True)
